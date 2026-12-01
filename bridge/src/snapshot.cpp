@@ -8,6 +8,7 @@
 #include "ck3_offsets.h"
 
 #include <cstdio>
+#include <cinttypes>
 #include <cstring>
 #include <setjmp.h>
 #include <signal.h>
@@ -115,7 +116,7 @@ void capture_snapshot() {
     // Guard 1: Skip early ticks — game state not fully initialized yet.
     if (tick < SNAPSHOT_MIN_TICK) {
         if (g_logfile) {
-            fprintf(g_logfile, "[CK3-Bridge] Snapshot: skipping tick %lu (too early, min=%lu)\n",
+            fprintf(g_logfile, "[CK3-Bridge] Snapshot: skipping tick %" PRIu64 " (too early, min=%" PRIu64 ")\n",
                     tick, SNAPSHOT_MIN_TICK);
             fflush(g_logfile);
         }
@@ -144,7 +145,7 @@ void capture_snapshot() {
     // Guard 2: No controlled character available — nothing to snapshot.
     if (chars_to_snapshot.empty()) {
         if (g_logfile && tick % 50 == 0) {
-            fprintf(g_logfile, "[CK3-Bridge] Snapshot: skipping tick %lu (no controlled character)\n",
+            fprintf(g_logfile, "[CK3-Bridge] Snapshot: skipping tick %" PRIu64 " (no controlled character)\n",
                     tick);
             fflush(g_logfile);
         }
@@ -193,7 +194,7 @@ void capture_snapshot() {
                     _ft.skip_until_tick = tick + SKIP_TICKS; \
                     if (g_logfile) { \
                         fprintf(g_logfile, "[CK3-Bridge] Snapshot: %s(char=%u) failed %d times — " \
-                                "skipping for %lu ticks\n", #name, cid, \
+                                "skipping for %" PRIu64 " ticks\n", #name, cid, \
                                 _ft.consecutive_fails, SKIP_TICKS); \
                         fflush(g_logfile); \
                     } \
@@ -244,7 +245,7 @@ void capture_snapshot() {
     if (queries_fail > 0 || tick - last_log_tick >= 50) {
         last_log_tick = tick;
         if (g_logfile) {
-            fprintf(g_logfile, "[CK3-Bridge] Snapshot captured at tick %lu "
+            fprintf(g_logfile, "[CK3-Bridge] Snapshot captured at tick %" PRIu64 " "
                     "(%zu chars, %d ok, %d failed)\n",
                     tick, chars_to_snapshot.size(), queries_ok, queries_fail);
             fflush(g_logfile);

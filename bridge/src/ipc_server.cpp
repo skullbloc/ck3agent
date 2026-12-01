@@ -38,6 +38,7 @@
 #include "world_epoch.h"      // the world_epoch(), the "did the world change" half
 
 #include <rapidjson/document.h>
+#include <cinttypes>
 #include <rapidjson/writer.h>
 #include <rapidjson/stringbuffer.h>
 
@@ -2182,10 +2183,10 @@ static void server_loop() {
                 char la[192];   // Rotated-window archiving
                 fprintf(bridge::g_logfile,
                     "[CK3-Bridge] IPC accept-thread heartbeat: "
-                    "last_accept_ts=%lu last_swap_ts=%lu total_accepts=%lu poll_ret=%d %s %s %s %s %s %s\n",
-                    static_cast<unsigned long>(g_accept_loop_last_accept_ts.load(std::memory_order_relaxed)),
-                    static_cast<unsigned long>(g_accept_loop_last_swap_ts.load(std::memory_order_relaxed)),
-                    static_cast<unsigned long>(g_accept_loop_total_accepts.load(std::memory_order_relaxed)),
+                    "last_accept_ts=%" PRIu64 " last_swap_ts=%" PRIu64 " total_accepts=%" PRIu64 " poll_ret=%d %s %s %s %s %s %s\n",
+                    static_cast<uint64_t>(g_accept_loop_last_accept_ts.load(std::memory_order_relaxed)),
+                    static_cast<uint64_t>(g_accept_loop_last_swap_ts.load(std::memory_order_relaxed)),
+                    static_cast<uint64_t>(g_accept_loop_total_accepts.load(std::memory_order_relaxed)),
                     ret,
                     bridge::format_reply_counters(rc, sizeof rc),
                     bridge::format_refusals(rf, sizeof rf),
@@ -2287,9 +2288,9 @@ static void server_loop() {
             uint64_t lock_wait = ipc_monotonic_secs() - lock_begin;
             if (lock_wait >= 2 && bridge::g_logfile) {
                 fprintf(bridge::g_logfile,
-                    "[CK3-Bridge] WARNING: IPC accept-thread waited %lus for g_client_mutex "
+                    "[CK3-Bridge] WARNING: IPC accept-thread waited %" PRIu64 "s for g_client_mutex "
                     "(a holder is slow/stuck — investigate send_to_slot or reader_loop)\n",
-                    static_cast<unsigned long>(lock_wait));
+                    static_cast<uint64_t>(lock_wait));
             }
 
             int free_slot = -1, stale_slot = -1;
@@ -2361,10 +2362,10 @@ static void server_loop() {
                     "\"fd\":%d,"
                     "\"peer_pid\":%d,"
                     "\"peer_uid\":%d,"
-                    "\"connection_age_seconds\":%lu"
+                    "\"connection_age_seconds\":%" PRIu64 ""
                 "}}\n",
                 MAX_CLIENTS, live_count, first_holder_fd, first_holder_pid,
-                first_holder_uid, static_cast<unsigned long>(first_holder_age));
+                first_holder_uid, static_cast<uint64_t>(first_holder_age));
             int flags = fcntl(client, F_GETFL, 0);
             if (flags >= 0) (void)fcntl(client, F_SETFL, flags | O_NONBLOCK);
             if (blen > 0) (void)send(client, busy_msg, static_cast<size_t>(blen), MSG_NOSIGNAL);
@@ -2488,7 +2489,7 @@ bool start_ipc_server(const char* socket_path) {
     strncpy(g_socket_path, socket_path, sizeof(g_socket_path) - 1);
 
     // User layout: owner only. Legacy (CK3_INSTANCE_LAYOUT=legacy): 0666 for
-    // the two-user lab, where 'admin' connects to the socket 'gaming' owns.
+    // a lab setup where one user connects to a socket another user owns.
     chmod(socket_path, bridge::instance_layout_is_legacy() ? 0666 : 0600);
 
     // Listen. Only one agent is serviced at a time (single g_client_fd slot),

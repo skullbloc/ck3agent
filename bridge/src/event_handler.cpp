@@ -25,6 +25,7 @@
 #include "world_epoch.h"
 
 #include <cstdio>
+#include <cinttypes>
 #include <cstring>
 #include <cstdlib>
 #include <csetjmp>
@@ -856,12 +857,12 @@ void init_event_handler() {
             has_idler ? "CONFIRMED" : "MISSING", ck3::idler::PAUSE_FLAG);
     if (g_logfile) fprintf(g_logfile, "  GAME_STATE_ROOT:       %s (speed via root+0x%zx)\n",
             has_game_state ? "CONFIRMED" : "MISSING", ck3::game_state::GAME_SPEED);
-    if (g_logfile) fprintf(g_logfile, "  AI_EVENT_OPTION_EVAL:  %s (0x%lx)\n",
+    if (g_logfile) fprintf(g_logfile, "  AI_EVENT_OPTION_EVAL:  %s (0x%" PRIxPTR ")\n",
             has_event_eval ? "CONFIRMED" : "MISSING", ck3::event_sys::AI_EVENT_OPTION_EVAL);
-    if (g_logfile) fprintf(g_logfile, "  EVENT_MANAGER:         %s (0x%lx)\n",
+    if (g_logfile) fprintf(g_logfile, "  EVENT_MANAGER:         %s (0x%" PRIxPTR ")\n",
             has_event_mgr ? "CONFIRMED" : "MISSING", ck3::event_sys::EVENT_MANAGER);
-    if (g_logfile) fprintf(g_logfile, "  EVENT_QUEUE_MUTEX:     0x%lx\n", ck3::event_sys::EVENT_QUEUE_MUTEX);
-    if (g_logfile) fprintf(g_logfile, "  AI_EVAL_ENABLED_FLAG:  0x%lx\n", ck3::event_sys::AI_EVAL_ENABLED_FLAG);
+    if (g_logfile) fprintf(g_logfile, "  EVENT_QUEUE_MUTEX:     0x%" PRIxPTR "\n", ck3::event_sys::EVENT_QUEUE_MUTEX);
+    if (g_logfile) fprintf(g_logfile, "  AI_EVAL_ENABLED_FLAG:  0x%" PRIxPTR "\n", ck3::event_sys::AI_EVAL_ENABLED_FLAG);
 
     // Validate event queue access via subsystem path at startup
     if (has_game_state) {

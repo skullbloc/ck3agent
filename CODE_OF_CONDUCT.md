@@ -36,7 +36,7 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement at the maintainer by private message to [@stebbins](https://github.com/stebbins) on GitHub, or through GitHub's "Report content" link on the post. All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement through GitHub's private vulnerability reporting (the repository's **Security** tab, **Report a vulnerability**), or through GitHub's "Report content" link on the post. If neither suits, open an issue that asks for a private contact, without any details of the incident. All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the reporter of any incident.
 

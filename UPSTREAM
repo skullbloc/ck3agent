@@ -1,5 +1,5 @@
 # Provenance of this public tree (written by release/export.py; do not edit)
-upstream_commit=7cebcbf3f1c875f011afc4a208ffb5ce3df2b2bf
+upstream_commit=9def38a9ad995343efa3ae4ad5a8dbff0ae35433
 upstream_dirty=no
-manifest_blob=c662ab8f736e7c942105dce65ab74a3d73c14abf
-exported_at=2026-11-27T17:13:02Z
+manifest_blob=903468d4ff89a93a080849c6f73d8032d56a1877
+exported_at=2026-12-01T06:38:25Z

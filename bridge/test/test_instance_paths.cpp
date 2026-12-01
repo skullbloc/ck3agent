@@ -406,7 +406,7 @@ int main(int argc, char** argv) {
         check_eq("ws layout 'legacy ' -> legacy", field(d, "layout"), "legacy");
         check_true("ws layout 'legacy ' not refused",
                    d.find("\"layout_refused\":false") != std::string::npos);
-        check_eq("ws layout socket", field(d, "socket"), "/tmp/ck3-agent.sock");
+        check_eq("legacy layout socket", field(d, "socket"), "/tmp/ck3-agent.sock");
     }
     {
         const char* env[] = {"PATH=/usr/bin:/bin", "XDG_RUNTIME_DIR=/xr",

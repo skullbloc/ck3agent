@@ -50,12 +50,12 @@ grep -q '"identity_match": true' "$t/data/install.json" && ok "identity matched 
 
 if run "$z/install.ps1"; then ok "reinstall over its own DLL"; else bad "reinstall over its own DLL"; fi
 
-other="$t/game2"; mkdir -p "$other/binaries"; cp "$DLL" "$other/binaries/ck3.exe"
+other="$t/other-build"; mkdir -p "$other/binaries"; cp "$DLL" "$other/binaries/ck3.exe"
 if CK3AGENT_GAME_DIR="$other" run "$z/install.ps1"; then bad "another build accepted"; else
   grep -q "not ck3.exe 1.18.3.1\|is not ck3.exe" "$t/out.txt" && ok "another build refused" || bad "refusal message"; fi
 [ ! -e "$other/binaries/version.dll" ] && ok "nothing placed beside the other build" || bad "a DLL was placed on refusal"
 
-third="$t/game3"; mkdir -p "$third/binaries"; ln -s "$(readlink -f "$EXE")" "$third/binaries/ck3.exe"
+third="$t/foreign-dll"; mkdir -p "$third/binaries"; ln -s "$(readlink -f "$EXE")" "$third/binaries/ck3.exe"
 echo foreign > "$third/binaries/version.dll"
 if CK3AGENT_GAME_DIR="$third" run "$z/install.ps1"; then bad "foreign version.dll overwritten"; else
   [ "$(cat "$third/binaries/version.dll")" = foreign ] && ok "a foreign version.dll is left alone" || bad "foreign dll changed"; fi

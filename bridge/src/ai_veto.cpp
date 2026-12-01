@@ -45,6 +45,7 @@
 #include "win_anchor_refusal.h"   // Veto kinds with no Windows anchor refuse by name
 
 #include <atomic>
+#include <cinttypes>
 #include <csetjmp>
 #if !defined(_WIN32)
 #include <dlfcn.h>
@@ -785,12 +786,12 @@ uintptr_t resolve_call_ally_itype() {
     const uintptr_t c = reinterpret_cast<uintptr_t>(p);
     if (!c || !is_mapped(c)) return 0;
     if (ad_read_std_string(c + ck3::db_object::NAME_KEY) != "call_ally_interaction") {
-        ADLOG("ai_veto: call_ally_interaction resolved to 0x%lx but its key does not read back; not used\n",
-              (unsigned long)c);
+        ADLOG("ai_veto: call_ally_interaction resolved to 0x%" PRIxPTR " but its key does not read back; not used\n",
+              (uintptr_t)c);
         return 0;
     }
     g_call_ally_itype.store(c, std::memory_order_release);
-    ADLOG("ai_veto: call_ally_interaction type at 0x%lx (key read back)\n", (unsigned long)c);
+    ADLOG("ai_veto: call_ally_interaction type at 0x%" PRIxPTR " (key read back)\n", (uintptr_t)c);
     return c;
 }
 
@@ -802,12 +803,12 @@ uintptr_t resolve_vassal_offer_itype() {
     const uintptr_t c = reinterpret_cast<uintptr_t>(p);
     if (!c || !is_mapped(c)) return 0;
     if (ad_read_std_string(c + ck3::db_object::NAME_KEY) != "offer_vassalization_interaction") {
-        ADLOG("ai_veto: offer_vassalization_interaction resolved to 0x%lx but its key does not read back; not used\n",
-              (unsigned long)c);
+        ADLOG("ai_veto: offer_vassalization_interaction resolved to 0x%" PRIxPTR " but its key does not read back; not used\n",
+              (uintptr_t)c);
         return 0;
     }
     g_vassal_offer_itype.store(c, std::memory_order_release);
-    ADLOG("ai_veto: offer_vassalization_interaction type at 0x%lx (key read back)\n", (unsigned long)c);
+    ADLOG("ai_veto: offer_vassalization_interaction type at 0x%" PRIxPTR " (key read back)\n", (uintptr_t)c);
     return c;
 }
 
@@ -821,12 +822,12 @@ uintptr_t resolve_declare_war_itype() {
     const uintptr_t c = reinterpret_cast<uintptr_t>(p);
     if (!c || !is_mapped(c)) return 0;
     if (ad_read_std_string(c + ck3::db_object::NAME_KEY) != "declare_war_interaction") {
-        ADLOG("ai_veto: declare_war_interaction resolved to 0x%lx but its key does not read back; not used\n",
-              (unsigned long)c);
+        ADLOG("ai_veto: declare_war_interaction resolved to 0x%" PRIxPTR " but its key does not read back; not used\n",
+              (uintptr_t)c);
         return 0;
     }
     g_declare_war_itype.store(c, std::memory_order_release);
-    ADLOG("ai_veto: declare_war_interaction type at 0x%lx (key read back)\n", (unsigned long)c);
+    ADLOG("ai_veto: declare_war_interaction type at 0x%" PRIxPTR " (key read back)\n", (uintptr_t)c);
     return c;
 }
 
@@ -839,12 +840,12 @@ uintptr_t resolve_laamp_hire_itype() {
     const uintptr_t c = reinterpret_cast<uintptr_t>(p);
     if (!c || !is_mapped(c)) return 0;
     if (ad_read_std_string(c + ck3::db_object::NAME_KEY) != "hire_laamp_mercenaries_interaction") {
-        ADLOG("ai_veto: hire_laamp_mercenaries_interaction resolved to 0x%lx but its key does not read back; not "
-              "used\n", (unsigned long)c);
+        ADLOG("ai_veto: hire_laamp_mercenaries_interaction resolved to 0x%" PRIxPTR " but its key does not read back; not "
+              "used\n", (uintptr_t)c);
         return 0;
     }
     g_laamp_hire_itype.store(c, std::memory_order_release);
-    ADLOG("ai_veto: hire_laamp_mercenaries_interaction type at 0x%lx (key read back)\n", (unsigned long)c);
+    ADLOG("ai_veto: hire_laamp_mercenaries_interaction type at 0x%" PRIxPTR " (key read back)\n", (uintptr_t)c);
     return c;
 }
 
@@ -857,7 +858,7 @@ void resolve_faction_itypes() {
         const uintptr_t c = reinterpret_cast<uintptr_t>(lookup_interaction(key));
         if (!c || !is_mapped(c) || ad_read_std_string(c + ck3::db_object::NAME_KEY) != key) continue;
         g_faction_itypes[i].store(c, std::memory_order_release);
-        ADLOG("ai_veto: %s type at 0x%lx (key read back)\n", key, (unsigned long)c);
+        ADLOG("ai_veto: %s type at 0x%" PRIxPTR " (key read back)\n", key, (uintptr_t)c);
     }
 }
 
@@ -870,7 +871,7 @@ void resolve_call_in_itypes() {
         const uintptr_t c = reinterpret_cast<uintptr_t>(lookup_interaction(key));
         if (!c || !is_mapped(c) || ad_read_std_string(c + ck3::db_object::NAME_KEY) != key) continue;
         g_call_in_itypes[i].store(c, std::memory_order_release);
-        ADLOG("ai_veto: %s type at 0x%lx (key read back; call_in)\n", key, (unsigned long)c);
+        ADLOG("ai_veto: %s type at 0x%" PRIxPTR " (key read back; call_in)\n", key, (uintptr_t)c);
     }
 }
 
@@ -938,13 +939,13 @@ void ai_veto_daily() {
             price_record(&r);
             g_ring.put_priced(r);
             ADLOG("ai_veto: %s %s char=%u object=%u key=%s gold=%.2f prestige=%.2f price_gold=%.2f price_prestige=%.2f "
-                  "price_piety=%.2f price_renown=%.2f priced=%d %s origin=%s from_game=%d agrees=%d site=0x%lx war=%lu\n",
+                  "price_piety=%.2f price_renown=%.2f priced=%d %s origin=%s from_game=%d agrees=%d site=0x%" PRIxPTR " war=%" PRIuPTR "\n",
                   r.dropped ? "DROPPED" : "passed", av::what_name(r.what), r.ruler,
                   r.object_id, r.key, r.gold_fp / 1e5, r.prestige_fp / 1e5, r.cost_gold_fp / 1e5,
                   r.cost_prestige_fp / 1e5, r.cost_piety_fp / 1e5, r.cost_renown_fp / 1e5, r.priced, r.why,
                   av::origin_name(static_cast<av::Origin>(r.origin)), r.origin == 0 ? 1 : 0, r.origin_agrees ? 1 : 0,
-                  (unsigned long)r.site, r.what == static_cast<int8_t>(av::What::kAllyCall) ||
-                  r.what == static_cast<int8_t>(av::What::kCallIn) ? (unsigned long)r.object_ptr : 0UL);
+                  (uintptr_t)r.site, r.what == static_cast<int8_t>(av::What::kAllyCall) ||
+                  r.what == static_cast<int8_t>(av::What::kCallIn) ? (uintptr_t)r.object_ptr : (uintptr_t)0);
         }
         g_priced_through.store(s, std::memory_order_relaxed);
     }
@@ -1269,7 +1270,7 @@ bool do_query_ai_veto(const char* params_json, std::string* out) {
         if (!x.origin_agrees) { r.key("origin_agrees"); r.value_bool(false); }
         if (x.site) {
             char site[24];
-            snprintf(site, sizeof site, "0x%lx", static_cast<unsigned long>(x.site));
+            snprintf(site, sizeof site, "0x%" PRIx64, static_cast<uint64_t>(x.site));
             r.key("site"); r.value_string(site);
         }
         if (x.key[0]) { r.key("key"); r.value_string(x.key); }
@@ -1313,7 +1314,7 @@ bool do_query_ai_veto(const char* params_json, std::string* out) {
             event_rules_emit_date(r, "first", ce[i].first_date);
             event_rules_emit_date(r, "last", ce[i].last_date);
             char site[24];
-            snprintf(site, sizeof site, "0x%lx", static_cast<unsigned long>(ce[i].site));
+            snprintf(site, sizeof site, "0x%" PRIx64, static_cast<uint64_t>(ce[i].site));
             r.key("site"); r.value_string(site);
             r.end_object();
         }
@@ -1335,7 +1336,7 @@ bool do_query_ai_veto(const char* params_json, std::string* out) {
             r.begin_object();
             r.key("character_id"); r.value_uint(ue[i].ruler);
             char hex[24];
-            snprintf(hex, sizeof hex, "0x%lx", static_cast<unsigned long>(ue[i].itype));
+            snprintf(hex, sizeof hex, "0x%" PRIx64, static_cast<uint64_t>(ue[i].itype));
             r.key("vtable_rva"); r.value_string(hex);
             std::string cls;
 #if !defined(_WIN32)
@@ -1368,7 +1369,7 @@ bool do_query_ai_veto(const char* params_json, std::string* out) {
             r.key("count"); r.value_uint(ue[i].count);
             event_rules_emit_date(r, "first", ue[i].first_date);
             event_rules_emit_date(r, "last", ue[i].last_date);
-            snprintf(hex, sizeof hex, "0x%lx", static_cast<unsigned long>(ue[i].site));
+            snprintf(hex, sizeof hex, "0x%" PRIx64, static_cast<uint64_t>(ue[i].site));
             r.key("site"); r.value_string(hex);
             r.end_object();
         }

@@ -1,0 +1,12969 @@
+{
+"_provenance": "a recorded game (an 867.01.01 save played from 1066.09.15, three kings watched to their deaths): tool replies from its call log at 1066.09.15 (query titles / realm / development / character, trimmed to the fields read here), its succession_plan replies (the 1066 reads; the last Karnata reply before the death, 1074.07.10), its death records (forecast before, sons after), and the post-death title histories and son county lists. The tests' bridge replies are these rows in the bridge's shapes",
+"characters_1066": {
+"27044": {
+"age": 71,
+"alive": true,
+"children": [
+34715
+],
+"dynasty_id": 4495,
+"faith_id": 60,
+"id": 27044,
+"is_female": false,
+"liege_id": 30651,
+"name": "Kusumayudha",
+"ruler_tier": 2
+},
+"27235": {
+"age": 68,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 27235,
+"is_female": true,
+"liege_id": 0,
+"name": "Lyukha",
+"ruler_tier": 2
+},
+"27341": {
+"age": 68,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 69,
+"id": 27341,
+"is_female": true,
+"liege_id": 0,
+"name": "Irge",
+"ruler_tier": 2
+},
+"27647": {
+"age": 66,
+"alive": true,
+"children": [
+34609
+],
+"dynasty_id": 2705,
+"faith_id": 60,
+"id": 27647,
+"is_female": false,
+"liege_id": 31918,
+"name": "Bichi",
+"ruler_tier": 2
+},
+"27687": {
+"age": 66,
+"alive": true,
+"children": [
+36801
+],
+"dynasty_id": 2991,
+"faith_id": 60,
+"id": 27687,
+"is_female": false,
+"liege_id": 29006,
+"name": "Kesar Singh",
+"ruler_tier": 2
+},
+"27688": {
+"age": 66,
+"alive": true,
+"children": [
+36802
+],
+"dynasty_id": 2994,
+"faith_id": 61,
+"id": 27688,
+"is_female": false,
+"liege_id": 29852,
+"name": "Suryakant",
+"ruler_tier": 2
+},
+"27732": {
+"age": 66,
+"alive": true,
+"children": [
+62302,
+62303,
+62304
+],
+"dynasty_id": 4354,
+"faith_id": 54,
+"id": 27732,
+"is_female": false,
+"liege_id": 0,
+"name": "Aimo",
+"ruler_tier": 2
+},
+"27756": {
+"age": 66,
+"alive": true,
+"children": [],
+"dynasty_id": 2707,
+"faith_id": 60,
+"id": 27756,
+"is_female": false,
+"liege_id": 0,
+"name": "Irâcarâca",
+"ruler_tier": 3
+},
+"27764": {
+"age": 66,
+"alive": true,
+"children": [
+62314,
+62315,
+62316
+],
+"dynasty_id": 4479,
+"faith_id": 60,
+"id": 27764,
+"is_female": false,
+"liege_id": 0,
+"name": "Vikramaditya",
+"ruler_tier": 3
+},
+"27765": {
+"age": 66,
+"alive": true,
+"children": [
+36876,
+37268,
+37600
+],
+"dynasty_id": 4496,
+"faith_id": 60,
+"id": 27765,
+"is_female": false,
+"liege_id": 30651,
+"name": "Betana",
+"ruler_tier": 2
+},
+"27959": {
+"age": 65,
+"alive": true,
+"children": [
+31000
+],
+"dynasty_id": 3364,
+"faith_id": 11,
+"id": 27959,
+"is_female": false,
+"liege_id": 0,
+"name": "Kül",
+"ruler_tier": 4
+},
+"27962": {
+"age": 65,
+"alive": true,
+"children": [
+62374,
+62375,
+62376
+],
+"dynasty_id": 11566,
+"faith_id": 34,
+"id": 27962,
+"is_female": false,
+"liege_id": 0,
+"name": "Tai Timur",
+"ruler_tier": 2
+},
+"28053": {
+"age": 64,
+"alive": true,
+"children": [
+31443,
+31918,
+32314,
+32765
+],
+"dynasty_id": 2708,
+"faith_id": 60,
+"id": 28053,
+"is_female": false,
+"liege_id": 0,
+"name": "Somesvara",
+"ruler_tier": 4
+},
+"28185": {
+"age": 63,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 28185,
+"is_female": false,
+"liege_id": 0,
+"name": "Zeyhan",
+"ruler_tier": 2
+},
+"28545": {
+"age": 60,
+"alive": true,
+"children": [
+34953
+],
+"dynasty_id": 2340,
+"faith_id": 23,
+"id": 28545,
+"is_female": false,
+"liege_id": 0,
+"name": "Isleifur",
+"ruler_tier": 3
+},
+"28749": {
+"age": 58,
+"alive": true,
+"children": [
+37742,
+38011,
+38849
+],
+"dynasty_id": 1822,
+"faith_id": 2,
+"id": 28749,
+"is_female": false,
+"liege_id": 31244,
+"name": "Mingaila",
+"ruler_tier": 2
+},
+"28770": {
+"age": 58,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 28770,
+"is_female": false,
+"liege_id": 0,
+"name": "Taz",
+"ruler_tier": 2
+},
+"28885": {
+"age": 56,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 28885,
+"is_female": false,
+"liege_id": 0,
+"name": "Kutesk",
+"ruler_tier": 2
+},
+"29006": {
+"age": 56,
+"alive": true,
+"children": [
+34573
+],
+"dynasty_id": 2992,
+"faith_id": 58,
+"id": 29006,
+"is_female": false,
+"liege_id": 29852,
+"name": "Ratnadeva",
+"ruler_tier": 3
+},
+"29012": {
+"age": 56,
+"alive": true,
+"children": [],
+"dynasty_id": 1923,
+"faith_id": 23,
+"id": 29012,
+"is_female": false,
+"liege_id": 0,
+"name": "Alexander",
+"ruler_tier": 4
+},
+"29036": {
+"age": 56,
+"alive": true,
+"children": [
+33707
+],
+"dynasty_id": 2717,
+"faith_id": 60,
+"id": 29036,
+"is_female": false,
+"liege_id": 28053,
+"name": "Bijjala",
+"ruler_tier": 3
+},
+"29037": {
+"age": 56,
+"alive": true,
+"children": [
+32592
+],
+"dynasty_id": 2722,
+"faith_id": 58,
+"id": 29037,
+"is_female": false,
+"liege_id": 28053,
+"name": "Vinayaditya",
+"ruler_tier": 2
+},
+"29055": {
+"age": 56,
+"alive": true,
+"children": [
+33328
+],
+"dynasty_id": 2729,
+"faith_id": 87,
+"id": 29055,
+"is_female": false,
+"liege_id": 28053,
+"name": "Vesugi",
+"ruler_tier": 3
+},
+"29095": {
+"age": 56,
+"alive": true,
+"children": [
+62629,
+62630,
+62631
+],
+"dynasty_id": 4484,
+"faith_id": 9,
+"id": 29095,
+"is_female": false,
+"liege_id": 32377,
+"name": "Kassapa",
+"ruler_tier": 2
+},
+"29100": {
+"age": 56,
+"alive": true,
+"children": [
+35359,
+35794,
+36352
+],
+"dynasty_id": 2704,
+"faith_id": 60,
+"id": 29100,
+"is_female": false,
+"liege_id": 0,
+"name": "Vîrarâcêntira",
+"ruler_tier": 4
+},
+"29105": {
+"age": 56,
+"alive": true,
+"children": [],
+"dynasty_id": 2708,
+"faith_id": 60,
+"id": 29105,
+"is_female": false,
+"liege_id": 29100,
+"name": "Vijayaditya",
+"ruler_tier": 3
+},
+"29106": {
+"age": 56,
+"alive": true,
+"children": [
+62637,
+62638,
+62639
+],
+"dynasty_id": 4481,
+"faith_id": 60,
+"id": 29106,
+"is_female": false,
+"liege_id": 29100,
+"name": "Immadi Narasimha",
+"ruler_tier": 2
+},
+"29108": {
+"age": 56,
+"alive": true,
+"children": [
+35796,
+37601,
+38536
+],
+"dynasty_id": 4483,
+"faith_id": 60,
+"id": 29108,
+"is_female": false,
+"liege_id": 32401,
+"name": "Kata",
+"ruler_tier": 2
+},
+"29130": {
+"age": 56,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 34,
+"id": 29130,
+"is_female": true,
+"liege_id": 0,
+"name": "Khogaghchin",
+"ruler_tier": 2
+},
+"29359": {
+"age": 54,
+"alive": true,
+"children": [
+62677,
+62678,
+62679
+],
+"dynasty_id": 4355,
+"faith_id": 54,
+"id": 29359,
+"is_female": false,
+"liege_id": 0,
+"name": "Mainio",
+"ruler_tier": 2
+},
+"29364": {
+"age": 54,
+"alive": true,
+"children": [
+62685,
+62686,
+62687
+],
+"dynasty_id": 4475,
+"faith_id": 60,
+"id": 29364,
+"is_female": false,
+"liege_id": 27756,
+"name": "Venattadikal",
+"ruler_tier": 2
+},
+"29379": {
+"age": 54,
+"alive": true,
+"children": [
+34345,
+34811,
+35215,
+35848
+],
+"dynasty_id": 3549,
+"faith_id": 118,
+"id": 29379,
+"is_female": false,
+"liege_id": 0,
+"name": "Sokal",
+"ruler_tier": 3
+},
+"29381": {
+"age": 53,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 29381,
+"is_female": true,
+"liege_id": 0,
+"name": "Çiçek",
+"ruler_tier": 2
+},
+"29458": {
+"age": 53,
+"alive": true,
+"children": [
+62697,
+62698,
+62699
+],
+"dynasty_id": 10877,
+"faith_id": 118,
+"id": 29458,
+"is_female": false,
+"liege_id": 0,
+"name": "Beka",
+"ruler_tier": 2
+},
+"29459": {
+"age": 53,
+"alive": true,
+"children": [
+34354
+],
+"dynasty_id": 3493,
+"faith_id": 54,
+"id": 29459,
+"is_female": false,
+"liege_id": 0,
+"name": "Matyo",
+"ruler_tier": 2
+},
+"29563": {
+"age": 52,
+"alive": true,
+"children": [
+33708
+],
+"dynasty_id": 2795,
+"faith_id": 60,
+"id": 29563,
+"is_female": false,
+"liege_id": 28053,
+"name": "Tailapa",
+"ruler_tier": 3
+},
+"29580": {
+"age": 52,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 23,
+"id": 29580,
+"is_female": false,
+"liege_id": 36008,
+"name": "Adalvard",
+"ruler_tier": 2
+},
+"29594": {
+"age": 52,
+"alive": true,
+"children": [
+62717,
+62718,
+62719
+],
+"dynasty_id": 10879,
+"faith_id": 118,
+"id": 29594,
+"is_female": false,
+"liege_id": 0,
+"name": "Chemgura",
+"ruler_tier": 2
+},
+"29743": {
+"age": 51,
+"alive": true,
+"children": [
+37163,
+37571,
+38187,
+38717,
+38885,
+39027,
+39204
+],
+"dynasty_id": 175,
+"faith_id": 23,
+"id": 29743,
+"is_female": false,
+"liege_id": 0,
+"name": "Robert",
+"ruler_tier": 3
+},
+"29759": {
+"age": 51,
+"alive": true,
+"children": [
+62729,
+62730,
+62731
+],
+"dynasty_id": 4469,
+"faith_id": 60,
+"id": 29759,
+"is_female": false,
+"liege_id": 29100,
+"name": "Meekaman",
+"ruler_tier": 2
+},
+"29761": {
+"age": 51,
+"alive": true,
+"children": [
+62733,
+62734,
+62735
+],
+"dynasty_id": 4480,
+"faith_id": 60,
+"id": 29761,
+"is_female": false,
+"liege_id": 29105,
+"name": "Gonka",
+"ruler_tier": 2
+},
+"29767": {
+"age": 51,
+"alive": true,
+"children": [
+35821,
+36004,
+36178,
+36360,
+36813
+],
+"dynasty_id": 1515,
+"faith_id": 23,
+"id": 29767,
+"is_female": false,
+"liege_id": 0,
+"name": "Haraldr",
+"ruler_tier": 4
+},
+"29770": {
+"age": 51,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 29770,
+"is_female": false,
+"liege_id": 0,
+"name": "Kolo",
+"ruler_tier": 2
+},
+"29852": {
+"age": 50,
+"alive": true,
+"children": [
+36017,
+36294
+],
+"dynasty_id": 2806,
+"faith_id": 60,
+"id": 29852,
+"is_female": false,
+"liege_id": 0,
+"name": "Karnadeva",
+"ruler_tier": 4
+},
+"29899": {
+"age": 50,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 69,
+"id": 29899,
+"is_female": false,
+"liege_id": 0,
+"name": "Kuntuvdi",
+"ruler_tier": 2
+},
+"29912": {
+"age": 49,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 113,
+"id": 29912,
+"is_female": false,
+"liege_id": 0,
+"name": "Kudym-Osh",
+"ruler_tier": 2
+},
+"30011": {
+"age": 49,
+"alive": true,
+"children": [
+34633
+],
+"dynasty_id": 1716,
+"faith_id": 23,
+"id": 30011,
+"is_female": false,
+"liege_id": 29012,
+"name": "Landolf",
+"ruler_tier": 3
+},
+"30159": {
+"age": 48,
+"alive": true,
+"children": [
+62785,
+62786,
+62787
+],
+"dynasty_id": 4476,
+"faith_id": 60,
+"id": 30159,
+"is_female": false,
+"liege_id": 27756,
+"name": "Ramakuta",
+"ruler_tier": 2
+},
+"30170": {
+"age": 48,
+"alive": true,
+"children": [
+62789,
+62790,
+62791
+],
+"dynasty_id": 10881,
+"faith_id": 118,
+"id": 30170,
+"is_female": false,
+"liege_id": 33389,
+"name": "Eltut",
+"ruler_tier": 2
+},
+"30201": {
+"age": 47,
+"alive": true,
+"children": [
+34842,
+34843,
+35243,
+35244,
+36373,
+36392,
+36613,
+36614,
+36616,
+37065,
+37454,
+37763,
+38568,
+38761,
+39089
+],
+"dynasty_id": 1508,
+"faith_id": 23,
+"id": 30201,
+"is_female": false,
+"liege_id": 0,
+"name": "Svend",
+"ruler_tier": 4
+},
+"30340": {
+"age": 47,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 69,
+"id": 30340,
+"is_female": false,
+"liege_id": 0,
+"name": "Kotyan",
+"ruler_tier": 2
+},
+"30560": {
+"age": 46,
+"alive": true,
+"children": [
+34610,
+38420
+],
+"dynasty_id": 2727,
+"faith_id": 60,
+"id": 30560,
+"is_female": false,
+"liege_id": 31918,
+"name": "Irukkavela",
+"ruler_tier": 2
+},
+"30561": {
+"age": 46,
+"alive": true,
+"children": [
+34613
+],
+"dynasty_id": 3943,
+"faith_id": 67,
+"id": 30561,
+"is_female": false,
+"liege_id": 34614,
+"name": "Muhmud",
+"ruler_tier": 2
+},
+"30562": {
+"age": 46,
+"alive": true,
+"children": [
+34615
+],
+"dynasty_id": 2333,
+"faith_id": 69,
+"id": 30562,
+"is_female": false,
+"liege_id": 32944,
+"name": "Mahumud",
+"ruler_tier": 3
+},
+"30623": {
+"age": 46,
+"alive": true,
+"children": [
+36851
+],
+"dynasty_id": 2763,
+"faith_id": 9,
+"id": 30623,
+"is_female": false,
+"liege_id": 0,
+"name": "Mahasandura",
+"ruler_tier": 2
+},
+"30651": {
+"age": 46,
+"alive": true,
+"children": [
+34714
+],
+"dynasty_id": 2762,
+"faith_id": 88,
+"id": 30651,
+"is_female": false,
+"liege_id": 28053,
+"name": "Prola",
+"ruler_tier": 3
+},
+"30661": {
+"age": 46,
+"alive": true,
+"children": [
+34731,
+36884
+],
+"dynasty_id": 3941,
+"faith_id": 10,
+"id": 30661,
+"is_female": false,
+"liege_id": 27959,
+"name": "Etrek",
+"ruler_tier": 2
+},
+"30662": {
+"age": 46,
+"alive": true,
+"children": [
+34732
+],
+"dynasty_id": 3945,
+"faith_id": 10,
+"id": 30662,
+"is_female": false,
+"liege_id": 30663,
+"name": "Ilig",
+"ruler_tier": 2
+},
+"30663": {
+"age": 46,
+"alive": true,
+"children": [
+34733
+],
+"dynasty_id": 3947,
+"faith_id": 10,
+"id": 30663,
+"is_female": false,
+"liege_id": 27959,
+"name": "Peksen",
+"ruler_tier": 3
+},
+"30664": {
+"age": 46,
+"alive": true,
+"children": [
+34734
+],
+"dynasty_id": 3948,
+"faith_id": 11,
+"id": 30664,
+"is_female": false,
+"liege_id": 30663,
+"name": "Turghun",
+"ruler_tier": 2
+},
+"30665": {
+"age": 46,
+"alive": true,
+"children": [
+34735
+],
+"dynasty_id": 3950,
+"faith_id": 11,
+"id": 30665,
+"is_female": false,
+"liege_id": 27959,
+"name": "Sirçan",
+"ruler_tier": 3
+},
+"30702": {
+"age": 46,
+"alive": true,
+"children": [
+36816,
+37166
+],
+"dynasty_id": 1488,
+"faith_id": 23,
+"id": 30702,
+"is_female": false,
+"liege_id": 0,
+"name": "Austmod",
+"ruler_tier": 2
+},
+"30714": {
+"age": 46,
+"alive": true,
+"children": [
+35563
+],
+"dynasty_id": 3533,
+"faith_id": 118,
+"id": 30714,
+"is_female": false,
+"liege_id": 0,
+"name": "Malyy",
+"ruler_tier": 2
+},
+"30719": {
+"age": 46,
+"alive": true,
+"children": [
+62837,
+62838,
+62839
+],
+"dynasty_id": 10885,
+"faith_id": 34,
+"id": 30719,
+"is_female": false,
+"liege_id": 0,
+"name": "Toqto'a",
+"ruler_tier": 2
+},
+"30838": {
+"age": 45,
+"alive": true,
+"children": [
+37579
+],
+"dynasty_id": 149,
+"faith_id": 23,
+"id": 30838,
+"is_female": false,
+"liege_id": 29767,
+"name": "Brynjulf",
+"ruler_tier": 2
+},
+"30845": {
+"age": 45,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 30845,
+"is_female": false,
+"liege_id": 0,
+"name": "Kutlu",
+"ruler_tier": 2
+},
+"30962": {
+"age": 44,
+"alive": true,
+"children": [
+37025,
+37266,
+37533,
+38142
+],
+"dynasty_id": 1586,
+"faith_id": 23,
+"id": 30962,
+"is_female": false,
+"liege_id": 0,
+"name": "Richard",
+"ruler_tier": 3
+},
+"30973": {
+"age": 44,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 23,
+"id": 30973,
+"is_female": false,
+"liege_id": 30201,
+"name": "Egino",
+"ruler_tier": 2
+},
+"30976": {
+"age": 44,
+"alive": true,
+"children": [
+62873,
+62874,
+62875
+],
+"dynasty_id": 4477,
+"faith_id": 60,
+"id": 30976,
+"is_female": false,
+"liege_id": 27756,
+"name": "Manavepala",
+"ruler_tier": 2
+},
+"30992": {
+"age": 44,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 30992,
+"is_female": false,
+"liege_id": 0,
+"name": "Uzluk",
+"ruler_tier": 2
+},
+"30996": {
+"age": 44,
+"alive": true,
+"children": [
+36368
+],
+"dynasty_id": 3518,
+"faith_id": 54,
+"id": 30996,
+"is_female": false,
+"liege_id": 0,
+"name": "Pauli",
+"ruler_tier": 2
+},
+"31124": {
+"age": 43,
+"alive": true,
+"children": [
+62909,
+62910,
+62911
+],
+"dynasty_id": 10888,
+"faith_id": 118,
+"id": 31124,
+"is_female": false,
+"liege_id": 27959,
+"name": "Özmish",
+"ruler_tier": 2
+},
+"31244": {
+"age": 42,
+"alive": true,
+"children": [
+39378
+],
+"dynasty_id": 1822,
+"faith_id": 2,
+"id": 31244,
+"is_female": false,
+"liege_id": 0,
+"name": "Šventaragis",
+"ruler_tier": 3
+},
+"31269": {
+"age": 42,
+"alive": true,
+"children": [
+35350,
+36181,
+36922,
+38579
+],
+"dynasty_id": 1597,
+"faith_id": 24,
+"id": 31269,
+"is_female": false,
+"liege_id": 0,
+"name": "Iziaslav",
+"ruler_tier": 4
+},
+"31317": {
+"age": 41,
+"alive": true,
+"children": [
+34968,
+36615
+],
+"dynasty_id": 1508,
+"faith_id": 23,
+"id": 31317,
+"is_female": false,
+"liege_id": 30201,
+"name": "Asbjørn",
+"ruler_tier": 2
+},
+"31342": {
+"age": 41,
+"alive": true,
+"children": [],
+"dynasty_id": 2247,
+"faith_id": 24,
+"id": 31342,
+"is_female": false,
+"liege_id": 0,
+"name": "Sergios",
+"ruler_tier": 2
+},
+"31443": {
+"age": 41,
+"alive": true,
+"children": [],
+"dynasty_id": 2708,
+"faith_id": 60,
+"id": 31443,
+"is_female": false,
+"liege_id": 28053,
+"name": "Somesvara",
+"ruler_tier": 2
+},
+"31459": {
+"age": 41,
+"alive": true,
+"children": [
+62977,
+62978,
+62979
+],
+"dynasty_id": 1898,
+"faith_id": 67,
+"id": 31459,
+"is_female": false,
+"liege_id": 0,
+"name": "Ali",
+"ruler_tier": 2
+},
+"31478": {
+"age": 41,
+"alive": true,
+"children": [
+62985,
+62986,
+62987
+],
+"dynasty_id": 4486,
+"faith_id": 9,
+"id": 31478,
+"is_female": false,
+"liege_id": 32377,
+"name": "Ravideva",
+"ruler_tier": 2
+},
+"31487": {
+"age": 41,
+"alive": true,
+"children": [
+62989,
+62990,
+62991
+],
+"dynasty_id": 4470,
+"faith_id": 60,
+"id": 31487,
+"is_female": false,
+"liege_id": 29100,
+"name": "Vediarasan",
+"ruler_tier": 2
+},
+"31508": {
+"age": 41,
+"alive": true,
+"children": [
+39451
+],
+"dynasty_id": 1490,
+"faith_id": 23,
+"id": 31508,
+"is_female": false,
+"liege_id": 29767,
+"name": "Sveinn",
+"ruler_tier": 2
+},
+"31516": {
+"age": 41,
+"alive": true,
+"children": [
+62997,
+62998,
+62999
+],
+"dynasty_id": 10892,
+"faith_id": 118,
+"id": 31516,
+"is_female": false,
+"liege_id": 0,
+"name": "Asep",
+"ruler_tier": 2
+},
+"31520": {
+"age": 41,
+"alive": true,
+"children": [
+37044
+],
+"dynasty_id": 3497,
+"faith_id": 54,
+"id": 31520,
+"is_female": false,
+"liege_id": 0,
+"name": "Simeon",
+"ruler_tier": 2
+},
+"31521": {
+"age": 41,
+"alive": true,
+"children": [],
+"dynasty_id": 3333,
+"faith_id": 67,
+"id": 31521,
+"is_female": false,
+"liege_id": 30562,
+"name": "Tugrul",
+"ruler_tier": 2
+},
+"31643": {
+"age": 40,
+"alive": true,
+"children": [
+36799,
+36800,
+37265,
+37746,
+38176
+],
+"dynasty_id": 2718,
+"faith_id": 58,
+"id": 31643,
+"is_female": false,
+"liege_id": 28053,
+"name": "Marsimha",
+"ruler_tier": 2
+},
+"31656": {
+"age": 40,
+"alive": true,
+"children": [
+37609
+],
+"dynasty_id": 1504,
+"faith_id": 23,
+"id": 31656,
+"is_female": false,
+"liege_id": 30201,
+"name": "Ragnar",
+"ruler_tier": 2
+},
+"31662": {
+"age": 40,
+"alive": true,
+"children": [
+37766,
+38578
+],
+"dynasty_id": 2083,
+"faith_id": 23,
+"id": 31662,
+"is_female": false,
+"liege_id": 36008,
+"name": "Hákon",
+"ruler_tier": 2
+},
+"31668": {
+"age": 40,
+"alive": true,
+"children": [
+63033,
+63034,
+63035
+],
+"dynasty_id": 10895,
+"faith_id": 118,
+"id": 31668,
+"is_female": false,
+"liege_id": 33389,
+"name": "Sharukan",
+"ruler_tier": 2
+},
+"31672": {
+"age": 40,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 31672,
+"is_female": false,
+"liege_id": 0,
+"name": "Borç",
+"ruler_tier": 2
+},
+"31806": {
+"age": 39,
+"alive": true,
+"children": [
+36005,
+36159,
+36363,
+36904,
+37280
+],
+"dynasty_id": 1597,
+"faith_id": 24,
+"id": 31806,
+"is_female": false,
+"liege_id": 0,
+"name": "Sviatoslav",
+"ruler_tier": 3
+},
+"31918": {
+"age": 38,
+"alive": true,
+"children": [],
+"dynasty_id": 2708,
+"faith_id": 60,
+"id": 31918,
+"is_female": false,
+"liege_id": 28053,
+"name": "Vikramaditya",
+"ruler_tier": 3
+},
+"31929": {
+"age": 38,
+"alive": true,
+"children": [
+35753,
+35978,
+36330
+],
+"dynasty_id": 2721,
+"faith_id": 60,
+"id": 31929,
+"is_female": false,
+"liege_id": 28053,
+"name": "Jayakeshi",
+"ruler_tier": 2
+},
+"31939": {
+"age": 38,
+"alive": true,
+"children": [
+63073,
+63074,
+63075
+],
+"dynasty_id": 4360,
+"faith_id": 54,
+"id": 31939,
+"is_female": false,
+"liege_id": 0,
+"name": "Baeivi",
+"ruler_tier": 2
+},
+"31962": {
+"age": 38,
+"alive": true,
+"children": [
+63093,
+63094,
+63095
+],
+"dynasty_id": 10897,
+"faith_id": 118,
+"id": 31962,
+"is_female": false,
+"liege_id": 0,
+"name": "Çilbu",
+"ruler_tier": 2
+},
+"31968": {
+"age": 38,
+"alive": true,
+"children": [
+38050
+],
+"dynasty_id": 3494,
+"faith_id": 24,
+"id": 31968,
+"is_female": false,
+"liege_id": 31806,
+"name": "Voislav",
+"ruler_tier": 2
+},
+"32084": {
+"age": 37,
+"alive": true,
+"children": [
+37396
+],
+"dynasty_id": 2719,
+"faith_id": 61,
+"id": 32084,
+"is_female": false,
+"liege_id": 28053,
+"name": "Mummuniraja",
+"ruler_tier": 2
+},
+"32106": {
+"age": 37,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 69,
+"id": 32106,
+"is_female": false,
+"liege_id": 0,
+"name": "Yusuf",
+"ruler_tier": 2
+},
+"32114": {
+"age": 36,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 32114,
+"is_female": false,
+"liege_id": 0,
+"name": "Pulad",
+"ruler_tier": 2
+},
+"32348": {
+"age": 36,
+"alive": true,
+"children": [
+39650
+],
+"dynasty_id": 2103,
+"faith_id": 23,
+"id": 32348,
+"is_female": false,
+"liege_id": 29743,
+"name": "Geoffroy",
+"ruler_tier": 2
+},
+"32370": {
+"age": 36,
+"alive": true,
+"children": [
+63201,
+63202,
+63203
+],
+"dynasty_id": 4359,
+"faith_id": 54,
+"id": 32370,
+"is_female": false,
+"liege_id": 0,
+"name": "Mohkku",
+"ruler_tier": 2
+},
+"32377": {
+"age": 36,
+"alive": true,
+"children": [
+36850
+],
+"dynasty_id": 2716,
+"faith_id": 9,
+"id": 32377,
+"is_female": false,
+"liege_id": 0,
+"name": "Vijayabahu",
+"ruler_tier": 3
+},
+"32387": {
+"age": 36,
+"alive": true,
+"children": [
+63205,
+63206,
+63207
+],
+"dynasty_id": 1648,
+"faith_id": 55,
+"id": 32387,
+"is_female": false,
+"liege_id": 36008,
+"name": "Toke",
+"ruler_tier": 2
+},
+"32396": {
+"age": 36,
+"alive": true,
+"children": [
+38524
+],
+"dynasty_id": 2706,
+"faith_id": 60,
+"id": 32396,
+"is_female": false,
+"liege_id": 29100,
+"name": "Parâkkirama",
+"ruler_tier": 3
+},
+"32397": {
+"age": 36,
+"alive": true,
+"children": [
+63209,
+63210,
+63211
+],
+"dynasty_id": 4487,
+"faith_id": 60,
+"id": 32397,
+"is_female": false,
+"liege_id": 29100,
+"name": "Meera",
+"ruler_tier": 2
+},
+"32400": {
+"age": 36,
+"alive": true,
+"children": [
+39424
+],
+"dynasty_id": 4498,
+"faith_id": 60,
+"id": 32400,
+"is_female": false,
+"liege_id": 29105,
+"name": "Beta Kshanipalaka",
+"ruler_tier": 2
+},
+"32401": {
+"age": 36,
+"alive": true,
+"children": [
+36877
+],
+"dynasty_id": 4500,
+"faith_id": 60,
+"id": 32401,
+"is_female": false,
+"liege_id": 28053,
+"name": "Tonda",
+"ruler_tier": 3
+},
+"32430": {
+"age": 36,
+"alive": true,
+"children": [
+37281,
+37615
+],
+"dynasty_id": 1597,
+"faith_id": 24,
+"id": 32430,
+"is_female": false,
+"liege_id": 0,
+"name": "Vsevolod",
+"ruler_tier": 3
+},
+"32431": {
+"age": 36,
+"alive": true,
+"children": [
+37282,
+37617,
+38496,
+39041,
+39693
+],
+"dynasty_id": 1597,
+"faith_id": 24,
+"id": 32431,
+"is_female": false,
+"liege_id": 0,
+"name": "Vseslav",
+"ruler_tier": 3
+},
+"32445": {
+"age": 36,
+"alive": true,
+"children": [
+37173,
+37285
+],
+"dynasty_id": 3575,
+"faith_id": 11,
+"id": 32445,
+"is_female": false,
+"liege_id": 27959,
+"name": "Mänglik",
+"ruler_tier": 3
+},
+"32451": {
+"age": 36,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 32451,
+"is_female": false,
+"liege_id": 0,
+"name": "Togortok",
+"ruler_tier": 2
+},
+"32614": {
+"age": 35,
+"alive": true,
+"children": [],
+"dynasty_id": 1508,
+"faith_id": 55,
+"id": 32614,
+"is_female": false,
+"liege_id": 36008,
+"name": "Erik",
+"ruler_tier": 3
+},
+"32622": {
+"age": 35,
+"alive": true,
+"children": [
+37164,
+38884,
+39397,
+39448
+],
+"dynasty_id": 175,
+"faith_id": 23,
+"id": 32622,
+"is_female": false,
+"liege_id": 29743,
+"name": "Roger",
+"ruler_tier": 2
+},
+"32632": {
+"age": 35,
+"alive": true,
+"children": [
+61029,
+61030,
+61031
+],
+"dynasty_id": 10822,
+"faith_id": 118,
+"id": 32632,
+"is_female": false,
+"liege_id": 0,
+"name": "Lavor",
+"ruler_tier": 2
+},
+"32640": {
+"age": 34,
+"alive": true,
+"children": [
+37913
+],
+"dynasty_id": 3515,
+"faith_id": 54,
+"id": 32640,
+"is_female": false,
+"liege_id": 0,
+"name": "Somatu",
+"ruler_tier": 2
+},
+"32818": {
+"age": 34,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 34,
+"id": 32818,
+"is_female": false,
+"liege_id": 0,
+"name": "Kuchuguden",
+"ruler_tier": 2
+},
+"32826": {
+"age": 34,
+"alive": true,
+"children": [
+37402
+],
+"dynasty_id": 4464,
+"faith_id": 54,
+"id": 32826,
+"is_female": false,
+"liege_id": 0,
+"name": "Henes",
+"ruler_tier": 2
+},
+"32857": {
+"age": 33,
+"alive": true,
+"children": [
+36617,
+37654
+],
+"dynasty_id": 2373,
+"faith_id": 23,
+"id": 32857,
+"is_female": false,
+"liege_id": 30201,
+"name": "Thrugot",
+"ruler_tier": 3
+},
+"32944": {
+"age": 33,
+"alive": true,
+"children": [
+38584
+],
+"dynasty_id": 2333,
+"faith_id": 69,
+"id": 32944,
+"is_female": false,
+"liege_id": 0,
+"name": "Muhmud",
+"ruler_tier": 4
+},
+"32980": {
+"age": 33,
+"alive": true,
+"children": [
+61177,
+61178,
+61179
+],
+"dynasty_id": 10829,
+"faith_id": 118,
+"id": 32980,
+"is_female": false,
+"liege_id": 30665,
+"name": "Barchuq",
+"ruler_tier": 2
+},
+"32982": {
+"age": 33,
+"alive": true,
+"children": [
+37909
+],
+"dynasty_id": 3534,
+"faith_id": 113,
+"id": 32982,
+"is_female": false,
+"liege_id": 0,
+"name": "Malyaka",
+"ruler_tier": 2
+},
+"32990": {
+"age": 33,
+"alive": true,
+"children": [
+61197,
+61198,
+61199
+],
+"dynasty_id": 3484,
+"faith_id": 24,
+"id": 32990,
+"is_female": false,
+"liege_id": 31269,
+"name": "Ivan",
+"ruler_tier": 2
+},
+"33023": {
+"age": 32,
+"alive": true,
+"children": [],
+"dynasty_id": 1506,
+"faith_id": 23,
+"id": 33023,
+"is_female": false,
+"liege_id": 30201,
+"name": "Skjalm",
+"ruler_tier": 2
+},
+"33115": {
+"age": 32,
+"alive": true,
+"children": [
+38727
+],
+"dynasty_id": 2333,
+"faith_id": 69,
+"id": 33115,
+"is_female": false,
+"liege_id": 0,
+"name": "Yaqub",
+"ruler_tier": 2
+},
+"33152": {
+"age": 32,
+"alive": true,
+"children": [
+37772
+],
+"dynasty_id": 3634,
+"faith_id": 34,
+"id": 33152,
+"is_female": false,
+"liege_id": 0,
+"name": "Jamuqa",
+"ruler_tier": 3
+},
+"33314": {
+"age": 31,
+"alive": true,
+"children": [
+37737,
+38427
+],
+"dynasty_id": 3255,
+"faith_id": 46,
+"id": 33314,
+"is_female": false,
+"liege_id": 0,
+"name": "Arslan",
+"ruler_tier": 2
+},
+"33321": {
+"age": 31,
+"alive": true,
+"children": [],
+"dynasty_id": 1754,
+"faith_id": 23,
+"id": 33321,
+"is_female": false,
+"liege_id": 0,
+"name": "Gisulf",
+"ruler_tier": 3
+},
+"33327": {
+"age": 31,
+"alive": true,
+"children": [
+61243,
+61244
+],
+"dynasty_id": 1897,
+"faith_id": 67,
+"id": 33327,
+"is_female": false,
+"liege_id": 0,
+"name": "Yusuf",
+"ruler_tier": 2
+},
+"33340": {
+"age": 31,
+"alive": true,
+"children": [
+38458
+],
+"dynasty_id": 175,
+"faith_id": 23,
+"id": 33340,
+"is_female": false,
+"liege_id": 29743,
+"name": "Robert",
+"ruler_tier": 2
+},
+"33389": {
+"age": 31,
+"alive": true,
+"children": [
+38192,
+38889
+],
+"dynasty_id": 3550,
+"faith_id": 118,
+"id": 33389,
+"is_female": false,
+"liege_id": 0,
+"name": "Kozel",
+"ruler_tier": 3
+},
+"33525": {
+"age": 30,
+"alive": true,
+"children": [
+61288,
+61289
+],
+"dynasty_id": 1900,
+"faith_id": 67,
+"id": 33525,
+"is_female": false,
+"liege_id": 0,
+"name": "Najib",
+"ruler_tier": 2
+},
+"33534": {
+"age": 30,
+"alive": true,
+"children": [
+61291,
+61292
+],
+"dynasty_id": 4361,
+"faith_id": 54,
+"id": 33534,
+"is_female": true,
+"liege_id": 0,
+"name": "Uksáhkká",
+"ruler_tier": 2
+},
+"33555": {
+"age": 30,
+"alive": true,
+"children": [
+61297,
+61298
+],
+"dynasty_id": 10836,
+"faith_id": 118,
+"id": 33555,
+"is_female": false,
+"liege_id": 29379,
+"name": "Eldeçyuk",
+"ruler_tier": 2
+},
+"33562": {
+"age": 30,
+"alive": true,
+"children": [
+39049
+],
+"dynasty_id": 3535,
+"faith_id": 118,
+"id": 33562,
+"is_female": false,
+"liege_id": 0,
+"name": "Hulyen",
+"ruler_tier": 2
+},
+"33572": {
+"age": 30,
+"alive": true,
+"children": [
+61305,
+61306
+],
+"dynasty_id": 11565,
+"faith_id": 34,
+"id": 33572,
+"is_female": false,
+"liege_id": 0,
+"name": "Daaritai",
+"ruler_tier": 2
+},
+"33750": {
+"age": 29,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 33750,
+"is_female": false,
+"liege_id": 0,
+"name": "Baytursun",
+"ruler_tier": 2
+},
+"33765": {
+"age": 28,
+"alive": true,
+"children": [
+61365,
+61366
+],
+"dynasty_id": 4463,
+"faith_id": 54,
+"id": 33765,
+"is_female": false,
+"liege_id": 0,
+"name": "Ruigi",
+"ruler_tier": 2
+},
+"33772": {
+"age": 28,
+"alive": true,
+"children": [
+61374,
+61375
+],
+"dynasty_id": 10837,
+"faith_id": 118,
+"id": 33772,
+"is_female": false,
+"liege_id": 33389,
+"name": "Tapar",
+"ruler_tier": 2
+},
+"33899": {
+"age": 28,
+"alive": true,
+"children": [
+61386,
+61387
+],
+"dynasty_id": 2797,
+"faith_id": 60,
+"id": 33899,
+"is_female": false,
+"liege_id": 31918,
+"name": "Bancharasadeva",
+"ruler_tier": 2
+},
+"33916": {
+"age": 28,
+"alive": true,
+"children": [
+37751
+],
+"dynasty_id": 2341,
+"faith_id": 23,
+"id": 33916,
+"is_female": false,
+"liege_id": 28545,
+"name": "Sigfus",
+"ruler_tier": 2
+},
+"33920": {
+"age": 28,
+"alive": true,
+"children": [
+61395,
+61396
+],
+"dynasty_id": 4358,
+"faith_id": 54,
+"id": 33920,
+"is_female": false,
+"liege_id": 0,
+"name": "Orddot",
+"ruler_tier": 2
+},
+"33948": {
+"age": 28,
+"alive": true,
+"children": [
+38723
+],
+"dynasty_id": 3554,
+"faith_id": 118,
+"id": 33948,
+"is_female": false,
+"liege_id": 0,
+"name": "Koza",
+"ruler_tier": 2
+},
+"33963": {
+"age": 28,
+"alive": true,
+"children": [
+39460
+],
+"dynasty_id": 3516,
+"faith_id": 54,
+"id": 33963,
+"is_female": false,
+"liege_id": 0,
+"name": "Ignoi",
+"ruler_tier": 2
+},
+"34068": {
+"age": 27,
+"alive": true,
+"children": [
+61464,
+61465
+],
+"dynasty_id": 2124,
+"faith_id": 54,
+"id": 34068,
+"is_female": false,
+"liege_id": 0,
+"name": "Voitto",
+"ruler_tier": 2
+},
+"34069": {
+"age": 27,
+"alive": true,
+"children": [
+61467,
+61468
+],
+"dynasty_id": 2121,
+"faith_id": 54,
+"id": 34069,
+"is_female": false,
+"liege_id": 0,
+"name": "Kaleva",
+"ruler_tier": 2
+},
+"34224": {
+"age": 27,
+"alive": true,
+"children": [
+39384
+],
+"dynasty_id": 1902,
+"faith_id": 67,
+"id": 34224,
+"is_female": false,
+"liege_id": 0,
+"name": "Ramadan",
+"ruler_tier": 2
+},
+"34237": {
+"age": 27,
+"alive": true,
+"children": [
+38701,
+39023,
+39200,
+39648
+],
+"dynasty_id": 2357,
+"faith_id": 23,
+"id": 34237,
+"is_female": false,
+"liege_id": 29743,
+"name": "Geoffroy",
+"ruler_tier": 2
+},
+"34238": {
+"age": 27,
+"alive": true,
+"children": [
+61537,
+61538
+],
+"dynasty_id": 2081,
+"faith_id": 23,
+"id": 34238,
+"is_female": false,
+"liege_id": 29767,
+"name": "Lodin",
+"ruler_tier": 2
+},
+"34239": {
+"age": 27,
+"alive": true,
+"children": [
+61540,
+61541
+],
+"dynasty_id": 2082,
+"faith_id": 23,
+"id": 34239,
+"is_female": false,
+"liege_id": 29767,
+"name": "Jon",
+"ruler_tier": 2
+},
+"34241": {
+"age": 27,
+"alive": true,
+"children": [
+61543,
+61544
+],
+"dynasty_id": 2088,
+"faith_id": 23,
+"id": 34241,
+"is_female": false,
+"liege_id": 0,
+"name": "Finn",
+"ruler_tier": 2
+},
+"34283": {
+"age": 27,
+"alive": true,
+"children": [
+38499,
+38707,
+38865
+],
+"dynasty_id": 2572,
+"faith_id": 54,
+"id": 34283,
+"is_female": false,
+"liege_id": 35194,
+"name": "Yurak",
+"ruler_tier": 2
+},
+"34287": {
+"age": 27,
+"alive": true,
+"children": [
+61567,
+61568
+],
+"dynasty_id": 2089,
+"faith_id": 23,
+"id": 34287,
+"is_female": false,
+"liege_id": 36008,
+"name": "Tjudmund",
+"ruler_tier": 2
+},
+"34288": {
+"age": 27,
+"alive": true,
+"children": [
+61570,
+61571
+],
+"dynasty_id": 2090,
+"faith_id": 55,
+"id": 34288,
+"is_female": false,
+"liege_id": 32614,
+"name": "Olaf",
+"ruler_tier": 2
+},
+"34289": {
+"age": 27,
+"alive": true,
+"children": [
+61573,
+61574
+],
+"dynasty_id": 2095,
+"faith_id": 23,
+"id": 34289,
+"is_female": false,
+"liege_id": 36008,
+"name": "Tyke",
+"ruler_tier": 2
+},
+"34290": {
+"age": 27,
+"alive": true,
+"children": [
+61576,
+61577
+],
+"dynasty_id": 2092,
+"faith_id": 23,
+"id": 34290,
+"is_female": false,
+"liege_id": 0,
+"name": "Faste",
+"ruler_tier": 2
+},
+"34295": {
+"age": 27,
+"alive": true,
+"children": [
+61579,
+61580
+],
+"dynasty_id": 2087,
+"faith_id": 55,
+"id": 34295,
+"is_female": false,
+"liege_id": 32614,
+"name": "Kolbjörn",
+"ruler_tier": 2
+},
+"34296": {
+"age": 27,
+"alive": true,
+"children": [
+61582,
+61583
+],
+"dynasty_id": 2086,
+"faith_id": 55,
+"id": 34296,
+"is_female": false,
+"liege_id": 0,
+"name": "Thord",
+"ruler_tier": 2
+},
+"34297": {
+"age": 27,
+"alive": true,
+"children": [
+61585,
+61586
+],
+"dynasty_id": 2085,
+"faith_id": 55,
+"id": 34297,
+"is_female": false,
+"liege_id": 0,
+"name": "Botulf",
+"ruler_tier": 2
+},
+"34612": {
+"age": 26,
+"alive": true,
+"children": [
+61672,
+61673
+],
+"dynasty_id": 2127,
+"faith_id": 54,
+"id": 34612,
+"is_female": false,
+"liege_id": 0,
+"name": "Susi",
+"ruler_tier": 2
+},
+"34614": {
+"age": 26,
+"alive": true,
+"children": [
+38425
+],
+"dynasty_id": 2333,
+"faith_id": 69,
+"id": 34614,
+"is_female": false,
+"liege_id": 32944,
+"name": "Ahmad",
+"ruler_tier": 3
+},
+"34647": {
+"age": 26,
+"alive": true,
+"children": [
+61690,
+61691
+],
+"dynasty_id": 3249,
+"faith_id": 60,
+"id": 34647,
+"is_female": false,
+"liege_id": 28053,
+"name": "Munja",
+"ruler_tier": 2
+},
+"34674": {
+"age": 26,
+"alive": true,
+"children": [],
+"dynasty_id": 2774,
+"faith_id": 61,
+"id": 34674,
+"is_female": false,
+"liege_id": 28053,
+"name": "Jagadeva",
+"ruler_tier": 2
+},
+"34716": {
+"age": 26,
+"alive": true,
+"children": [
+38535
+],
+"dynasty_id": 4499,
+"faith_id": 60,
+"id": 34716,
+"is_female": false,
+"liege_id": 28053,
+"name": "Durgaraja",
+"ruler_tier": 2
+},
+"34771": {
+"age": 26,
+"alive": true,
+"children": [],
+"dynasty_id": 175,
+"faith_id": 23,
+"id": 34771,
+"is_female": false,
+"liege_id": 29743,
+"name": "Abelard",
+"ruler_tier": 2
+},
+"34774": {
+"age": 26,
+"alive": true,
+"children": [
+38719,
+38886,
+39039,
+39220
+],
+"dynasty_id": 1494,
+"faith_id": 23,
+"id": 34774,
+"is_female": false,
+"liege_id": 29767,
+"name": "Skofte",
+"ruler_tier": 2
+},
+"34781": {
+"age": 26,
+"alive": true,
+"children": [
+61726
+],
+"dynasty_id": 1509,
+"faith_id": 55,
+"id": 34781,
+"is_female": false,
+"liege_id": 32614,
+"name": "Tolir",
+"ruler_tier": 2
+},
+"34794": {
+"age": 26,
+"alive": true,
+"children": [
+61738,
+61739
+],
+"dynasty_id": 11567,
+"faith_id": 69,
+"id": 34794,
+"is_female": false,
+"liege_id": 0,
+"name": "Kobyak",
+"ruler_tier": 2
+},
+"34800": {
+"age": 26,
+"alive": true,
+"children": [
+61747,
+61748
+],
+"dynasty_id": 3487,
+"faith_id": 24,
+"id": 34800,
+"is_female": false,
+"liege_id": 31269,
+"name": "Gavriil",
+"ruler_tier": 2
+},
+"34842": {
+"age": 25,
+"alive": true,
+"children": [],
+"dynasty_id": 1508,
+"faith_id": 23,
+"id": 34842,
+"is_female": false,
+"liege_id": 30201,
+"name": "Harald",
+"ruler_tier": 2
+},
+"34979": {
+"age": 25,
+"alive": true,
+"children": [
+61777,
+61778
+],
+"dynasty_id": 3496,
+"faith_id": 24,
+"id": 34979,
+"is_female": false,
+"liege_id": 32430,
+"name": "Lev",
+"ruler_tier": 2
+},
+"34988": {
+"age": 25,
+"alive": true,
+"children": [
+61789,
+61790
+],
+"dynasty_id": 10855,
+"faith_id": 118,
+"id": 34988,
+"is_female": false,
+"liege_id": 0,
+"name": "Girgen",
+"ruler_tier": 2
+},
+"34993": {
+"age": 25,
+"alive": true,
+"children": [
+61801,
+61802
+],
+"dynasty_id": 10856,
+"faith_id": 118,
+"id": 34993,
+"is_female": false,
+"liege_id": 0,
+"name": "Sotan",
+"ruler_tier": 2
+},
+"34998": {
+"age": 25,
+"alive": true,
+"children": [
+39046
+],
+"dynasty_id": 3537,
+"faith_id": 118,
+"id": 34998,
+"is_female": false,
+"liege_id": 0,
+"name": "Kotyan",
+"ruler_tier": 2
+},
+"35002": {
+"age": 24,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 35002,
+"is_female": false,
+"liege_id": 0,
+"name": "Suthoi",
+"ruler_tier": 2
+},
+"35194": {
+"age": 24,
+"alive": true,
+"children": [
+61851
+],
+"dynasty_id": 3514,
+"faith_id": 54,
+"id": 35194,
+"is_female": false,
+"liege_id": 0,
+"name": "Sarak",
+"ruler_tier": 3
+},
+"35205": {
+"age": 24,
+"alive": true,
+"children": [
+39705
+],
+"dynasty_id": 3536,
+"faith_id": 118,
+"id": 35205,
+"is_female": false,
+"liege_id": 0,
+"name": "Pulad",
+"ruler_tier": 2
+},
+"35206": {
+"age": 24,
+"alive": true,
+"children": [
+61857
+],
+"dynasty_id": 10857,
+"faith_id": 118,
+"id": 35206,
+"is_female": false,
+"liege_id": 29379,
+"name": "Manj",
+"ruler_tier": 2
+},
+"35216": {
+"age": 23,
+"alive": true,
+"children": [
+61863
+],
+"dynasty_id": 3517,
+"faith_id": 54,
+"id": 35216,
+"is_female": false,
+"liege_id": 0,
+"name": "Jelisei",
+"ruler_tier": 2
+},
+"35343": {
+"age": 23,
+"alive": true,
+"children": [],
+"dynasty_id": 1498,
+"faith_id": 23,
+"id": 35343,
+"is_female": false,
+"liege_id": 29767,
+"name": "Pål",
+"ruler_tier": 3
+},
+"35350": {
+"age": 23,
+"alive": true,
+"children": [],
+"dynasty_id": 1597,
+"faith_id": 24,
+"id": 35350,
+"is_female": false,
+"liege_id": 31269,
+"name": "Yaropolk",
+"ruler_tier": 2
+},
+"35384": {
+"age": 23,
+"alive": true,
+"children": [
+61887
+],
+"dynasty_id": 10860,
+"faith_id": 118,
+"id": 35384,
+"is_female": false,
+"liege_id": 0,
+"name": "Alpra",
+"ruler_tier": 2
+},
+"35549": {
+"age": 22,
+"alive": true,
+"children": [
+61981
+],
+"dynasty_id": 2395,
+"faith_id": 24,
+"id": 35549,
+"is_female": false,
+"liege_id": 31269,
+"name": "Ivan",
+"ruler_tier": 2
+},
+"35628": {
+"age": 21,
+"alive": true,
+"children": [
+62011
+],
+"dynasty_id": 2119,
+"faith_id": 54,
+"id": 35628,
+"is_female": false,
+"liege_id": 0,
+"name": "Mielus",
+"ruler_tier": 2
+},
+"35795": {
+"age": 21,
+"alive": true,
+"children": [
+62029
+],
+"dynasty_id": 4478,
+"faith_id": 60,
+"id": 35795,
+"is_female": false,
+"liege_id": 29100,
+"name": "Naralokavira",
+"ruler_tier": 2
+},
+"35839": {
+"age": 21,
+"alive": true,
+"children": [
+62036
+],
+"dynasty_id": 3478,
+"faith_id": 24,
+"id": 35839,
+"is_female": false,
+"liege_id": 31269,
+"name": "Dmitriy",
+"ruler_tier": 2
+},
+"35846": {
+"age": 20,
+"alive": true,
+"children": [
+62042
+],
+"dynasty_id": 3576,
+"faith_id": 11,
+"id": 35846,
+"is_female": false,
+"liege_id": 0,
+"name": "Kubasar",
+"ruler_tier": 2
+},
+"35849": {
+"age": 20,
+"alive": true,
+"children": [],
+"dynasty_id": 3495,
+"faith_id": 24,
+"id": 35849,
+"is_female": false,
+"liege_id": 32430,
+"name": "Kirill",
+"ruler_tier": 2
+},
+"35852": {
+"age": 20,
+"alive": true,
+"children": [
+62046
+],
+"dynasty_id": 10866,
+"faith_id": 118,
+"id": 35852,
+"is_female": false,
+"liege_id": 0,
+"name": "Kopulch",
+"ruler_tier": 2
+},
+"36005": {
+"age": 20,
+"alive": true,
+"children": [],
+"dynasty_id": 1597,
+"faith_id": 24,
+"id": 36005,
+"is_female": false,
+"liege_id": 31806,
+"name": "Gleb",
+"ruler_tier": 2
+},
+"36008": {
+"age": 20,
+"alive": true,
+"children": [],
+"dynasty_id": 1516,
+"faith_id": 23,
+"id": 36008,
+"is_female": false,
+"liege_id": 0,
+"name": "Erik",
+"ruler_tier": 4
+},
+"36009": {
+"age": 20,
+"alive": true,
+"children": [
+62056
+],
+"dynasty_id": 4462,
+"faith_id": 54,
+"id": 36009,
+"is_female": false,
+"liege_id": 0,
+"name": "Dávgon",
+"ruler_tier": 2
+},
+"36163": {
+"age": 19,
+"alive": true,
+"children": [
+39675
+],
+"dynasty_id": 1513,
+"faith_id": 23,
+"id": 36163,
+"is_female": false,
+"liege_id": 36008,
+"name": "Botstain",
+"ruler_tier": 3
+},
+"36181": {
+"age": 19,
+"alive": true,
+"children": [
+39452
+],
+"dynasty_id": 1597,
+"faith_id": 24,
+"id": 36181,
+"is_female": false,
+"liege_id": 0,
+"name": "Mstislav",
+"ruler_tier": 3
+},
+"36186": {
+"age": 19,
+"alive": true,
+"children": [
+62076
+],
+"dynasty_id": 4461,
+"faith_id": 54,
+"id": 36186,
+"is_female": false,
+"liege_id": 0,
+"name": "Juvven",
+"ruler_tier": 2
+},
+"36196": {
+"age": 19,
+"alive": true,
+"children": [
+62084
+],
+"dynasty_id": 3635,
+"faith_id": 34,
+"id": 36196,
+"is_female": false,
+"liege_id": 0,
+"name": "Saryk",
+"ruler_tier": 2
+},
+"36360": {
+"age": 18,
+"alive": true,
+"children": [],
+"dynasty_id": 1515,
+"faith_id": 23,
+"id": 36360,
+"is_female": false,
+"liege_id": 29767,
+"name": "Magnús",
+"ruler_tier": 3
+},
+"36363": {
+"age": 18,
+"alive": true,
+"children": [],
+"dynasty_id": 1597,
+"faith_id": 24,
+"id": 36363,
+"is_female": false,
+"liege_id": 31806,
+"name": "Roman",
+"ruler_tier": 2
+},
+"36364": {
+"age": 18,
+"alive": true,
+"children": [
+62100
+],
+"dynasty_id": 3310,
+"faith_id": 55,
+"id": 36364,
+"is_female": false,
+"liege_id": 32614,
+"name": "Björn",
+"ruler_tier": 2
+},
+"36368": {
+"age": 18,
+"alive": true,
+"children": [],
+"dynasty_id": 3518,
+"faith_id": 54,
+"id": 36368,
+"is_female": false,
+"liege_id": 0,
+"name": "Vihtora",
+"ruler_tier": 2
+},
+"36534": {
+"age": 17,
+"alive": true,
+"children": [],
+"dynasty_id": null,
+"faith_id": 118,
+"id": 36534,
+"is_female": false,
+"liege_id": 0,
+"name": "Kza",
+"ruler_tier": 2
+},
+"36617": {
+"age": 16,
+"alive": true,
+"children": [
+39506
+],
+"dynasty_id": 2373,
+"faith_id": 23,
+"id": 36617,
+"is_female": false,
+"liege_id": 32857,
+"name": "Svend",
+"ruler_tier": 2
+},
+"36625": {
+"age": 16,
+"alive": true,
+"children": [],
+"dynasty_id": 2129,
+"faith_id": 54,
+"id": 36625,
+"is_female": false,
+"liege_id": 36181,
+"name": "Ovtay",
+"ruler_tier": 2
+},
+"36629": {
+"age": 16,
+"alive": true,
+"children": [],
+"dynasty_id": 2125,
+"faith_id": 54,
+"id": 36629,
+"is_female": false,
+"liege_id": 36631,
+"name": "Satajalka",
+"ruler_tier": 2
+},
+"36630": {
+"age": 16,
+"alive": true,
+"children": [],
+"dynasty_id": 2125,
+"faith_id": 54,
+"id": 36630,
+"is_female": false,
+"liege_id": 0,
+"name": "Mielus",
+"ruler_tier": 2
+},
+"36631": {
+"age": 16,
+"alive": true,
+"children": [],
+"dynasty_id": 2120,
+"faith_id": 54,
+"id": 36631,
+"is_female": false,
+"liege_id": 0,
+"name": "Otso",
+"ruler_tier": 3
+},
+"36775": {
+"age": 16,
+"alive": true,
+"children": [],
+"dynasty_id": 2123,
+"faith_id": 54,
+"id": 36775,
+"is_female": false,
+"liege_id": 0,
+"name": "Kalevi",
+"ruler_tier": 3
+},
+"36813": {
+"age": 16,
+"alive": true,
+"children": [],
+"dynasty_id": 1515,
+"faith_id": 23,
+"id": 36813,
+"is_female": false,
+"liege_id": 29767,
+"name": "Ólafr",
+"ruler_tier": 2
+},
+"36814": {
+"age": 16,
+"alive": true,
+"children": [],
+"dynasty_id": 1495,
+"faith_id": 23,
+"id": 36814,
+"is_female": false,
+"liege_id": 29767,
+"name": "Ögmundr",
+"ruler_tier": 3
+},
+"36841": {
+"age": 16,
+"alive": true,
+"children": [],
+"dynasty_id": 2084,
+"faith_id": 54,
+"id": 36841,
+"is_female": false,
+"liege_id": 0,
+"name": "Njuolla",
+"ruler_tier": 2
+},
+"36842": {
+"age": 16,
+"alive": true,
+"children": [],
+"dynasty_id": 2122,
+"faith_id": 54,
+"id": 36842,
+"is_female": false,
+"liege_id": 0,
+"name": "Baeivi",
+"ruler_tier": 2
+},
+"36922": {
+"age": 15,
+"alive": true,
+"children": [],
+"dynasty_id": 1597,
+"faith_id": 24,
+"id": 36922,
+"is_female": false,
+"liege_id": 36181,
+"name": "Sviatopolk",
+"ruler_tier": 2
+},
+"37282": {
+"age": 13,
+"alive": true,
+"children": [],
+"dynasty_id": 1597,
+"faith_id": 24,
+"id": 37282,
+"is_female": false,
+"liege_id": 32431,
+"name": "Gleb",
+"ruler_tier": 2
+},
+"37758": {
+"age": 10,
+"alive": true,
+"children": [],
+"dynasty_id": 1514,
+"faith_id": 23,
+"id": 37758,
+"is_female": false,
+"liege_id": 36008,
+"name": "Sven",
+"ruler_tier": 3
+},
+"38050": {
+"age": 8,
+"alive": true,
+"children": [],
+"dynasty_id": 3494,
+"faith_id": 24,
+"id": 38050,
+"is_female": false,
+"liege_id": 31806,
+"name": "Nikita",
+"ruler_tier": 2
+},
+"38427": {
+"age": 6,
+"alive": true,
+"children": [],
+"dynasty_id": 3255,
+"faith_id": 46,
+"id": 38427,
+"is_female": false,
+"liege_id": 0,
+"name": "Atrak",
+"ruler_tier": 2
+},
+"38579": {
+"age": 6,
+"alive": true,
+"children": [],
+"dynasty_id": 1597,
+"faith_id": 24,
+"id": 38579,
+"is_female": true,
+"liege_id": 36181,
+"name": "Yevpraxia",
+"ruler_tier": 2
+},
+"38584": {
+"age": 6,
+"alive": true,
+"children": [],
+"dynasty_id": 2333,
+"faith_id": 69,
+"id": 38584,
+"is_female": false,
+"liege_id": 32944,
+"name": "Ahmad",
+"ruler_tier": 2
+},
+"39452": {
+"age": 1,
+"alive": true,
+"children": [],
+"dynasty_id": 1597,
+"faith_id": 24,
+"id": 39452,
+"is_female": false,
+"liege_id": 36181,
+"name": "Rostislav",
+"ruler_tier": 2
+}
+},
+"cover_1066": "==================== 31269 members 26 realm counties enumerated 31 realm_total_counties 31\n  k_galicia-volhynia: 11/11 in realm, holder None, NOT in search  >half & unheld: CREATABLE  ['c_terebovl', 'c_zaslavl', 'c_lviv', 'c_cherven', 'c_belz', 'c_volodymyr']\n  k_ruthenia: 9/23 in realm, holder 31269, in search  ['c_turov', 'c_kiev', 'c_zhytomyr', 'c_zvyahel', 'c_chornobyl', 'c_korosten']\n  k_white_rus: 6/17 in realm, holder None, in search  ['c_slutsk', 'c_babruysk', 'c_novogrudok', 'c_volkovysk', 'c_pinsk', 'c_kletsk']\n  k_moldavia: 4/14 in realm, holder None, NOT in search  ['c_suceava', 'c_neamnt', 'c_dorohoi', 'c_hotin']\n  k_caucasus: 1/14 in realm, holder None, NOT in search  ['c_tmutarakan']\n==================== 29767 members 18 realm counties enumerated 24 realm_total_counties 24\n  k_norway: 22/30 in realm, holder 29767, in search  ['c_trandheim', 'c_norwegian_more', 'c_gauldala', 'c_namdalfylki', 'c_faereyar', 'c_rogalandi']\n  k_scotland: 2/26 in realm, holder 32624, NOT in search  ['c_sutherland', 'c_caithness']\n==================== 28053 members 56 realm counties enumerated 34 realm_total_counties 34\n  k_karnata: 13/14 in realm, holder 28053, in search  ['c_kalyani', 'c_idatarainadu', 'c_srirangapatna', 'c_mahishaka', 'c_banavasi', 'c_vaijayanti']\n  k_maharastra: 13/17 in realm, holder None, in search  >half & unheld: CREATABLE  ['c_kondana', 'c_surparaka', 'c_panaji', 'c_ashmaka', 'c_naldurg', 'c_karahataka']\n  k_telingana: 6/7 in realm, holder None, in search  >half & unheld: CREATABLE  ['c_orangallu', 'c_balkonda', 'c_pannagallu', 'c_katukuru', 'c_kambampet', 'c_racakonda']\n  k_malwa: 1/12 in realm, holder 33354, NOT in search  ['c_burhanpur']\n  k_gujarat: 1/13 in realm, holder 34672, NOT in search  ['c_daman']\n",
+"deaths": {
+"28053": {
+"death_seen_at_step_date": "1075.07.10",
+"forecast": {
+"takers": [
+31443,
+32314
+],
+"tier_search": {
+"complete": true,
+"realm_counties": 25,
+"realm_counties_covered": 25,
+"tier": 4
+},
+"younger": [
+{
+"fate": "leaves_realm",
+"id": 32314,
+"name": "Jayasimha",
+"takes_title": "k_telingana",
+"title_id": 11531
+}
+]
+},
+"forecast_titles_now": [
+{
+"holder_id": 31443,
+"holder_name": "Somesvara",
+"title": "k_telingana"
+}
+],
+"last_forecast_date": "1074.07.10",
+"ruler": 28053,
+"sons_now": [
+{
+"dead": false,
+"held_title_count": 9,
+"id": 31443,
+"liege_id": 0,
+"name": "Somesvara",
+"primary_title": "k_karnata",
+"realm_total_counties": 22,
+"ruler_tier": 4,
+"title_tier": 4,
+"top_liege_id": 31443
+},
+{
+"dead": false,
+"held_title_count": 4,
+"id": 32314,
+"liege_id": 0,
+"name": "Jayasimha",
+"primary_title": "k_maharastra",
+"realm_total_counties": 3,
+"ruler_tier": 4,
+"title_tier": 4,
+"top_liege_id": 32314
+}
+]
+},
+"29767": {
+"death_seen_at_step_date": "1083.03.05",
+"forecast": {
+"takers": [
+36813
+],
+"tier_search": {
+"complete": false,
+"not_covered": "2 of your realm's 32 counties lie under titles of your tier this search did not reach (land your vassals hold under duchies you do not)",
+"realm_counties": 32,
+"realm_counties_covered": 30,
+"tier": 4
+},
+"younger": []
+},
+"forecast_titles_now": [],
+"last_forecast_date": "1082.10.09",
+"ruler": 29767,
+"sons_now": [
+{
+"dead": false,
+"held_title_count": 16,
+"id": 36813,
+"liege_id": 0,
+"name": "Ólafr",
+"primary_title": "k_norway",
+"realm_total_counties": 32,
+"ruler_tier": 4,
+"title_tier": 4,
+"top_liege_id": 36813
+}
+]
+},
+"31269": {
+"death_seen_at_step_date": "1077.07.10",
+"forecast": {
+"takers": [
+35350,
+36181,
+36922
+],
+"tier_search": {
+"complete": false,
+"not_covered": "16 of your realm's 39 counties lie under titles of your tier this search did not reach (land your vassals hold under duchies you do not)",
+"realm_counties": 39,
+"realm_counties_covered": 23,
+"tier": 4
+},
+"younger": [
+{
+"fate": "leaves_realm",
+"id": 36181,
+"name": "Mstislav",
+"takes_title": "k_white_rus",
+"title_id": 3661
+},
+{
+"fate": "may_leave_realm",
+"id": 36922,
+"name": "Sviatopolk",
+"takes_title": null,
+"title_id": null
+}
+]
+},
+"forecast_titles_now": [
+{
+"holder_id": 36922,
+"holder_name": "Sviatopolk",
+"title": "k_white_rus"
+}
+],
+"last_forecast_date": "1076.07.10",
+"ruler": 31269,
+"sons_now": [
+{
+"dead": false,
+"held_title_count": 18,
+"id": 35350,
+"liege_id": 0,
+"name": "Yaropolk",
+"primary_title": "k_ruthenia",
+"realm_total_counties": 17,
+"ruler_tier": 4,
+"title_tier": 4,
+"top_liege_id": 35350
+},
+{
+"dead": false,
+"held_title_count": 11,
+"id": 36181,
+"liege_id": 0,
+"name": "Mstislav",
+"primary_title": "k_galicia-volhynia",
+"realm_total_counties": 19,
+"ruler_tier": 4,
+"title_tier": 4,
+"top_liege_id": 36181
+},
+{
+"dead": false,
+"held_title_count": 5,
+"id": 36922,
+"liege_id": 0,
+"name": "Sviatopolk",
+"primary_title": "k_white_rus",
+"realm_total_counties": 6,
+"ruler_tier": 4,
+"title_tier": 4,
+"top_liege_id": 36922
+}
+]
+}
+},
+"development_1066": {
+"27044": [
+{
+"development": 10,
+"key": "c_kambampet",
+"title_id": 11543
+}
+],
+"27647": [
+{
+"development": 10,
+"key": "c_parivi",
+"title_id": 11394
+}
+],
+"27765": [
+{
+"development": 10,
+"key": "c_katukuru",
+"title_id": 11551
+}
+],
+"28053": [
+{
+"development": 12,
+"key": "c_kalyani",
+"title_id": 11361
+},
+{
+"development": 10,
+"key": "c_kondana",
+"title_id": 11324
+}
+],
+"29036": [
+{
+"development": 10,
+"key": "c_ashmaka",
+"title_id": 11344
+},
+{
+"development": 10,
+"key": "c_naldurg",
+"title_id": 11350
+}
+],
+"29037": [
+{
+"development": 12,
+"key": "c_srirangapatna",
+"title_id": 11371
+},
+{
+"development": 12,
+"key": "c_mahishaka",
+"title_id": 11376
+}
+],
+"29055": [
+{
+"development": 12,
+"key": "c_devagiri",
+"title_id": 11276
+},
+{
+"development": 10,
+"key": "c_vatsagulma",
+"title_id": 11285
+},
+{
+"development": 10,
+"key": "c_trikuta",
+"title_id": 11329
+},
+{
+"development": 12,
+"key": "c_burhanpur",
+"title_id": 10824
+}
+],
+"29108": [
+{
+"development": 10,
+"key": "c_racakonda",
+"title_id": 11556
+}
+],
+"29563": [
+{
+"development": 10,
+"key": "c_banavasi",
+"title_id": 11402
+},
+{
+"development": 12,
+"key": "c_vaijayanti",
+"title_id": 11418
+},
+{
+"development": 12,
+"key": "c_koppam",
+"title_id": 11422
+}
+],
+"29767": [
+{
+"development": 7,
+"key": "c_trandheim",
+"title_id": 2750
+},
+{
+"development": 7,
+"key": "c_norwegian_more",
+"title_id": 2755
+},
+{
+"development": 4,
+"key": "c_gauldala",
+"title_id": 2775
+},
+{
+"development": 4,
+"key": "c_namdalfylki",
+"title_id": 2788
+},
+{
+"development": 4,
+"key": "c_faereyar",
+"title_id": 2810
+}
+],
+"29880": [
+{
+"development": 18,
+"key": "c_daman",
+"title_id": 10689
+}
+],
+"30560": [
+{
+"development": 10,
+"key": "c_adoni",
+"title_id": 11398
+}
+],
+"30651": [
+{
+"development": 10,
+"key": "c_orangallu",
+"title_id": 11533
+}
+],
+"30838": [
+{
+"development": 7,
+"key": "c_hordalandi",
+"title_id": 2737
+},
+{
+"development": 7,
+"key": "c_sogn",
+"title_id": 2743
+},
+{
+"development": 7,
+"key": "c_firdafylki",
+"title_id": 2759
+}
+],
+"31269": [
+{
+"development": 8,
+"key": "c_turov",
+"title_id": 3528
+},
+{
+"development": 15,
+"key": "c_kiev",
+"title_id": 3499
+},
+{
+"development": 7,
+"key": "c_zhytomyr",
+"title_id": 3506
+},
+{
+"development": 7,
+"key": "c_zvyahel",
+"title_id": 3510
+},
+{
+"development": 7,
+"key": "c_chornobyl",
+"title_id": 3515
+}
+],
+"31443": [
+{
+"development": 12,
+"key": "c_idatarainadu",
+"title_id": 11408
+}
+],
+"31508": [
+{
+"development": 4,
+"key": "c_rogalandi",
+"title_id": 2733
+}
+],
+"31643": [
+{
+"development": 12,
+"key": "c_vatapi",
+"title_id": 11413
+},
+{
+"development": 10,
+"key": "c_karahataka",
+"title_id": 11335
+},
+{
+"development": 10,
+"key": "c_kolhapur",
+"title_id": 11355
+}
+],
+"31918": [
+{
+"development": 10,
+"key": "c_gutti",
+"title_id": 11390
+}
+],
+"31929": [
+{
+"development": 12,
+"key": "c_kanara",
+"title_id": 11319
+}
+],
+"32084": [
+{
+"development": 12,
+"key": "c_surparaka",
+"title_id": 11309
+},
+{
+"development": 12,
+"key": "c_panaji",
+"title_id": 11314
+}
+],
+"32351": [],
+"32401": [
+{
+"development": 10,
+"key": "c_pannagallu",
+"title_id": 11560
+}
+],
+"32631": [
+{
+"development": 7,
+"key": "c_berestye",
+"title_id": 3401
+},
+{
+"development": 7,
+"key": "c_dorohychyn",
+"title_id": 3406
+}
+],
+"32990": [
+{
+"development": 7,
+"key": "c_terebovl",
+"title_id": 3422
+},
+{
+"development": 7,
+"key": "c_zaslavl",
+"title_id": 3426
+},
+{
+"development": 7,
+"key": "c_ushytsia",
+"title_id": 3519
+}
+],
+"33754": [
+{
+"development": 7,
+"key": "c_peremyshl",
+"title_id": 3439
+}
+],
+"33769": [
+{
+"development": 7,
+"key": "c_lviv",
+"title_id": 3416
+},
+{
+"development": 7,
+"key": "c_cherven",
+"title_id": 3431
+},
+{
+"development": 7,
+"key": "c_belz",
+"title_id": 3436
+}
+],
+"33899": [
+{
+"development": 10,
+"key": "c_uchangidurga",
+"title_id": 11386
+}
+],
+"33946": [
+{
+"development": 5,
+"key": "c_tmutarakan",
+"title_id": 3976
+}
+],
+"34238": [
+{
+"development": 7,
+"key": "c_nedenes",
+"title_id": 2724
+},
+{
+"development": 7,
+"key": "c_agdeside",
+"title_id": 2728
+}
+],
+"34239": [
+{
+"development": 7,
+"key": "c_telemark",
+"title_id": 2719
+}
+],
+"34277": [
+{
+"development": 9,
+"key": "c_halych",
+"title_id": 3411
+}
+],
+"34647": [
+{
+"development": 12,
+"key": "c_sagar",
+"title_id": 11366
+},
+{
+"development": 10,
+"key": "c_taradavadi",
+"title_id": 11340
+}
+],
+"34674": [
+{
+"development": 10,
+"key": "c_mulaka",
+"title_id": 11281
+}
+],
+"34716": [
+{
+"development": 10,
+"key": "c_balkonda",
+"title_id": 11547
+}
+],
+"34774": [
+{
+"development": 9,
+"key": "c_vingulmork",
+"title_id": 2704
+}
+],
+"34800": [
+{
+"development": 5,
+"key": "c_slutsk",
+"title_id": 3678
+},
+{
+"development": 5,
+"key": "c_babruysk",
+"title_id": 3685
+}
+],
+"34806": [
+{
+"development": 5,
+"key": "c_dorohoi",
+"title_id": 6775
+},
+{
+"development": 5,
+"key": "c_hotin",
+"title_id": 6778
+}
+],
+"35207": [
+{
+"development": 9,
+"key": "c_volodymyr",
+"title_id": 3391
+},
+{
+"development": 7,
+"key": "c_peresopnytsia",
+"title_id": 3397
+}
+],
+"35343": [
+{
+"development": 4,
+"key": "c_orkney",
+"title_id": 2808
+},
+{
+"development": 4,
+"key": "c_shetland",
+"title_id": 2812
+}
+],
+"35344": [
+{
+"development": 6,
+"key": "c_sutherland",
+"title_id": 448
+},
+{
+"development": 6,
+"key": "c_caithness",
+"title_id": 452
+}
+],
+"35350": [
+{
+"development": 7,
+"key": "c_korsun",
+"title_id": 3523
+},
+{
+"development": 5,
+"key": "c_novogrudok",
+"title_id": 3670
+},
+{
+"development": 5,
+"key": "c_volkovysk",
+"title_id": 3666
+}
+],
+"35549": [
+{
+"development": 8,
+"key": "c_pinsk",
+"title_id": 3674
+},
+{
+"development": 5,
+"key": "c_kletsk",
+"title_id": 3682
+}
+],
+"35839": [
+{
+"development": 7,
+"key": "c_korosten",
+"title_id": 3532
+},
+{
+"development": 7,
+"key": "c_dubrovytsia",
+"title_id": 3538
+}
+],
+"36012": [
+{
+"development": 5,
+"key": "c_suceava",
+"title_id": 6765
+},
+{
+"development": 5,
+"key": "c_neamnt",
+"title_id": 6771
+}
+],
+"36360": [
+{
+"development": 4,
+"key": "c_vastvag",
+"title_id": 2779
+},
+{
+"development": 4,
+"key": "c_bothin",
+"title_id": 2783
+}
+],
+"36813": [
+{
+"development": 7,
+"key": "c_raniriki",
+"title_id": 2710
+},
+{
+"development": 9,
+"key": "c_vestfold",
+"title_id": 2714
+}
+],
+"36814": [
+{
+"development": 7,
+"key": "c_hedmork",
+"title_id": 2763
+},
+{
+"development": 4,
+"key": "c_gudbrandsdalir",
+"title_id": 2767
+},
+{
+"development": 4,
+"key": "c_eystridalir",
+"title_id": 2772
+}
+],
+"43694": [],
+"43695": [],
+"43696": [],
+"43697": [],
+"43698": [],
+"43699": [],
+"43741": [],
+"43742": [],
+"43743": [],
+"43744": [],
+"43745": [],
+"43746": [],
+"43753": [],
+"43754": [],
+"43755": [],
+"43756": [],
+"43764": [],
+"44075": [],
+"44632": [],
+"44661": [],
+"44723": [],
+"44724": [],
+"44725": [],
+"44727": [],
+"44728": [],
+"44729": [],
+"44730": [],
+"44731": [],
+"44732": [],
+"44733": [],
+"44734": [],
+"44735": [],
+"44736": [],
+"44737": [],
+"44738": [],
+"44739": [],
+"44740": [],
+"44742": [],
+"44743": [],
+"44744": [],
+"44745": [],
+"44746": [],
+"44747": [],
+"44748": [],
+"44749": [],
+"44750": [],
+"44771": [],
+"44772": [],
+"44773": [],
+"44774": [],
+"44775": [],
+"44776": []
+},
+"realm_1066": {
+"27044": {
+"character_id": 27044,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 44772
+}
+]
+},
+"27647": {
+"character_id": 27647,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 44744
+}
+]
+},
+"27765": {
+"character_id": 27765,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 44774
+}
+]
+},
+"28053": {
+"character_id": 28053,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 34,
+"vassals": [
+{
+"id": 31443
+},
+{
+"id": 32084
+},
+{
+"id": 29036
+},
+{
+"id": 29037
+},
+{
+"id": 29563
+},
+{
+"id": 31643
+},
+{
+"id": 31929
+},
+{
+"id": 30651
+},
+{
+"id": 29055
+},
+{
+"id": 34647
+},
+{
+"id": 34674
+},
+{
+"id": 34716
+},
+{
+"id": 32401
+},
+{
+"id": 31918
+},
+{
+"id": 44730
+},
+{
+"id": 44737
+}
+]
+},
+"29036": {
+"character_id": 29036,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": [
+{
+"id": 44734
+},
+{
+"id": 44735
+}
+]
+},
+"29037": {
+"character_id": 29037,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": [
+{
+"id": 44739
+},
+{
+"id": 44740
+}
+]
+},
+"29055": {
+"character_id": 29055,
+"domain_size": 4,
+"has_realm": true,
+"realm_total_counties": 4,
+"vassals": [
+{
+"id": 29880
+},
+{
+"id": 44661
+},
+{
+"id": 44723
+},
+{
+"id": 44725
+},
+{
+"id": 44731
+}
+]
+},
+"29108": {
+"character_id": 29108,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 44775
+}
+]
+},
+"29563": {
+"character_id": 29563,
+"domain_size": 3,
+"has_realm": true,
+"realm_total_counties": 3,
+"vassals": [
+{
+"id": 44746
+},
+{
+"id": 44749
+},
+{
+"id": 44750
+}
+]
+},
+"29767": {
+"character_id": 29767,
+"domain_size": 5,
+"has_realm": true,
+"realm_total_counties": 24,
+"vassals": [
+{
+"id": 31508
+},
+{
+"id": 36814
+},
+{
+"id": 35343
+},
+{
+"id": 36813
+},
+{
+"id": 34774
+},
+{
+"id": 34239
+},
+{
+"id": 34238
+},
+{
+"id": 30838
+},
+{
+"id": 36360
+},
+{
+"id": 43697
+},
+{
+"id": 43698
+}
+]
+},
+"29880": {
+"character_id": 29880,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 44632
+}
+]
+},
+"30560": {
+"character_id": 30560,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 44745
+}
+]
+},
+"30651": {
+"character_id": 30651,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 27765
+},
+{
+"id": 27044
+},
+{
+"id": 44771
+}
+]
+},
+"30838": {
+"character_id": 30838,
+"domain_size": 3,
+"has_realm": true,
+"realm_total_counties": 3,
+"vassals": [
+{
+"id": 32351
+}
+]
+},
+"31269": {
+"character_id": 31269,
+"domain_size": 5,
+"has_realm": true,
+"realm_total_counties": 31,
+"vassals": [
+{
+"id": 35839
+},
+{
+"id": 32990
+},
+{
+"id": 33946
+},
+{
+"id": 34800
+},
+{
+"id": 33769
+},
+{
+"id": 35350
+},
+{
+"id": 35207
+},
+{
+"id": 35549
+},
+{
+"id": 33754
+},
+{
+"id": 34277
+},
+{
+"id": 36012
+},
+{
+"id": 34806
+},
+{
+"id": 43753
+},
+{
+"id": 43754
+},
+{
+"id": 43755
+}
+]
+},
+"31443": {
+"character_id": 31443,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 44747
+}
+]
+},
+"31508": {
+"character_id": 31508,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": []
+},
+"31643": {
+"character_id": 31643,
+"domain_size": 3,
+"has_realm": true,
+"realm_total_counties": 3,
+"vassals": [
+{
+"id": 44732
+},
+{
+"id": 44736
+},
+{
+"id": 44748
+}
+]
+},
+"31918": {
+"character_id": 31918,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 27647
+},
+{
+"id": 30560
+},
+{
+"id": 33899
+},
+{
+"id": 44743
+}
+]
+},
+"31929": {
+"character_id": 31929,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 44729
+}
+]
+},
+"32084": {
+"character_id": 32084,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": [
+{
+"id": 44727
+},
+{
+"id": 44728
+}
+]
+},
+"32351": {
+"character_id": 32351,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"32401": {
+"character_id": 32401,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 29108
+},
+{
+"id": 44776
+}
+]
+},
+"32631": {
+"character_id": 32631,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": [
+{
+"id": 43742
+}
+]
+},
+"32990": {
+"character_id": 32990,
+"domain_size": 3,
+"has_realm": true,
+"realm_total_counties": 3,
+"vassals": []
+},
+"33754": {
+"character_id": 33754,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 43746
+}
+]
+},
+"33769": {
+"character_id": 33769,
+"domain_size": 3,
+"has_realm": true,
+"realm_total_counties": 3,
+"vassals": [
+{
+"id": 43743
+},
+{
+"id": 43744
+},
+{
+"id": 43745
+}
+]
+},
+"33899": {
+"character_id": 33899,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 44742
+}
+]
+},
+"33946": {
+"character_id": 33946,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": []
+},
+"34238": {
+"character_id": 34238,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": []
+},
+"34239": {
+"character_id": 34239,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": []
+},
+"34277": {
+"character_id": 34277,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": []
+},
+"34647": {
+"character_id": 34647,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": [
+{
+"id": 44733
+},
+{
+"id": 44738
+}
+]
+},
+"34674": {
+"character_id": 34674,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 44724
+}
+]
+},
+"34716": {
+"character_id": 34716,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 44773
+}
+]
+},
+"34774": {
+"character_id": 34774,
+"domain_size": 1,
+"has_realm": true,
+"realm_total_counties": 1,
+"vassals": [
+{
+"id": 43694
+},
+{
+"id": 43695
+}
+]
+},
+"34800": {
+"character_id": 34800,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": [
+{
+"id": 43764
+}
+]
+},
+"34806": {
+"character_id": 34806,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": []
+},
+"35207": {
+"character_id": 35207,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": [
+{
+"id": 32631
+},
+{
+"id": 43741
+}
+]
+},
+"35343": {
+"character_id": 35343,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": [
+{
+"id": 35344
+}
+]
+},
+"35344": {
+"character_id": 35344,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": []
+},
+"35350": {
+"character_id": 35350,
+"domain_size": 3,
+"has_realm": true,
+"realm_total_counties": 3,
+"vassals": []
+},
+"35549": {
+"character_id": 35549,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": []
+},
+"35839": {
+"character_id": 35839,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": [
+{
+"id": 43756
+}
+]
+},
+"36012": {
+"character_id": 36012,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": [
+{
+"id": 44075
+}
+]
+},
+"36360": {
+"character_id": 36360,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": []
+},
+"36813": {
+"character_id": 36813,
+"domain_size": 2,
+"has_realm": true,
+"realm_total_counties": 2,
+"vassals": [
+{
+"id": 43696
+}
+]
+},
+"36814": {
+"character_id": 36814,
+"domain_size": 3,
+"has_realm": true,
+"realm_total_counties": 3,
+"vassals": [
+{
+"id": 43699
+}
+]
+},
+"43694": {
+"character_id": 43694,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43695": {
+"character_id": 43695,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43696": {
+"character_id": 43696,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43697": {
+"character_id": 43697,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43698": {
+"character_id": 43698,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43699": {
+"character_id": 43699,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43741": {
+"character_id": 43741,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43742": {
+"character_id": 43742,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43743": {
+"character_id": 43743,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43744": {
+"character_id": 43744,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43745": {
+"character_id": 43745,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43746": {
+"character_id": 43746,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43753": {
+"character_id": 43753,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43754": {
+"character_id": 43754,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43755": {
+"character_id": 43755,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43756": {
+"character_id": 43756,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"43764": {
+"character_id": 43764,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44075": {
+"character_id": 44075,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44632": {
+"character_id": 44632,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44661": {
+"character_id": 44661,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44723": {
+"character_id": 44723,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44724": {
+"character_id": 44724,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44725": {
+"character_id": 44725,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44727": {
+"character_id": 44727,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44728": {
+"character_id": 44728,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44729": {
+"character_id": 44729,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44730": {
+"character_id": 44730,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44731": {
+"character_id": 44731,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44732": {
+"character_id": 44732,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44733": {
+"character_id": 44733,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44734": {
+"character_id": 44734,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44735": {
+"character_id": 44735,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44736": {
+"character_id": 44736,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44737": {
+"character_id": 44737,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44738": {
+"character_id": 44738,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44739": {
+"character_id": 44739,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44740": {
+"character_id": 44740,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44742": {
+"character_id": 44742,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44743": {
+"character_id": 44743,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44744": {
+"character_id": 44744,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44745": {
+"character_id": 44745,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44746": {
+"character_id": 44746,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44747": {
+"character_id": 44747,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44748": {
+"character_id": 44748,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44749": {
+"character_id": 44749,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44750": {
+"character_id": 44750,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44771": {
+"character_id": 44771,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44772": {
+"character_id": 44772,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44773": {
+"character_id": 44773,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44774": {
+"character_id": 44774,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44775": {
+"character_id": 44775,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+},
+"44776": {
+"character_id": 44776,
+"domain_size": 0,
+"has_realm": true,
+"realm_total_counties": 0,
+"vassals": []
+}
+},
+"son_counties_after": [
+"SON 32314 {'k_maharastra': [('c_kondana', 11), ('c_ashmaka', 10), ('c_naldurg', 11)]}",
+"SON 31443 {}"
+],
+"succession_plan_1066": {
+"29767": {
+"outcome": "splits",
+"partition_forecast": {
+"excluded_children": [
+{
+"id": 35821,
+"why": "male_preference_law: a daughter inherits only when no eligible child of the other sex lives"
+},
+{
+"id": 36004,
+"why": "male_preference_law: a daughter inherits only when no eligible child of the other sex lives"
+},
+{
+"id": 36178,
+"why": "male_preference_law: a daughter inherits only when no eligible child of the other sex lives"
+}
+],
+"intact": false,
+"law": "confederate_partition_succession_law",
+"not_decided": [
+"which titles each younger heir receives beyond the primary title",
+"whether a dead younger child's own line takes a share"
+],
+"partition": true,
+"primary_heir_id": 36360,
+"primary_heir_is_child": true,
+"takers": [
+36360,
+36813
+],
+"takes_limit": "takes: the per-title heir reads of today, before the death; the game splits the land of that day and has kept with your primary heir a county named here outside the de jure land of the son's duchy",
+"tier_search": {
+"checked": [
+{
+"in_your_realm": 0,
+"of": 25,
+"title": "k_sweden",
+"title_id": 2416
+},
+{
+"in_your_realm": 0,
+"of": 24,
+"title": "k_sapmi",
+"title_id": 2537
+},
+{
+"in_your_realm": 0,
+"of": 14,
+"title": "k_denmark",
+"title_id": 2639
+},
+{
+"in_your_realm": 22,
+"of": 30,
+"title": "k_norway",
+"title_id": 2702
+},
+{
+"in_your_realm": 0,
+"of": 19,
+"title": "k_finland",
+"title_id": 2834
+}
+],
+"complete": false,
+"not_covered": "2 of your realm's 24 counties lie under titles of your tier this search did not reach (land your vassals hold under duchies you do not)",
+"realm_counties": 24,
+"realm_counties_covered": 22,
+"tier": 4
+},
+"titles_by": "the bridge's simulation shared among these heirs (its de jure scoring), and the engine's per-title heir where it names a younger child",
+"younger_shares": [
+{
+"fate": "may_leave_realm",
+"id": 36813,
+"name": "Ólafr",
+"takes": [
+2755,
+2788
+],
+"why": "no title of your tier was found for him, but the search did not cover your whole realm (see tier_search): the law creates a title of your tier, duchy or kingdom, wherever your realm holds more than half of its de jure counties, and a son given one ranks with your heir and leaves the realm with its counties. Unknown, not 'stays'"
+}
+]
+},
+"per_title_map_titles": [
+{
+"heir_id": 36360,
+"heir_name": "Magnús",
+"key": "k_norway",
+"law": "elective",
+"name": "Norway",
+"splits_away": false,
+"tier": 4,
+"title_id": 2702
+},
+{
+"heir_id": 36360,
+"heir_name": "Magnús",
+"key": "c_trandheim",
+"law": "partition",
+"name": "Þrándheimr",
+"splits_away": false,
+"tier": 2,
+"title_id": 2750
+},
+{
+"fate": "may_leave_realm",
+"heir_id": 36813,
+"heir_name": "Ólafr",
+"key": "c_norwegian_more",
+"law": "partition",
+"name": "Mæri",
+"splits_away": null,
+"tier": 2,
+"title_id": 2755
+},
+{
+"heir_id": 36360,
+"heir_name": "Magnús",
+"key": "c_gauldala",
+"law": "partition",
+"name": "Gauldælafylki",
+"splits_away": false,
+"tier": 2,
+"title_id": 2775
+},
+{
+"fate": "may_leave_realm",
+"heir_id": 36813,
+"heir_name": "Ólafr",
+"key": "c_namdalfylki",
+"law": "partition",
+"name": "Naumdælafylki",
+"splits_away": null,
+"tier": 2,
+"title_id": 2788
+},
+{
+"heir_id": 36360,
+"heir_name": "Magnús",
+"key": "c_faereyar",
+"law": "partition",
+"name": "Færeyjar",
+"splits_away": false,
+"tier": 2,
+"title_id": 2810
+}
+],
+"primary_heir": {
+"dynasty_id": 1515,
+"id": 36360,
+"keeps_titles": [
+{
+"key": "k_norway",
+"name": "Norway",
+"succession_type": "elective",
+"tier": 4,
+"title_id": 2702
+},
+{
+"key": "c_trandheim",
+"name": "Þrándheimr",
+"succession_type": "partition",
+"tier": 2,
+"title_id": 2750
+},
+{
+"key": "c_gauldala",
+"name": "Gauldælafylki",
+"succession_type": "partition",
+"tier": 2,
+"title_id": 2775
+},
+{
+"key": "c_faereyar",
+"name": "Færeyjar",
+"succession_type": "partition",
+"tier": 2,
+"title_id": 2810
+}
+],
+"name": "Magnús"
+}
+},
+"31269": {
+"outcome": "splits",
+"partition_forecast": {
+"excluded_children": [
+{
+"id": 38579,
+"why": "male_preference_law: a daughter inherits only when no eligible child of the other sex lives"
+}
+],
+"intact": false,
+"law": "confederate_partition_succession_law",
+"not_decided": [
+"which titles each younger heir receives beyond the primary title",
+"whether a dead younger child's own line takes a share"
+],
+"partition": true,
+"primary_heir_id": 35350,
+"primary_heir_is_child": true,
+"takers": [
+35350,
+36181,
+36922
+],
+"takes_limit": "takes: the per-title heir reads of today, before the death; the game splits the land of that day and has kept with your primary heir a county named here outside the de jure land of the son's duchy",
+"tier_search": {
+"checked": [
+{
+"in_your_realm": 9,
+"of": 23,
+"title": "k_ruthenia",
+"title_id": 3497
+},
+{
+"in_your_realm": 0,
+"of": 11,
+"title": "k_novgorod",
+"title_id": 3606
+},
+{
+"in_your_realm": 6,
+"of": 17,
+"title": "k_white_rus",
+"title_id": 3661
+},
+{
+"in_your_realm": 0,
+"of": 11,
+"title": "k_opolye",
+"title_id": 3735
+},
+{
+"in_your_realm": 0,
+"of": 15,
+"title": "k_bjarmaland",
+"title_id": 3796
+}
+],
+"complete": false,
+"not_covered": "16 of your realm's 31 counties lie under titles of your tier this search did not reach (land your vassals hold under duchies you do not)",
+"realm_counties": 31,
+"realm_counties_covered": 15,
+"tier": 4
+},
+"titles_by": "the bridge's simulation shared among these heirs (its de jure scoring), and the engine's per-title heir where it names a younger child",
+"younger_shares": [
+{
+"fate": "may_leave_realm",
+"id": 36181,
+"name": "Mstislav",
+"takes": [
+3499,
+3515
+],
+"why": "no title of your tier was found for him, but the search did not cover your whole realm (see tier_search): the law creates a title of your tier, duchy or kingdom, wherever your realm holds more than half of its de jure counties, and a son given one ranks with your heir and leaves the realm with its counties. Unknown, not 'stays'"
+},
+{
+"fate": "may_leave_realm",
+"id": 36922,
+"name": "Sviatopolk",
+"takes": [
+3506,
+3527,
+3528
+],
+"why": "no title of your tier was found for him, but the search did not cover your whole realm (see tier_search): the law creates a title of your tier, duchy or kingdom, wherever your realm holds more than half of its de jure counties, and a son given one ranks with your heir and leaves the realm with its counties. Unknown, not 'stays'"
+}
+]
+},
+"per_title_map_titles": [
+{
+"heir_id": 35350,
+"heir_name": "Yaropolk",
+"key": "k_ruthenia",
+"law": "partition",
+"name": "Ruthenia",
+"splits_away": false,
+"tier": 4,
+"title_id": 3497
+},
+{
+"fate": "may_leave_realm",
+"heir_id": 36922,
+"heir_name": "Sviatopolk",
+"key": "d_turov",
+"law": "partition",
+"name": "Turov",
+"splits_away": null,
+"tier": 3,
+"title_id": 3527
+},
+{
+"heir_id": 35350,
+"heir_name": "Yaropolk",
+"key": "d_kiev",
+"law": "partition",
+"name": "Kyiv",
+"splits_away": false,
+"tier": 3,
+"title_id": 3498
+},
+{
+"fate": "may_leave_realm",
+"heir_id": 36922,
+"heir_name": "Sviatopolk",
+"key": "c_turov",
+"law": "partition",
+"name": "Turov",
+"splits_away": null,
+"tier": 2,
+"title_id": 3528
+},
+{
+"fate": "may_leave_realm",
+"heir_id": 36181,
+"heir_name": "Mstislav",
+"key": "c_kiev",
+"law": "partition",
+"name": "Kyiv",
+"splits_away": null,
+"tier": 2,
+"title_id": 3499
+},
+{
+"fate": "may_leave_realm",
+"heir_id": 36922,
+"heir_name": "Sviatopolk",
+"key": "c_zhytomyr",
+"law": "partition",
+"name": "Zhytomyr",
+"splits_away": null,
+"tier": 2,
+"title_id": 3506
+},
+{
+"heir_id": 35350,
+"heir_name": "Yaropolk",
+"key": "c_zvyahel",
+"law": "partition",
+"name": "Zvyahel",
+"splits_away": false,
+"tier": 2,
+"title_id": 3510
+},
+{
+"fate": "may_leave_realm",
+"heir_id": 36181,
+"heir_name": "Mstislav",
+"key": "c_chornobyl",
+"law": "partition",
+"name": "Chornobyl",
+"splits_away": null,
+"tier": 2,
+"title_id": 3515
+}
+],
+"primary_heir": {
+"dynasty_id": 1597,
+"id": 35350,
+"keeps_titles": [
+{
+"key": "k_ruthenia",
+"name": "Ruthenia",
+"succession_type": "partition",
+"tier": 4,
+"title_id": 3497
+},
+{
+"key": "d_kiev",
+"name": "Kyiv",
+"succession_type": "partition",
+"tier": 3,
+"title_id": 3498
+},
+{
+"key": "c_zvyahel",
+"name": "Zvyahel",
+"succession_type": "partition",
+"tier": 2,
+"title_id": 3510
+}
+],
+"name": "Yaropolk"
+}
+}
+},
+"succession_plan_28053_1074_07_10": {
+"outcome": "splits",
+"partition_forecast": {
+"dead_children_lines_unknown": [
+31918,
+32765
+],
+"excluded_children": [
+{
+"id": 31918,
+"why": "dead"
+},
+{
+"id": 32765,
+"why": "dead"
+}
+],
+"intact": false,
+"law": "confederate_partition_succession_law",
+"not_decided": [
+"which titles each younger heir receives beyond the primary title",
+"whether a dead younger child's own line takes a share"
+],
+"partition": true,
+"primary_heir_id": 31443,
+"primary_heir_is_child": true,
+"takers": [
+31443,
+32314
+],
+"tier_search": {
+"checked": [
+{
+"in_your_realm": 0,
+"of": 0,
+"title": "k_bene_israel",
+"title_id": 11273
+},
+{
+"in_your_realm": 6,
+"of": 17,
+"title": "k_maharastra",
+"title_id": 11274
+},
+{
+"in_your_realm": 13,
+"of": 14,
+"title": "k_karnata",
+"title_id": 11359
+},
+{
+"in_your_realm": 0,
+"of": 17,
+"title": "k_tamilakam",
+"title_id": 11426
+},
+{
+"in_your_realm": 0,
+"of": 5,
+"title": "k_andhra",
+"title_id": 11506
+},
+{
+"in_your_realm": 6,
+"of": 7,
+"title": "k_telingana",
+"title_id": 11531
+},
+{
+"in_your_realm": 0,
+"of": 8,
+"title": "k_lanka",
+"title_id": 11564
+}
+],
+"complete": true,
+"realm_counties": 25,
+"realm_counties_covered": 25,
+"tier": 4
+},
+"titles_by": "the bridge's simulation shared among these heirs (its de jure scoring), and the engine's per-title heir where it names a younger child",
+"younger_shares": [
+{
+"fate": "leaves_realm",
+"id": 32314,
+"name": "Jayasimha",
+"takes": [
+11324
+],
+"takes_title": {
+"counties": {
+"county_ids": [
+11533,
+11543,
+11547,
+11551,
+11556,
+11560
+],
+"development": 63,
+"in_your_realm": 6,
+"of": 7
+},
+"created": true,
+"title": "k_telingana",
+"title_id": 11531
+},
+"why": "a title of your tier is his share: he ranks with your heir and leaves the realm with its counties (the law creates it at your death)"
+}
+]
+},
+"per_title_map_titles": [
+{
+"heir_id": 31443,
+"heir_name": "Somesvara",
+"key": "k_karnata",
+"law": "partition",
+"name": "Karnata",
+"splits_away": false,
+"tier": 4,
+"title_id": 11359
+},
+{
+"heir_id": 31443,
+"heir_name": "Somesvara",
+"key": "d_kalyani",
+"law": "partition",
+"name": "Kalyani",
+"splits_away": false,
+"tier": 3,
+"title_id": 11360
+},
+{
+"heir_id": 31443,
+"heir_name": "Somesvara",
+"key": "c_kalyani",
+"law": "partition",
+"name": "Kalyani",
+"splits_away": false,
+"tier": 2,
+"title_id": 11361
+},
+{
+"fate": "leaves_realm",
+"heir_id": 32314,
+"heir_name": "Jayasimha",
+"key": "c_kondana",
+"law": "partition",
+"name": "Kondana",
+"splits_away": true,
+"tier": 2,
+"title_id": 11324
+}
+],
+"prevent_split": [
+{
+"disinherit": {
+"allowed_now": false,
+"call": {
+"args": {
+"args": {
+"interaction": "disinherit_interaction",
+"target_id": 32314
+},
+"intent": "interact"
+},
+"tool": "do"
+},
+"price": {
+"era_factor": "2 (early medieval; the era is not read)",
+"prestige": 300,
+"renown": 300
+},
+"why_not": [
+"you are not your dynasty's head (29105 is): only the head can disinherit"
+],
+"you_hold": {
+"prestige": 313.48,
+"renown_spendable": 10.24
+}
+},
+"name": "Jayasimha",
+"son_id": 32314,
+"takes": "k_telingana",
+"vows": {
+"allowed_now": false,
+"call": {
+"args": {
+"args": {
+"interaction": "take_vows_interaction",
+"target_id": 32314
+},
+"intent": "interact"
+},
+"tool": "do"
+},
+"price": {
+"piety": 350
+},
+"why_not": [
+"the game does not allow it: Jayasimha Kalyani Chalukya must not be a Commander or a Knight in an Army"
+],
+"you_hold": {
+"piety": 387.91
+}
+},
+"why": "he leaves the realm at your death with this land; disinherited, or under vows, he takes no share (the forecast after each: levers.take_out_of_split)"
+}
+],
+"primary_heir": {
+"dynasty_id": 2708,
+"id": 31443,
+"keeps_titles": [
+{
+"key": "k_karnata",
+"name": "Karnata",
+"succession_type": "partition",
+"tier": 4,
+"title_id": 11359
+},
+{
+"key": "d_kalyani",
+"name": "Kalyani",
+"succession_type": "partition",
+"tier": 3,
+"title_id": 11360
+},
+{
+"key": "c_kalyani",
+"name": "Kalyani",
+"succession_type": "partition",
+"tier": 2,
+"title_id": 11361
+}
+],
+"name": "Somesvara"
+}
+},
+"title_history_after": {
+"11274": {
+"entries": [
+{
+"char_id": 32314,
+"char_name": "Jayasimha",
+"date": "1074.09.16",
+"daycount": 53214432,
+"event_type": "inheritance",
+"event_type_raw": 4
+},
+{
+"char_id": 28053,
+"char_name": "Somesvara",
+"date": "1074.09.16",
+"daycount": 53214432,
+"event_type": "created",
+"event_type_raw": 7
+}
+],
+"title_key": "k_maharastra"
+},
+"11531": {
+"entries": [
+{
+"char_id": 69091,
+"char_name": "Hakka",
+"date": "1079.10.29",
+"daycount": 53259264,
+"event_type": "destroyed",
+"event_type_raw": 6
+},
+{
+"char_id": 69091,
+"char_name": "Hakka",
+"date": "1076.06.29",
+"daycount": 53230056,
+"event_type": "unknown",
+"event_type_raw": 5
+},
+{
+"char_id": 31443,
+"char_name": "Somesvara",
+"date": "1074.09.16",
+"daycount": 53214432,
+"event_type": "inheritance",
+"event_type_raw": 4
+},
+{
+"char_id": 28053,
+"char_name": "Somesvara",
+"date": "1074.09.16",
+"daycount": 53214432,
+"event_type": "created",
+"event_type_raw": 7
+}
+],
+"title_key": "k_telingana"
+}
+},
+"titles_1066": {
+"10625": {
+"de_jure_parent_id": 10430,
+"holder_id": 34672,
+"key": "k_gujarat",
+"sub_titles": [
+{
+"holder_id": 34672,
+"key": "d_gurjara_mandala",
+"tier": 3,
+"title_id": 10626
+},
+{
+"key": "d_anartta",
+"tier": 3,
+"title_id": 10642
+},
+{
+"holder_id": 34672,
+"key": "d_saurashtra",
+"tier": 3,
+"title_id": 10656
+},
+{
+"holder_id": 32230,
+"key": "d_lata",
+"tier": 3,
+"title_id": 10677
+}
+],
+"tier": 4,
+"title_id": 10625
+},
+"10626": {
+"de_jure_parent_id": 10625,
+"holder_id": 34672,
+"key": "d_gurjara_mandala",
+"sub_titles": [
+{
+"holder_id": 34672,
+"key": "c_sarasvata_mandala",
+"tier": 2,
+"title_id": 10627
+},
+{
+"holder_id": 31349,
+"key": "c_khetaka",
+"tier": 2,
+"title_id": 10633
+},
+{
+"holder_id": 28061,
+"key": "c_mohadavasaka",
+"tier": 2,
+"title_id": 10638
+}
+],
+"tier": 3,
+"title_id": 10626
+},
+"10642": {
+"de_jure_parent_id": 10625,
+"key": "d_anartta",
+"sub_titles": [
+{
+"holder_id": 31651,
+"key": "c_dvaraka",
+"tier": 2,
+"title_id": 10643
+},
+{
+"holder_id": 34672,
+"key": "c_dhamalpur",
+"tier": 2,
+"title_id": 10647
+},
+{
+"holder_id": 32228,
+"key": "c_kutch",
+"tier": 2,
+"title_id": 10652
+}
+],
+"tier": 3,
+"title_id": 10642
+},
+"10656": {
+"de_jure_parent_id": 10625,
+"holder_id": 34672,
+"key": "d_saurashtra",
+"sub_titles": [
+{
+"holder_id": 31651,
+"key": "c_bhumilka",
+"tier": 2,
+"title_id": 10657
+},
+{
+"holder_id": 34672,
+"key": "c_somnath",
+"tier": 2,
+"title_id": 10663
+},
+{
+"holder_id": 34672,
+"key": "c_vardhamana",
+"tier": 2,
+"title_id": 10668
+},
+{
+"holder_id": 36158,
+"key": "c_valabhi",
+"tier": 2,
+"title_id": 10672
+}
+],
+"tier": 3,
+"title_id": 10656
+},
+"10677": {
+"de_jure_parent_id": 10625,
+"holder_id": 32230,
+"key": "d_lata",
+"sub_titles": [
+{
+"holder_id": 32230,
+"key": "c_vadodara",
+"tier": 2,
+"title_id": 10678
+},
+{
+"holder_id": 32230,
+"key": "c_navasarika",
+"tier": 2,
+"title_id": 10682
+},
+{
+"holder_id": 29880,
+"key": "c_daman",
+"tier": 2,
+"title_id": 10689
+}
+],
+"tier": 3,
+"title_id": 10677
+},
+"10689": {
+"de_jure_parent_id": 10677,
+"holder_id": 29880,
+"key": "c_daman",
+"sub_titles": [
+{
+"holder_id": 29880,
+"key": "b_daman",
+"tier": 1,
+"title_id": 10690
+},
+{
+"holder_id": 44632,
+"key": "b_sanjan",
+"tier": 1,
+"title_id": 10691
+}
+],
+"tier": 2,
+"title_id": 10689
+},
+"10773": {
+"de_jure_parent_id": 10430,
+"holder_id": 33354,
+"key": "k_malwa",
+"sub_titles": [
+{
+"holder_id": 33354,
+"key": "d_dadhipadra",
+"tier": 3,
+"title_id": 10774
+},
+{
+"key": "d_akara_dasarna",
+"tier": 3,
+"title_id": 10793
+},
+{
+"key": "d_anupa",
+"tier": 3,
+"title_id": 10815
+}
+],
+"tier": 4,
+"title_id": 10773
+},
+"10774": {
+"de_jure_parent_id": 10773,
+"holder_id": 33354,
+"key": "d_dadhipadra",
+"sub_titles": [
+{
+"holder_id": 33354,
+"key": "c_ujjayini",
+"tier": 2,
+"title_id": 10775
+},
+{
+"holder_id": 29074,
+"key": "c_dadhipadra",
+"tier": 2,
+"title_id": 10781
+},
+{
+"holder_id": 33354,
+"key": "c_dhara",
+"tier": 2,
+"title_id": 10784
+},
+{
+"holder_id": 33354,
+"key": "c_dasapura",
+"tier": 2,
+"title_id": 10789
+}
+],
+"tier": 3,
+"title_id": 10774
+},
+"10793": {
+"de_jure_parent_id": 10773,
+"key": "d_akara_dasarna",
+"sub_titles": [
+{
+"holder_id": 28755,
+"key": "c_vidisa",
+"tier": 2,
+"title_id": 10794
+},
+{
+"holder_id": 28755,
+"key": "c_sarangpur",
+"tier": 2,
+"title_id": 10800
+},
+{
+"holder_id": 31649,
+"key": "c_chanderi",
+"tier": 2,
+"title_id": 10805
+},
+{
+"holder_id": 26501,
+"key": "c_candhoba",
+"tier": 2,
+"title_id": 10811
+}
+],
+"tier": 3,
+"title_id": 10793
+},
+"10815": {
+"de_jure_parent_id": 10773,
+"key": "d_anupa",
+"sub_titles": [
+{
+"holder_id": 33354,
+"key": "c_mandapika",
+"tier": 2,
+"title_id": 10816
+},
+{
+"holder_id": 33354,
+"key": "c_asirgarh",
+"tier": 2,
+"title_id": 10820
+},
+{
+"holder_id": 29055,
+"key": "c_burhanpur",
+"tier": 2,
+"title_id": 10824
+},
+{
+"holder_id": 33354,
+"key": "c_thalner",
+"tier": 2,
+"title_id": 10828
+}
+],
+"tier": 3,
+"title_id": 10815
+},
+"10824": {
+"de_jure_parent_id": 10815,
+"holder_id": 29055,
+"key": "c_burhanpur",
+"sub_titles": [
+{
+"holder_id": 29055,
+"key": "b_burhanpur",
+"tier": 1,
+"title_id": 10825
+},
+{
+"holder_id": 29055,
+"key": "b_erandol",
+"tier": 1,
+"title_id": 10826
+},
+{
+"holder_id": 44661,
+"key": "b_changdev",
+"tier": 1,
+"title_id": 10827
+}
+],
+"tier": 2,
+"title_id": 10824
+},
+"11273": {
+"de_jure_parent_id": 11272,
+"key": "k_bene_israel",
+"sub_titles": [],
+"tier": 4,
+"title_id": 11273
+},
+"11274": {
+"de_jure_parent_id": 11272,
+"key": "k_maharastra",
+"sub_titles": [
+{
+"holder_id": 29055,
+"key": "d_devagiri",
+"tier": 3,
+"title_id": 11275
+},
+{
+"key": "d_vidharba",
+"tier": 3,
+"title_id": 11289
+},
+{
+"key": "d_konkana",
+"tier": 3,
+"title_id": 11308
+},
+{
+"key": "d_nasikya",
+"tier": 3,
+"title_id": 11323
+},
+{
+"holder_id": 29036,
+"key": "d_rattapadi",
+"tier": 3,
+"title_id": 11334
+}
+],
+"tier": 4,
+"title_id": 11274
+},
+"11275": {
+"de_jure_parent_id": 11274,
+"holder_id": 29055,
+"key": "d_devagiri",
+"sub_titles": [
+{
+"holder_id": 29055,
+"key": "c_devagiri",
+"tier": 2,
+"title_id": 11276
+},
+{
+"holder_id": 34674,
+"key": "c_mulaka",
+"tier": 2,
+"title_id": 11281
+},
+{
+"holder_id": 29055,
+"key": "c_vatsagulma",
+"tier": 2,
+"title_id": 11285
+}
+],
+"tier": 3,
+"title_id": 11275
+},
+"11276": {
+"de_jure_parent_id": 11275,
+"holder_id": 29055,
+"key": "c_devagiri",
+"sub_titles": [
+{
+"holder_id": 29055,
+"key": "b_devagiri",
+"tier": 1,
+"title_id": 11277
+},
+{
+"holder_id": 44723,
+"key": "b_elapura",
+"tier": 1,
+"title_id": 11278
+},
+{
+"holder_id": 29055,
+"key": "b_jhodga",
+"tier": 1,
+"title_id": 11279
+},
+{
+"key": "b_jalna",
+"tier": 1,
+"title_id": 11280
+}
+],
+"tier": 2,
+"title_id": 11276
+},
+"11281": {
+"de_jure_parent_id": 11275,
+"holder_id": 34674,
+"key": "c_mulaka",
+"sub_titles": [
+{
+"holder_id": 34674,
+"key": "b_pratishthana",
+"tier": 1,
+"title_id": 11282
+},
+{
+"holder_id": 44724,
+"key": "b_sindkhed",
+"tier": 1,
+"title_id": 11283
+},
+{
+"holder_id": 34674,
+"key": "b_bhainsa",
+"tier": 1,
+"title_id": 11284
+}
+],
+"tier": 2,
+"title_id": 11281
+},
+"11285": {
+"de_jure_parent_id": 11275,
+"holder_id": 29055,
+"key": "c_vatsagulma",
+"sub_titles": [
+{
+"holder_id": 29055,
+"key": "b_vatsagulma",
+"tier": 1,
+"title_id": 11286
+},
+{
+"holder_id": 44725,
+"key": "b_parnakheta",
+"tier": 1,
+"title_id": 11287
+},
+{
+"holder_id": 29055,
+"key": "b_mekhar",
+"tier": 1,
+"title_id": 11288
+}
+],
+"tier": 2,
+"title_id": 11285
+},
+"11289": {
+"de_jure_parent_id": 11274,
+"key": "d_vidharba",
+"sub_titles": [
+{
+"holder_id": 29852,
+"key": "c_acalapura",
+"tier": 2,
+"title_id": 11290
+},
+{
+"holder_id": 27688,
+"key": "c_ramagiri",
+"tier": 2,
+"title_id": 11296
+},
+{
+"holder_id": 27687,
+"key": "c_canda",
+"tier": 2,
+"title_id": 11301
+},
+{
+"holder_id": 27687,
+"key": "c_vairagara",
+"tier": 2,
+"title_id": 11305
+}
+],
+"tier": 3,
+"title_id": 11289
+},
+"11308": {
+"de_jure_parent_id": 11274,
+"key": "d_konkana",
+"sub_titles": [
+{
+"holder_id": 32084,
+"key": "c_surparaka",
+"tier": 2,
+"title_id": 11309
+},
+{
+"holder_id": 32084,
+"key": "c_panaji",
+"tier": 2,
+"title_id": 11314
+},
+{
+"holder_id": 31929,
+"key": "c_kanara",
+"tier": 2,
+"title_id": 11319
+}
+],
+"tier": 3,
+"title_id": 11308
+},
+"11309": {
+"de_jure_parent_id": 11308,
+"holder_id": 32084,
+"key": "c_surparaka",
+"sub_titles": [
+{
+"holder_id": 32084,
+"key": "b_thana",
+"tier": 1,
+"title_id": 11310
+},
+{
+"holder_id": 44727,
+"key": "b_suraparaka",
+"tier": 1,
+"title_id": 11311
+},
+{
+"holder_id": 32084,
+"key": "b_ambaranatha",
+"tier": 1,
+"title_id": 11312
+},
+{
+"key": "b_chaul",
+"tier": 1,
+"title_id": 11313
+}
+],
+"tier": 2,
+"title_id": 11309
+},
+"11314": {
+"de_jure_parent_id": 11308,
+"holder_id": 32084,
+"key": "c_panaji",
+"sub_titles": [
+{
+"holder_id": 32084,
+"key": "b_panaji",
+"tier": 1,
+"title_id": 11315
+},
+{
+"holder_id": 44728,
+"key": "b_dabhol",
+"tier": 1,
+"title_id": 11316
+},
+{
+"holder_id": 32084,
+"key": "b_chiplun",
+"tier": 1,
+"title_id": 11317
+},
+{
+"key": "b_kollapura",
+"tier": 1,
+"title_id": 11318
+}
+],
+"tier": 2,
+"title_id": 11314
+},
+"11319": {
+"de_jure_parent_id": 11308,
+"holder_id": 31929,
+"key": "c_kanara",
+"sub_titles": [
+{
+"holder_id": 31929,
+"key": "b_hinawr",
+"tier": 1,
+"title_id": 11320
+},
+{
+"holder_id": 44729,
+"key": "b_honnore",
+"tier": 1,
+"title_id": 11321
+},
+{
+"holder_id": 31929,
+"key": "b_gopakapattana",
+"tier": 1,
+"title_id": 11322
+}
+],
+"tier": 2,
+"title_id": 11319
+},
+"11323": {
+"de_jure_parent_id": 11274,
+"key": "d_nasikya",
+"sub_titles": [
+{
+"holder_id": 28053,
+"key": "c_kondana",
+"tier": 2,
+"title_id": 11324
+},
+{
+"holder_id": 29055,
+"key": "c_trikuta",
+"tier": 2,
+"title_id": 11329
+}
+],
+"tier": 3,
+"title_id": 11323
+},
+"11324": {
+"de_jure_parent_id": 11323,
+"holder_id": 28053,
+"key": "c_kondana",
+"sub_titles": [
+{
+"holder_id": 28053,
+"key": "b_kondana",
+"tier": 1,
+"title_id": 11325
+},
+{
+"holder_id": 28053,
+"key": "b_jirnanagara",
+"tier": 1,
+"title_id": 11326
+},
+{
+"holder_id": 44730,
+"key": "b_bhimashankara",
+"tier": 1,
+"title_id": 11327
+},
+{
+"key": "b_patkapur",
+"tier": 1,
+"title_id": 11328
+}
+],
+"tier": 2,
+"title_id": 11324
+},
+"11329": {
+"de_jure_parent_id": 11323,
+"holder_id": 29055,
+"key": "c_trikuta",
+"sub_titles": [
+{
+"holder_id": 29055,
+"key": "b_nasikya",
+"tier": 1,
+"title_id": 11330
+},
+{
+"holder_id": 29055,
+"key": "b_seunapura",
+"tier": 1,
+"title_id": 11331
+},
+{
+"key": "b_ankai",
+"tier": 1,
+"title_id": 11332
+},
+{
+"holder_id": 44731,
+"key": "b_ahmadnagar",
+"tier": 1,
+"title_id": 11333
+}
+],
+"tier": 2,
+"title_id": 11329
+},
+"11334": {
+"de_jure_parent_id": 11274,
+"holder_id": 29036,
+"key": "d_rattapadi",
+"sub_titles": [
+{
+"holder_id": 31643,
+"key": "c_karahataka",
+"tier": 2,
+"title_id": 11335
+},
+{
+"holder_id": 34647,
+"key": "c_taradavadi",
+"tier": 2,
+"title_id": 11340
+},
+{
+"holder_id": 29036,
+"key": "c_ashmaka",
+"tier": 2,
+"title_id": 11344
+},
+{
+"holder_id": 29036,
+"key": "c_naldurg",
+"tier": 2,
+"title_id": 11350
+},
+{
+"holder_id": 31643,
+"key": "c_kolhapur",
+"tier": 2,
+"title_id": 11355
+}
+],
+"tier": 3,
+"title_id": 11334
+},
+"11335": {
+"de_jure_parent_id": 11334,
+"holder_id": 31643,
+"key": "c_karahataka",
+"sub_titles": [
+{
+"holder_id": 31643,
+"key": "b_karahataka",
+"tier": 1,
+"title_id": 11336
+},
+{
+"key": "b_miraj",
+"tier": 1,
+"title_id": 11337
+},
+{
+"holder_id": 31643,
+"key": "b_karhada",
+"tier": 1,
+"title_id": 11338
+},
+{
+"holder_id": 44732,
+"key": "b_pundarika",
+"tier": 1,
+"title_id": 11339
+}
+],
+"tier": 2,
+"title_id": 11335
+},
+"11340": {
+"de_jure_parent_id": 11334,
+"holder_id": 34647,
+"key": "c_taradavadi",
+"sub_titles": [
+{
+"holder_id": 34647,
+"key": "b_taradavadi",
+"tier": 1,
+"title_id": 11341
+},
+{
+"holder_id": 44733,
+"key": "b_hastikundi",
+"tier": 1,
+"title_id": 11342
+},
+{
+"holder_id": 34647,
+"key": "b_vijayapura_bis",
+"tier": 1,
+"title_id": 11343
+}
+],
+"tier": 2,
+"title_id": 11340
+},
+"11344": {
+"de_jure_parent_id": 11334,
+"holder_id": 29036,
+"key": "c_ashmaka",
+"sub_titles": [
+{
+"holder_id": 29036,
+"key": "b_lattalura",
+"tier": 1,
+"title_id": 11345
+},
+{
+"holder_id": 44734,
+"key": "b_nanded",
+"tier": 1,
+"title_id": 11346
+},
+{
+"holder_id": 29036,
+"key": "b_bhid",
+"tier": 1,
+"title_id": 11347
+},
+{
+"key": "b_darur",
+"tier": 1,
+"title_id": 11348
+},
+{
+"key": "b_qandhar",
+"tier": 1,
+"title_id": 11349
+}
+],
+"tier": 2,
+"title_id": 11344
+},
+"11350": {
+"de_jure_parent_id": 11334,
+"holder_id": 29036,
+"key": "c_naldurg",
+"sub_titles": [
+{
+"holder_id": 29036,
+"key": "b_naldurg",
+"tier": 1,
+"title_id": 11351
+},
+{
+"holder_id": 44735,
+"key": "b_sholapur",
+"tier": 1,
+"title_id": 11352
+},
+{
+"holder_id": 29036,
+"key": "b_purnagiri",
+"tier": 1,
+"title_id": 11353
+},
+{
+"key": "b_ausa",
+"tier": 1,
+"title_id": 11354
+}
+],
+"tier": 2,
+"title_id": 11350
+},
+"11355": {
+"de_jure_parent_id": 11334,
+"holder_id": 31643,
+"key": "c_kolhapur",
+"sub_titles": [
+{
+"holder_id": 31643,
+"key": "b_kolhapur",
+"tier": 1,
+"title_id": 11356
+},
+{
+"holder_id": 44736,
+"key": "b_kurundaka",
+"tier": 1,
+"title_id": 11357
+},
+{
+"holder_id": 31643,
+"key": "b_pranala",
+"tier": 1,
+"title_id": 11358
+}
+],
+"tier": 2,
+"title_id": 11355
+},
+"11359": {
+"de_jure_parent_id": 11272,
+"holder_id": 28053,
+"key": "k_karnata",
+"sub_titles": [
+{
+"holder_id": 28053,
+"key": "d_kalyani",
+"tier": 3,
+"title_id": 11360
+},
+{
+"key": "d_gangavadi",
+"tier": 3,
+"title_id": 11370
+},
+{
+"holder_id": 31918,
+"key": "d_nulambavadi",
+"tier": 3,
+"title_id": 11385
+},
+{
+"holder_id": 29563,
+"key": "d_raichur_doab",
+"tier": 3,
+"title_id": 11407
+}
+],
+"tier": 4,
+"title_id": 11359
+},
+"11360": {
+"de_jure_parent_id": 11359,
+"holder_id": 28053,
+"key": "d_kalyani",
+"sub_titles": [
+{
+"holder_id": 28053,
+"key": "c_kalyani",
+"tier": 2,
+"title_id": 11361
+},
+{
+"holder_id": 34647,
+"key": "c_sagar",
+"tier": 2,
+"title_id": 11366
+}
+],
+"tier": 3,
+"title_id": 11360
+},
+"11361": {
+"de_jure_parent_id": 11360,
+"holder_id": 28053,
+"key": "c_kalyani",
+"sub_titles": [
+{
+"holder_id": 28053,
+"key": "b_kalyani",
+"tier": 1,
+"title_id": 11362
+},
+{
+"holder_id": 28053,
+"key": "b_manyakheta",
+"tier": 1,
+"title_id": 11363
+},
+{
+"holder_id": 44737,
+"key": "b_bidar",
+"tier": 1,
+"title_id": 11364
+},
+{
+"key": "b_gulbarga",
+"tier": 1,
+"title_id": 11365
+}
+],
+"tier": 2,
+"title_id": 11361
+},
+"11366": {
+"de_jure_parent_id": 11360,
+"holder_id": 34647,
+"key": "c_sagar",
+"sub_titles": [
+{
+"holder_id": 34647,
+"key": "b_sagar",
+"tier": 1,
+"title_id": 11367
+},
+{
+"holder_id": 44738,
+"key": "b_bagavi",
+"tier": 1,
+"title_id": 11368
+},
+{
+"holder_id": 34647,
+"key": "b_kembavi",
+"tier": 1,
+"title_id": 11369
+}
+],
+"tier": 2,
+"title_id": 11366
+},
+"11370": {
+"de_jure_parent_id": 11359,
+"key": "d_gangavadi",
+"sub_titles": [
+{
+"holder_id": 29037,
+"key": "c_srirangapatna",
+"tier": 2,
+"title_id": 11371
+},
+{
+"holder_id": 29037,
+"key": "c_mahishaka",
+"tier": 2,
+"title_id": 11376
+},
+{
+"holder_id": 29100,
+"key": "c_talakad",
+"tier": 2,
+"title_id": 11380
+}
+],
+"tier": 3,
+"title_id": 11370
+},
+"11371": {
+"de_jure_parent_id": 11370,
+"holder_id": 29037,
+"key": "c_srirangapatna",
+"sub_titles": [
+{
+"holder_id": 29037,
+"key": "b_manyapura",
+"tier": 1,
+"title_id": 11372
+},
+{
+"holder_id": 29037,
+"key": "b_nandagiri",
+"tier": 1,
+"title_id": 11373
+},
+{
+"holder_id": 44739,
+"key": "b_srirangapatna",
+"tier": 1,
+"title_id": 11374
+},
+{
+"key": "b_belapura",
+"tier": 1,
+"title_id": 11375
+}
+],
+"tier": 2,
+"title_id": 11371
+},
+"11376": {
+"de_jure_parent_id": 11370,
+"holder_id": 29037,
+"key": "c_mahishaka",
+"sub_titles": [
+{
+"holder_id": 29037,
+"key": "b_dwarasamudra",
+"tier": 1,
+"title_id": 11377
+},
+{
+"holder_id": 44740,
+"key": "b_shravana_belgola",
+"tier": 1,
+"title_id": 11378
+},
+{
+"holder_id": 29037,
+"key": "b_sosavur",
+"tier": 1,
+"title_id": 11379
+}
+],
+"tier": 2,
+"title_id": 11376
+},
+"11385": {
+"de_jure_parent_id": 11359,
+"holder_id": 31918,
+"key": "d_nulambavadi",
+"sub_titles": [
+{
+"holder_id": 33899,
+"key": "c_uchangidurga",
+"tier": 2,
+"title_id": 11386
+},
+{
+"holder_id": 31918,
+"key": "c_gutti",
+"tier": 2,
+"title_id": 11390
+},
+{
+"holder_id": 27647,
+"key": "c_parivi",
+"tier": 2,
+"title_id": 11394
+},
+{
+"holder_id": 30560,
+"key": "c_adoni",
+"tier": 2,
+"title_id": 11398
+},
+{
+"holder_id": 29563,
+"key": "c_banavasi",
+"tier": 2,
+"title_id": 11402
+}
+],
+"tier": 3,
+"title_id": 11385
+},
+"11386": {
+"de_jure_parent_id": 11385,
+"holder_id": 33899,
+"key": "c_uchangidurga",
+"sub_titles": [
+{
+"holder_id": 33899,
+"key": "b_uchangidurga",
+"tier": 1,
+"title_id": 11387
+},
+{
+"holder_id": 44742,
+"key": "b_basavapattana",
+"tier": 1,
+"title_id": 11388
+},
+{
+"holder_id": 33899,
+"key": "b_honnavalli",
+"tier": 1,
+"title_id": 11389
+}
+],
+"tier": 2,
+"title_id": 11386
+},
+"11390": {
+"de_jure_parent_id": 11385,
+"holder_id": 31918,
+"key": "c_gutti",
+"sub_titles": [
+{
+"holder_id": 31918,
+"key": "b_gutti",
+"tier": 1,
+"title_id": 11391
+},
+{
+"holder_id": 44743,
+"key": "b_kandanavolu",
+"tier": 1,
+"title_id": 11392
+},
+{
+"holder_id": 31918,
+"key": "b_adavani",
+"tier": 1,
+"title_id": 11393
+}
+],
+"tier": 2,
+"title_id": 11390
+},
+"11394": {
+"de_jure_parent_id": 11385,
+"holder_id": 27647,
+"key": "c_parivi",
+"sub_titles": [
+{
+"holder_id": 27647,
+"key": "b_parivi",
+"tier": 1,
+"title_id": 11395
+},
+{
+"holder_id": 44744,
+"key": "b_nidugallu",
+"tier": 1,
+"title_id": 11396
+},
+{
+"holder_id": 27647,
+"key": "b_hemavati",
+"tier": 1,
+"title_id": 11397
+}
+],
+"tier": 2,
+"title_id": 11394
+},
+"11398": {
+"de_jure_parent_id": 11385,
+"holder_id": 30560,
+"key": "c_adoni",
+"sub_titles": [
+{
+"holder_id": 30560,
+"key": "b_adoni",
+"tier": 1,
+"title_id": 11399
+},
+{
+"holder_id": 44745,
+"key": "b_vijayanagara",
+"tier": 1,
+"title_id": 11400
+},
+{
+"holder_id": 30560,
+"key": "b_kampili",
+"tier": 1,
+"title_id": 11401
+}
+],
+"tier": 2,
+"title_id": 11398
+},
+"11402": {
+"de_jure_parent_id": 11385,
+"holder_id": 29563,
+"key": "c_banavasi",
+"sub_titles": [
+{
+"holder_id": 29563,
+"key": "b_masur",
+"tier": 1,
+"title_id": 11403
+},
+{
+"holder_id": 29563,
+"key": "b_shringeri",
+"tier": 1,
+"title_id": 11404
+},
+{
+"holder_id": 44746,
+"key": "b_arka",
+"tier": 1,
+"title_id": 11405
+},
+{
+"key": "b_kudala",
+"tier": 1,
+"title_id": 11406
+}
+],
+"tier": 2,
+"title_id": 11402
+},
+"11407": {
+"de_jure_parent_id": 11359,
+"holder_id": 29563,
+"key": "d_raichur_doab",
+"sub_titles": [
+{
+"holder_id": 31443,
+"key": "c_idatarainadu",
+"tier": 2,
+"title_id": 11408
+},
+{
+"holder_id": 31643,
+"key": "c_vatapi",
+"tier": 2,
+"title_id": 11413
+},
+{
+"holder_id": 29563,
+"key": "c_vaijayanti",
+"tier": 2,
+"title_id": 11418
+},
+{
+"holder_id": 29563,
+"key": "c_koppam",
+"tier": 2,
+"title_id": 11422
+}
+],
+"tier": 3,
+"title_id": 11407
+},
+"11408": {
+"de_jure_parent_id": 11407,
+"holder_id": 31443,
+"key": "c_idatarainadu",
+"sub_titles": [
+{
+"holder_id": 31443,
+"key": "b_mudgal",
+"tier": 1,
+"title_id": 11409
+},
+{
+"holder_id": 44747,
+"key": "b_alampur",
+"tier": 1,
+"title_id": 11410
+},
+{
+"holder_id": 31443,
+"key": "b_mushangi",
+"tier": 1,
+"title_id": 11411
+},
+{
+"key": "b_raichur",
+"tier": 1,
+"title_id": 11412
+}
+],
+"tier": 2,
+"title_id": 11408
+},
+"11413": {
+"de_jure_parent_id": 11407,
+"holder_id": 31643,
+"key": "c_vatapi",
+"sub_titles": [
+{
+"holder_id": 31643,
+"key": "b_vatapi",
+"tier": 1,
+"title_id": 11414
+},
+{
+"holder_id": 44748,
+"key": "b_kudalasangama",
+"tier": 1,
+"title_id": 11415
+},
+{
+"holder_id": 31643,
+"key": "b_belgaum",
+"tier": 1,
+"title_id": 11416
+},
+{
+"key": "b_keladi",
+"tier": 1,
+"title_id": 11417
+}
+],
+"tier": 2,
+"title_id": 11413
+},
+"11418": {
+"de_jure_parent_id": 11407,
+"holder_id": 29563,
+"key": "c_vaijayanti",
+"sub_titles": [
+{
+"holder_id": 29563,
+"key": "b_vaijayanti",
+"tier": 1,
+"title_id": 11419
+},
+{
+"holder_id": 44749,
+"key": "b_hubli",
+"tier": 1,
+"title_id": 11420
+},
+{
+"holder_id": 29563,
+"key": "b_hangal",
+"tier": 1,
+"title_id": 11421
+}
+],
+"tier": 2,
+"title_id": 11418
+},
+"11422": {
+"de_jure_parent_id": 11407,
+"holder_id": 29563,
+"key": "c_koppam",
+"sub_titles": [
+{
+"holder_id": 29563,
+"key": "b_koppam",
+"tier": 1,
+"title_id": 11423
+},
+{
+"holder_id": 44750,
+"key": "b_vankapura",
+"tier": 1,
+"title_id": 11424
+},
+{
+"holder_id": 29563,
+"key": "b_anegandi",
+"tier": 1,
+"title_id": 11425
+}
+],
+"tier": 2,
+"title_id": 11422
+},
+"11426": {
+"de_jure_parent_id": 11272,
+"holder_id": 29100,
+"key": "k_tamilakam",
+"sub_titles": [
+{
+"holder_id": 32396,
+"key": "d_pandya_nadu",
+"tier": 3,
+"title_id": 11427
+},
+{
+"holder_id": 29100,
+"key": "d_chola_nadu",
+"tier": 3,
+"title_id": 11445
+},
+{
+"holder_id": 27756,
+"key": "d_chera_nadu",
+"tier": 3,
+"title_id": 11460
+},
+{
+"holder_id": 27764,
+"key": "d_tondai_nadu",
+"tier": 3,
+"title_id": 11480
+}
+],
+"tier": 4,
+"title_id": 11426
+},
+"11427": {
+"de_jure_parent_id": 11426,
+"holder_id": 32396,
+"key": "d_pandya_nadu",
+"sub_titles": [
+{
+"holder_id": 32396,
+"key": "c_madurai",
+"tier": 2,
+"title_id": 11428
+},
+{
+"holder_id": 32396,
+"key": "c_kongu",
+"tier": 2,
+"title_id": 11436
+},
+{
+"holder_id": 32396,
+"key": "c_uraiyur",
+"tier": 2,
+"title_id": 11441
+}
+],
+"tier": 3,
+"title_id": 11427
+},
+"11445": {
+"de_jure_parent_id": 11426,
+"holder_id": 29100,
+"key": "d_chola_nadu",
+"sub_titles": [
+{
+"holder_id": 29100,
+"key": "c_cholamandalam",
+"tier": 2,
+"title_id": 11446
+},
+{
+"holder_id": 29100,
+"key": "c_tagadur",
+"tier": 2,
+"title_id": 11452
+},
+{
+"holder_id": 35795,
+"key": "c_tiruvannamalai",
+"tier": 2,
+"title_id": 11456
+}
+],
+"tier": 3,
+"title_id": 11445
+},
+"11460": {
+"de_jure_parent_id": 11426,
+"holder_id": 27756,
+"key": "d_chera_nadu",
+"sub_titles": [
+{
+"holder_id": 27756,
+"key": "c_kerala",
+"tier": 2,
+"title_id": 11461
+},
+{
+"holder_id": 29364,
+"key": "c_venadu",
+"tier": 2,
+"title_id": 11465
+},
+{
+"holder_id": 30159,
+"key": "c_alupa",
+"tier": 2,
+"title_id": 11469
+},
+{
+"holder_id": 30976,
+"key": "c_eranad",
+"tier": 2,
+"title_id": 11473
+},
+{
+"holder_id": 30623,
+"key": "c_maldives",
+"tier": 2,
+"title_id": 11477
+}
+],
+"tier": 3,
+"title_id": 11460
+},
+"11480": {
+"de_jure_parent_id": 11426,
+"holder_id": 27764,
+"key": "d_tondai_nadu",
+"sub_titles": [
+{
+"holder_id": 29106,
+"key": "c_kanchipuram",
+"tier": 2,
+"title_id": 11481
+},
+{
+"holder_id": 29106,
+"key": "c_candragiri",
+"tier": 2,
+"title_id": 11485
+},
+{
+"holder_id": 27764,
+"key": "c_penugonda",
+"tier": 2,
+"title_id": 11489
+},
+{
+"holder_id": 29100,
+"key": "c_muluvagil",
+"tier": 2,
+"title_id": 11493
+},
+{
+"holder_id": 29105,
+"key": "c_nellore",
+"tier": 2,
+"title_id": 11497
+},
+{
+"holder_id": 27764,
+"key": "c_renandu",
+"tier": 2,
+"title_id": 11502
+}
+],
+"tier": 3,
+"title_id": 11480
+},
+"11506": {
+"de_jure_parent_id": 11272,
+"key": "k_andhra",
+"sub_titles": [
+{
+"key": "d_udayagiri",
+"tier": 3,
+"title_id": 11507
+},
+{
+"holder_id": 29105,
+"key": "d_vengi",
+"tier": 3,
+"title_id": 11522
+}
+],
+"tier": 4,
+"title_id": 11506
+},
+"11507": {
+"de_jure_parent_id": 11506,
+"key": "d_udayagiri",
+"sub_titles": [
+{
+"holder_id": 29761,
+"key": "c_palakka",
+"tier": 2,
+"title_id": 11508
+},
+{
+"holder_id": 32400,
+"key": "c_nallamala",
+"tier": 2,
+"title_id": 11513
+},
+{
+"holder_id": 29761,
+"key": "c_cumbum",
+"tier": 2,
+"title_id": 11517
+}
+],
+"tier": 3,
+"title_id": 11507
+},
+"11522": {
+"de_jure_parent_id": 11506,
+"holder_id": 29105,
+"key": "d_vengi",
+"sub_titles": [
+{
+"holder_id": 29105,
+"key": "c_vengipura",
+"tier": 2,
+"title_id": 11523
+},
+{
+"holder_id": 29105,
+"key": "c_mosala",
+"tier": 2,
+"title_id": 11527
+}
+],
+"tier": 3,
+"title_id": 11522
+},
+"11531": {
+"de_jure_parent_id": 11272,
+"key": "k_telingana",
+"sub_titles": [
+{
+"holder_id": 30651,
+"key": "d_warangal",
+"tier": 3,
+"title_id": 11532
+},
+{
+"holder_id": 32401,
+"key": "d_racakonda",
+"tier": 3,
+"title_id": 11555
+}
+],
+"tier": 4,
+"title_id": 11531
+},
+"11532": {
+"de_jure_parent_id": 11531,
+"holder_id": 30651,
+"key": "d_warangal",
+"sub_titles": [
+{
+"holder_id": 30651,
+"key": "c_orangallu",
+"tier": 2,
+"title_id": 11533
+},
+{
+"holder_id": 27687,
+"key": "c_mahur",
+"tier": 2,
+"title_id": 11538
+},
+{
+"holder_id": 27044,
+"key": "c_kambampet",
+"tier": 2,
+"title_id": 11543
+},
+{
+"holder_id": 34716,
+"key": "c_balkonda",
+"tier": 2,
+"title_id": 11547
+},
+{
+"holder_id": 27765,
+"key": "c_katukuru",
+"tier": 2,
+"title_id": 11551
+}
+],
+"tier": 3,
+"title_id": 11532
+},
+"11533": {
+"de_jure_parent_id": 11532,
+"holder_id": 30651,
+"key": "c_orangallu",
+"sub_titles": [
+{
+"holder_id": 30651,
+"key": "b_warangal",
+"tier": 1,
+"title_id": 11534
+},
+{
+"holder_id": 30651,
+"key": "b_medak",
+"tier": 1,
+"title_id": 11535
+},
+{
+"holder_id": 44771,
+"key": "b_kollipake",
+"tier": 1,
+"title_id": 11536
+},
+{
+"key": "b_kaulas",
+"tier": 1,
+"title_id": 11537
+}
+],
+"tier": 2,
+"title_id": 11533
+},
+"11543": {
+"de_jure_parent_id": 11532,
+"holder_id": 27044,
+"key": "c_kambampet",
+"sub_titles": [
+{
+"holder_id": 27044,
+"key": "b_ellur",
+"tier": 1,
+"title_id": 11544
+},
+{
+"holder_id": 44772,
+"key": "b_kambampet",
+"tier": 1,
+"title_id": 11545
+},
+{
+"holder_id": 27044,
+"key": "b_vinukonda",
+"tier": 1,
+"title_id": 11546
+}
+],
+"tier": 2,
+"title_id": 11543
+},
+"11547": {
+"de_jure_parent_id": 11532,
+"holder_id": 34716,
+"key": "c_balkonda",
+"sub_titles": [
+{
+"holder_id": 34716,
+"key": "b_vemulavada",
+"tier": 1,
+"title_id": 11548
+},
+{
+"holder_id": 44773,
+"key": "b_balkonda",
+"tier": 1,
+"title_id": 11549
+},
+{
+"holder_id": 34716,
+"key": "b_indur",
+"tier": 1,
+"title_id": 11550
+}
+],
+"tier": 2,
+"title_id": 11547
+},
+"11551": {
+"de_jure_parent_id": 11532,
+"holder_id": 27765,
+"key": "c_katukuru",
+"sub_titles": [
+{
+"holder_id": 27765,
+"key": "b_palwancha",
+"tier": 1,
+"title_id": 11552
+},
+{
+"holder_id": 44774,
+"key": "b_palampet",
+"tier": 1,
+"title_id": 11553
+},
+{
+"holder_id": 27765,
+"key": "b_bhadracala",
+"tier": 1,
+"title_id": 11554
+}
+],
+"tier": 2,
+"title_id": 11551
+},
+"11555": {
+"de_jure_parent_id": 11531,
+"holder_id": 32401,
+"key": "d_racakonda",
+"sub_titles": [
+{
+"holder_id": 29108,
+"key": "c_racakonda",
+"tier": 2,
+"title_id": 11556
+},
+{
+"holder_id": 32401,
+"key": "c_pannagallu",
+"tier": 2,
+"title_id": 11560
+}
+],
+"tier": 3,
+"title_id": 11555
+},
+"11556": {
+"de_jure_parent_id": 11555,
+"holder_id": 29108,
+"key": "c_racakonda",
+"sub_titles": [
+{
+"holder_id": 29108,
+"key": "b_racakonda",
+"tier": 1,
+"title_id": 11557
+},
+{
+"holder_id": 44775,
+"key": "b_golkonda",
+"tier": 1,
+"title_id": 11558
+},
+{
+"holder_id": 29108,
+"key": "b_nalgonda",
+"tier": 1,
+"title_id": 11559
+}
+],
+"tier": 2,
+"title_id": 11556
+},
+"11560": {
+"de_jure_parent_id": 11555,
+"holder_id": 32401,
+"key": "c_pannagallu",
+"sub_titles": [
+{
+"holder_id": 32401,
+"key": "b_pannagallu",
+"tier": 1,
+"title_id": 11561
+},
+{
+"holder_id": 44776,
+"key": "b_yetagiri",
+"tier": 1,
+"title_id": 11562
+},
+{
+"holder_id": 32401,
+"key": "b_devarakonda",
+"tier": 1,
+"title_id": 11563
+}
+],
+"tier": 2,
+"title_id": 11560
+},
+"11564": {
+"de_jure_parent_id": 11272,
+"key": "k_lanka",
+"sub_titles": [
+{
+"key": "d_dakhina_desa",
+"tier": 3,
+"title_id": 11565
+},
+{
+"holder_id": 32377,
+"key": "d_ruhunu",
+"tier": 3,
+"title_id": 11575
+},
+{
+"key": "d_sinhala",
+"tier": 3,
+"title_id": 11584
+}
+],
+"tier": 4,
+"title_id": 11564
+},
+"11565": {
+"de_jure_parent_id": 11564,
+"key": "d_dakhina_desa",
+"sub_titles": [
+{
+"holder_id": 32377,
+"key": "c_dakhina_desa",
+"tier": 2,
+"title_id": 11566
+},
+{
+"holder_id": 31478,
+"key": "c_kandy",
+"tier": 2,
+"title_id": 11571
+}
+],
+"tier": 3,
+"title_id": 11565
+},
+"11575": {
+"de_jure_parent_id": 11564,
+"holder_id": 32377,
+"key": "d_ruhunu",
+"sub_titles": [
+{
+"holder_id": 32377,
+"key": "c_rohana",
+"tier": 2,
+"title_id": 11576
+},
+{
+"holder_id": 29095,
+"key": "c_batticaloa",
+"tier": 2,
+"title_id": 11580
+}
+],
+"tier": 3,
+"title_id": 11575
+},
+"11584": {
+"de_jure_parent_id": 11564,
+"key": "d_sinhala",
+"sub_titles": [
+{
+"holder_id": 32397,
+"key": "c_phiti",
+"tier": 2,
+"title_id": 11585
+},
+{
+"holder_id": 29100,
+"key": "c_trincomalee",
+"tier": 2,
+"title_id": 11589
+},
+{
+"holder_id": 29759,
+"key": "c_jaffna",
+"tier": 2,
+"title_id": 11592
+},
+{
+"holder_id": 31487,
+"key": "c_kotte",
+"tier": 2,
+"title_id": 11595
+}
+],
+"tier": 3,
+"title_id": 11584
+},
+"2099": {
+"de_jure_parent_id": 2098,
+"key": "d_sicily",
+"sub_titles": [
+{
+"holder_id": 33327,
+"key": "c_palermo",
+"tier": 2,
+"title_id": 2100
+},
+{
+"holder_id": 32622,
+"key": "c_messina",
+"tier": 2,
+"title_id": 2105
+},
+{
+"holder_id": 31459,
+"key": "c_siracusa",
+"tier": 2,
+"title_id": 2109
+},
+{
+"holder_id": 33525,
+"key": "c_agrigento",
+"tier": 2,
+"title_id": 2113
+},
+{
+"holder_id": 34224,
+"key": "c_malta",
+"tier": 2,
+"title_id": 2117
+}
+],
+"tier": 3,
+"title_id": 2099
+},
+"2119": {
+"de_jure_parent_id": 2098,
+"holder_id": 30011,
+"key": "d_benevento",
+"sub_titles": [
+{
+"holder_id": 30011,
+"key": "c_benevento",
+"tier": 2,
+"title_id": 2120
+},
+{
+"holder_id": 33340,
+"key": "c_foggia",
+"tier": 2,
+"title_id": 2126
+}
+],
+"tier": 3,
+"title_id": 2119
+},
+"2130": {
+"de_jure_parent_id": 2098,
+"holder_id": 30962,
+"key": "d_capua",
+"sub_titles": [
+{
+"holder_id": 30962,
+"key": "c_capua",
+"tier": 2,
+"title_id": 2131
+},
+{
+"holder_id": 31342,
+"key": "c_napoli",
+"tier": 2,
+"title_id": 2135
+}
+],
+"tier": 3,
+"title_id": 2130
+},
+"2139": {
+"de_jure_parent_id": 2098,
+"holder_id": 29743,
+"key": "d_apulia",
+"sub_titles": [
+{
+"holder_id": 29743,
+"key": "c_apulia",
+"tier": 2,
+"title_id": 2140
+},
+{
+"holder_id": 34237,
+"key": "c_bari",
+"tier": 2,
+"title_id": 2145
+},
+{
+"holder_id": 32348,
+"key": "c_lecce",
+"tier": 2,
+"title_id": 2149
+}
+],
+"tier": 3,
+"title_id": 2139
+},
+"2153": {
+"de_jure_parent_id": 2098,
+"holder_id": 33321,
+"key": "d_salerno",
+"sub_titles": [
+{
+"holder_id": 33321,
+"key": "c_salerno",
+"tier": 2,
+"title_id": 2154
+},
+{
+"holder_id": 34771,
+"key": "c_camarda",
+"tier": 2,
+"title_id": 2159
+}
+],
+"tier": 3,
+"title_id": 2153
+},
+"2162": {
+"de_jure_parent_id": 2098,
+"key": "d_calabria",
+"sub_titles": [
+{
+"holder_id": 32622,
+"key": "c_reggio_calabria",
+"tier": 2,
+"title_id": 2163
+},
+{
+"holder_id": 32622,
+"key": "c_cosenza",
+"tier": 2,
+"title_id": 2167
+},
+{
+"holder_id": 29743,
+"key": "c_rossano",
+"tier": 2,
+"title_id": 2171
+}
+],
+"tier": 3,
+"title_id": 2162
+},
+"2416": {
+"de_jure_parent_id": 2415,
+"holder_id": 36008,
+"key": "k_sweden",
+"sub_titles": [
+{
+"holder_id": 32614,
+"key": "d_svealand",
+"tier": 3,
+"title_id": 2417
+},
+{
+"key": "d_bergslagen",
+"tier": 3,
+"title_id": 2436
+},
+{
+"holder_id": 36008,
+"key": "d_vastergotland",
+"tier": 3,
+"title_id": 2457
+},
+{
+"holder_id": 37758,
+"key": "d_ostergotland",
+"tier": 3,
+"title_id": 2475
+},
+{
+"key": "d_smaland",
+"tier": 3,
+"title_id": 2489
+},
+{
+"key": "d_norrland",
+"tier": 3,
+"title_id": 2515
+},
+{
+"holder_id": 36163,
+"key": "d_gotland",
+"tier": 3,
+"title_id": 2531
+}
+],
+"tier": 4,
+"title_id": 2416
+},
+"2417": {
+"de_jure_parent_id": 2416,
+"holder_id": 32614,
+"key": "d_svealand",
+"sub_titles": [
+{
+"holder_id": 32614,
+"key": "c_upland",
+"tier": 2,
+"title_id": 2418
+},
+{
+"holder_id": 34781,
+"key": "c_gastrikland",
+"tier": 2,
+"title_id": 2423
+},
+{
+"holder_id": 36008,
+"key": "c_sodermannaland",
+"tier": 2,
+"title_id": 2427
+},
+{
+"holder_id": 34288,
+"key": "c_aland",
+"tier": 2,
+"title_id": 2433
+}
+],
+"tier": 3,
+"title_id": 2417
+},
+"2436": {
+"de_jure_parent_id": 2416,
+"key": "d_bergslagen",
+"sub_titles": [
+{
+"holder_id": 36008,
+"key": "c_vastmanland",
+"tier": 2,
+"title_id": 2437
+},
+{
+"holder_id": 31662,
+"key": "c_varmland",
+"tier": 2,
+"title_id": 2442
+},
+{
+"holder_id": 34287,
+"key": "c_dalarna",
+"tier": 2,
+"title_id": 2447
+},
+{
+"holder_id": 34287,
+"key": "c_dalabergslagen",
+"tier": 2,
+"title_id": 2452
+}
+],
+"tier": 3,
+"title_id": 2436
+},
+"2457": {
+"de_jure_parent_id": 2416,
+"holder_id": 36008,
+"key": "d_vastergotland",
+"sub_titles": [
+{
+"holder_id": 36008,
+"key": "c_vastergotland",
+"tier": 2,
+"title_id": 2458
+},
+{
+"holder_id": 29580,
+"key": "c_skara",
+"tier": 2,
+"title_id": 2464
+},
+{
+"holder_id": 34290,
+"key": "c_dal",
+"tier": 2,
+"title_id": 2468
+},
+{
+"holder_id": 31662,
+"key": "c_nordmark",
+"tier": 2,
+"title_id": 2471
+}
+],
+"tier": 3,
+"title_id": 2457
+},
+"2475": {
+"de_jure_parent_id": 2416,
+"holder_id": 37758,
+"key": "d_ostergotland",
+"sub_titles": [
+{
+"holder_id": 37758,
+"key": "c_ostergotland",
+"tier": 2,
+"title_id": 2476
+},
+{
+"holder_id": 37758,
+"key": "c_kinda",
+"tier": 2,
+"title_id": 2481
+},
+{
+"holder_id": 36008,
+"key": "c_narke",
+"tier": 2,
+"title_id": 2485
+}
+],
+"tier": 3,
+"title_id": 2475
+},
+"2489": {
+"de_jure_parent_id": 2416,
+"key": "d_smaland",
+"sub_titles": [
+{
+"holder_id": 34289,
+"key": "c_more",
+"tier": 2,
+"title_id": 2490
+},
+{
+"holder_id": 34289,
+"key": "c_sevede",
+"tier": 2,
+"title_id": 2494
+},
+{
+"holder_id": 32387,
+"key": "c_varend",
+"tier": 2,
+"title_id": 2498
+},
+{
+"holder_id": 32387,
+"key": "c_njudung",
+"tier": 2,
+"title_id": 2504
+},
+{
+"holder_id": 32387,
+"key": "c_finnveden",
+"tier": 2,
+"title_id": 2509
+},
+{
+"holder_id": 34289,
+"key": "c_oland",
+"tier": 2,
+"title_id": 2512
+}
+],
+"tier": 3,
+"title_id": 2489
+},
+"2515": {
+"de_jure_parent_id": 2416,
+"key": "d_norrland",
+"sub_titles": [
+{
+"holder_id": 36364,
+"key": "c_halsingland",
+"tier": 2,
+"title_id": 2516
+},
+{
+"holder_id": 34295,
+"key": "c_medelpad",
+"tier": 2,
+"title_id": 2521
+},
+{
+"holder_id": 34296,
+"key": "c_angermanland",
+"tier": 2,
+"title_id": 2526
+}
+],
+"tier": 3,
+"title_id": 2515
+},
+"2531": {
+"de_jure_parent_id": 2416,
+"holder_id": 36163,
+"key": "d_gotland",
+"sub_titles": [
+{
+"holder_id": 36163,
+"key": "c_gutland",
+"tier": 2,
+"title_id": 2532
+}
+],
+"tier": 3,
+"title_id": 2531
+},
+"2537": {
+"de_jure_parent_id": 2415,
+"key": "k_sapmi",
+"sub_titles": [
+{
+"key": "d_aarjetje",
+"tier": 3,
+"title_id": 2538
+},
+{
+"key": "d_vuovdisamieana",
+"tier": 3,
+"title_id": 2555
+},
+{
+"key": "d_duortnoseatnu",
+"tier": 3,
+"title_id": 2572
+},
+{
+"key": "d_giemajohka",
+"tier": 3,
+"title_id": 2591
+},
+{
+"key": "d_guoldat",
+"tier": 3,
+"title_id": 2621
+}
+],
+"tier": 4,
+"title_id": 2537
+},
+"2538": {
+"de_jure_parent_id": 2537,
+"key": "d_aarjetje",
+"sub_titles": [
+{
+"holder_id": 34297,
+"key": "c_sjeltie",
+"tier": 2,
+"title_id": 2539
+},
+{
+"holder_id": 34297,
+"key": "c_ubmejeiednuo",
+"tier": 2,
+"title_id": 2543
+},
+{
+"holder_id": 31939,
+"key": "c_pite",
+"tier": 2,
+"title_id": 2548
+},
+{
+"holder_id": 31939,
+"key": "c_jahkamakke",
+"tier": 2,
+"title_id": 2552
+}
+],
+"tier": 3,
+"title_id": 2538
+},
+"2555": {
+"de_jure_parent_id": 2537,
+"key": "d_vuovdisamieana",
+"sub_titles": [
+{
+"holder_id": 33534,
+"key": "c_biton",
+"tier": 2,
+"title_id": 2556
+},
+{
+"holder_id": 33765,
+"key": "c_julevadno",
+"tier": 2,
+"title_id": 2560
+},
+{
+"holder_id": 32826,
+"key": "c_kittila",
+"tier": 2,
+"title_id": 2564
+},
+{
+"holder_id": 33765,
+"key": "c_torne",
+"tier": 2,
+"title_id": 2568
+}
+],
+"tier": 3,
+"title_id": 2555
+},
+"2572": {
+"de_jure_parent_id": 2537,
+"key": "d_duortnoseatnu",
+"sub_titles": [
+{
+"holder_id": 33920,
+"key": "c_siggevara",
+"tier": 2,
+"title_id": 2573
+},
+{
+"holder_id": 33920,
+"key": "c_suondavara",
+"tier": 2,
+"title_id": 2577
+},
+{
+"holder_id": 27732,
+"key": "c_rounala",
+"tier": 2,
+"title_id": 2580
+},
+{
+"holder_id": 27732,
+"key": "c_aviovara",
+"tier": 2,
+"title_id": 2583
+},
+{
+"holder_id": 29359,
+"key": "c_karasjohka",
+"tier": 2,
+"title_id": 2587
+}
+],
+"tier": 3,
+"title_id": 2572
+},
+"2591": {
+"de_jure_parent_id": 2537,
+"key": "d_giemajohka",
+"sub_titles": [
+{
+"holder_id": 32370,
+"key": "c_peaccam",
+"tier": 2,
+"title_id": 2592
+},
+{
+"holder_id": 32370,
+"key": "c_kitka",
+"tier": 2,
+"title_id": 2597
+},
+{
+"holder_id": 36775,
+"key": "c_koutajoki",
+"tier": 2,
+"title_id": 2601
+},
+{
+"holder_id": 36009,
+"key": "c_akkel",
+"tier": 2,
+"title_id": 2604
+},
+{
+"holder_id": 36009,
+"key": "c_sombio",
+"tier": 2,
+"title_id": 2608
+},
+{
+"holder_id": 36186,
+"key": "c_inari",
+"tier": 2,
+"title_id": 2613
+},
+{
+"holder_id": 36186,
+"key": "c_skolt",
+"tier": 2,
+"title_id": 2617
+}
+],
+"tier": 3,
+"title_id": 2591
+},
+"2621": {
+"de_jure_parent_id": 2537,
+"key": "d_guoldat",
+"sub_titles": [
+{
+"holder_id": 36842,
+"key": "c_ter",
+"tier": 2,
+"title_id": 2622
+},
+{
+"holder_id": 36841,
+"key": "c_jovvkuj",
+"tier": 2,
+"title_id": 2627
+},
+{
+"holder_id": 36841,
+"key": "c_east_kiilt",
+"tier": 2,
+"title_id": 2631
+},
+{
+"holder_id": 36842,
+"key": "c_kintus",
+"tier": 2,
+"title_id": 2635
+}
+],
+"tier": 3,
+"title_id": 2621
+},
+"2639": {
+"de_jure_parent_id": 2415,
+"holder_id": 30201,
+"key": "k_denmark",
+"sub_titles": [
+{
+"key": "d_sjaelland",
+"tier": 3,
+"title_id": 2640
+},
+{
+"key": "d_skane",
+"tier": 3,
+"title_id": 2654
+},
+{
+"holder_id": 32857,
+"key": "d_jylland",
+"tier": 3,
+"title_id": 2672
+},
+{
+"key": "d_slesvig",
+"tier": 3,
+"title_id": 2689
+}
+],
+"tier": 4,
+"title_id": 2639
+},
+"2640": {
+"de_jure_parent_id": 2639,
+"key": "d_sjaelland",
+"sub_titles": [
+{
+"holder_id": 30201,
+"key": "c_sjaelland",
+"tier": 2,
+"title_id": 2641
+},
+{
+"holder_id": 33023,
+"key": "c_fyn",
+"tier": 2,
+"title_id": 2647
+},
+{
+"holder_id": 31317,
+"key": "c_lolland_falster",
+"tier": 2,
+"title_id": 2651
+}
+],
+"tier": 3,
+"title_id": 2640
+},
+"2654": {
+"de_jure_parent_id": 2639,
+"key": "d_skane",
+"sub_titles": [
+{
+"holder_id": 30973,
+"key": "c_skane",
+"tier": 2,
+"title_id": 2655
+},
+{
+"holder_id": 30201,
+"key": "c_halland",
+"tier": 2,
+"title_id": 2661
+},
+{
+"holder_id": 31656,
+"key": "c_bornholm",
+"tier": 2,
+"title_id": 2665
+},
+{
+"holder_id": 30201,
+"key": "c_blekinge",
+"tier": 2,
+"title_id": 2667
+}
+],
+"tier": 3,
+"title_id": 2654
+},
+"2672": {
+"de_jure_parent_id": 2639,
+"holder_id": 32857,
+"key": "d_jylland",
+"sub_titles": [
+{
+"holder_id": 32857,
+"key": "c_aarhus",
+"tier": 2,
+"title_id": 2673
+},
+{
+"holder_id": 36617,
+"key": "c_viborg",
+"tier": 2,
+"title_id": 2677
+},
+{
+"holder_id": 36617,
+"key": "c_ringkobing",
+"tier": 2,
+"title_id": 2680
+},
+{
+"holder_id": 32857,
+"key": "c_aalborg",
+"tier": 2,
+"title_id": 2685
+}
+],
+"tier": 3,
+"title_id": 2672
+},
+"2689": {
+"de_jure_parent_id": 2639,
+"key": "d_slesvig",
+"sub_titles": [
+{
+"holder_id": 34842,
+"key": "c_slesvig",
+"tier": 2,
+"title_id": 2690
+},
+{
+"holder_id": 30201,
+"key": "c_vorbasse",
+"tier": 2,
+"title_id": 2694
+},
+{
+"holder_id": 30201,
+"key": "c_ribe",
+"tier": 2,
+"title_id": 2698
+}
+],
+"tier": 3,
+"title_id": 2689
+},
+"2702": {
+"de_jure_parent_id": 2415,
+"holder_id": 29767,
+"key": "k_norway",
+"sub_titles": [
+{
+"key": "d_viken",
+"tier": 3,
+"title_id": 2703
+},
+{
+"key": "d_agder",
+"tier": 3,
+"title_id": 2723
+},
+{
+"key": "d_vestlandi",
+"tier": 3,
+"title_id": 2732
+},
+{
+"key": "d_trandalog",
+"tier": 3,
+"title_id": 2749
+},
+{
+"holder_id": 36814,
+"key": "d_dalir",
+"tier": 3,
+"title_id": 2762
+},
+{
+"holder_id": 36360,
+"key": "d_halogaland",
+"tier": 3,
+"title_id": 2778
+},
+{
+"holder_id": 28545,
+"key": "d_iceland",
+"tier": 3,
+"title_id": 2793
+},
+{
+"holder_id": 35343,
+"key": "d_northern_isles",
+"tier": 3,
+"title_id": 2807
+},
+{
+"key": "d_jamtland",
+"tier": 3,
+"title_id": 2814
+}
+],
+"tier": 4,
+"title_id": 2702
+},
+"2703": {
+"de_jure_parent_id": 2702,
+"key": "d_viken",
+"sub_titles": [
+{
+"holder_id": 34774,
+"key": "c_vingulmork",
+"tier": 2,
+"title_id": 2704
+},
+{
+"holder_id": 36813,
+"key": "c_raniriki",
+"tier": 2,
+"title_id": 2710
+},
+{
+"holder_id": 36813,
+"key": "c_vestfold",
+"tier": 2,
+"title_id": 2714
+},
+{
+"holder_id": 34239,
+"key": "c_telemark",
+"tier": 2,
+"title_id": 2719
+}
+],
+"tier": 3,
+"title_id": 2703
+},
+"2704": {
+"de_jure_parent_id": 2703,
+"holder_id": 34774,
+"key": "c_vingulmork",
+"sub_titles": [
+{
+"holder_id": 34774,
+"key": "b_oslosyslar",
+"tier": 1,
+"title_id": 2705
+},
+{
+"holder_id": 43694,
+"key": "b_austfold",
+"tier": 1,
+"title_id": 2706
+},
+{
+"key": "b_borgarsyslar",
+"tier": 1,
+"title_id": 2707
+},
+{
+"holder_id": 43695,
+"key": "b_romerriki",
+"tier": 1,
+"title_id": 2708
+},
+{
+"key": "b_ski",
+"tier": 1,
+"title_id": 2709
+}
+],
+"tier": 2,
+"title_id": 2704
+},
+"2710": {
+"de_jure_parent_id": 2703,
+"holder_id": 36813,
+"key": "c_raniriki",
+"sub_titles": [
+{
+"holder_id": 36813,
+"key": "b_bagahus",
+"tier": 1,
+"title_id": 2711
+},
+{
+"key": "b_ranariki",
+"tier": 1,
+"title_id": 2712
+},
+{
+"key": "b_uddevalla",
+"tier": 1,
+"title_id": 2713
+}
+],
+"tier": 2,
+"title_id": 2710
+},
+"2714": {
+"de_jure_parent_id": 2703,
+"holder_id": 36813,
+"key": "c_vestfold",
+"sub_titles": [
+{
+"holder_id": 36813,
+"key": "b_tunsberg",
+"tier": 1,
+"title_id": 2715
+},
+{
+"holder_id": 43696,
+"key": "b_skiringssal",
+"tier": 1,
+"title_id": 2716
+},
+{
+"key": "b_drafn",
+"tier": 1,
+"title_id": 2717
+},
+{
+"key": "b_ringariki",
+"tier": 1,
+"title_id": 2718
+}
+],
+"tier": 2,
+"title_id": 2714
+},
+"2719": {
+"de_jure_parent_id": 2703,
+"holder_id": 34239,
+"key": "c_telemark",
+"sub_titles": [
+{
+"holder_id": 34239,
+"key": "b_telemark",
+"tier": 1,
+"title_id": 2720
+},
+{
+"key": "b_heddall",
+"tier": 1,
+"title_id": 2721
+},
+{
+"key": "b_numedall",
+"tier": 1,
+"title_id": 2722
+}
+],
+"tier": 2,
+"title_id": 2719
+},
+"2723": {
+"de_jure_parent_id": 2702,
+"key": "d_agder",
+"sub_titles": [
+{
+"holder_id": 34238,
+"key": "c_nedenes",
+"tier": 2,
+"title_id": 2724
+},
+{
+"holder_id": 34238,
+"key": "c_agdeside",
+"tier": 2,
+"title_id": 2728
+}
+],
+"tier": 3,
+"title_id": 2723
+},
+"2724": {
+"de_jure_parent_id": 2723,
+"holder_id": 34238,
+"key": "c_nedenes",
+"sub_titles": [
+{
+"holder_id": 34238,
+"key": "b_arendall",
+"tier": 1,
+"title_id": 2725
+},
+{
+"key": "b_raaboigde",
+"tier": 1,
+"title_id": 2726
+},
+{
+"key": "b_aarak",
+"tier": 1,
+"title_id": 2727
+}
+],
+"tier": 2,
+"title_id": 2724
+},
+"2728": {
+"de_jure_parent_id": 2723,
+"holder_id": 34238,
+"key": "c_agdeside",
+"sub_titles": [
+{
+"holder_id": 34238,
+"key": "b_ottrunes",
+"tier": 1,
+"title_id": 2729
+},
+{
+"key": "b_norwegian_lister",
+"tier": 1,
+"title_id": 2730
+},
+{
+"key": "b_heiane",
+"tier": 1,
+"title_id": 2731
+}
+],
+"tier": 2,
+"title_id": 2728
+},
+"2732": {
+"de_jure_parent_id": 2702,
+"key": "d_vestlandi",
+"sub_titles": [
+{
+"holder_id": 31508,
+"key": "c_rogalandi",
+"tier": 2,
+"title_id": 2733
+},
+{
+"holder_id": 30838,
+"key": "c_hordalandi",
+"tier": 2,
+"title_id": 2737
+},
+{
+"holder_id": 30838,
+"key": "c_sogn",
+"tier": 2,
+"title_id": 2743
+}
+],
+"tier": 3,
+"title_id": 2732
+},
+"2733": {
+"de_jure_parent_id": 2732,
+"holder_id": 31508,
+"key": "c_rogalandi",
+"sub_titles": [
+{
+"holder_id": 31508,
+"key": "b_jatharr",
+"tier": 1,
+"title_id": 2734
+},
+{
+"key": "b_ryfylki",
+"tier": 1,
+"title_id": 2735
+},
+{
+"key": "b_haugelandi",
+"tier": 1,
+"title_id": 2736
+}
+],
+"tier": 2,
+"title_id": 2733
+},
+"2737": {
+"de_jure_parent_id": 2732,
+"holder_id": 30838,
+"key": "c_hordalandi",
+"sub_titles": [
+{
+"holder_id": 30838,
+"key": "b_bjorgvin",
+"tier": 1,
+"title_id": 2738
+},
+{
+"key": "b_northrihordalandi",
+"tier": 1,
+"title_id": 2739
+},
+{
+"key": "b_sunnhordalandi",
+"tier": 1,
+"title_id": 2740
+},
+{
+"key": "b_hardanger",
+"tier": 1,
+"title_id": 2741
+},
+{
+"key": "b_voss",
+"tier": 1,
+"title_id": 2742
+}
+],
+"tier": 2,
+"title_id": 2737
+},
+"2743": {
+"de_jure_parent_id": 2732,
+"holder_id": 30838,
+"key": "c_sogn",
+"sub_titles": [
+{
+"holder_id": 30838,
+"key": "b_sognfylki",
+"tier": 1,
+"title_id": 2744
+},
+{
+"holder_id": 32351,
+"key": "b_stolsheimen",
+"tier": 1,
+"title_id": 2745
+},
+{
+"key": "b_bremanger",
+"tier": 1,
+"title_id": 2746
+},
+{
+"key": "b_dale",
+"tier": 1,
+"title_id": 2747
+},
+{
+"key": "b_fjarlandi",
+"tier": 1,
+"title_id": 2748
+}
+],
+"tier": 2,
+"title_id": 2743
+},
+"2749": {
+"de_jure_parent_id": 2702,
+"key": "d_trandalog",
+"sub_titles": [
+{
+"holder_id": 29767,
+"key": "c_trandheim",
+"tier": 2,
+"title_id": 2750
+},
+{
+"holder_id": 29767,
+"key": "c_norwegian_more",
+"tier": 2,
+"title_id": 2755
+},
+{
+"holder_id": 30838,
+"key": "c_firdafylki",
+"tier": 2,
+"title_id": 2759
+}
+],
+"tier": 3,
+"title_id": 2749
+},
+"2750": {
+"de_jure_parent_id": 2749,
+"holder_id": 29767,
+"key": "c_trandheim",
+"sub_titles": [
+{
+"holder_id": 29767,
+"key": "b_nidaros",
+"tier": 1,
+"title_id": 2751
+},
+{
+"holder_id": 29767,
+"key": "b_eynafylki",
+"tier": 1,
+"title_id": 2752
+},
+{
+"holder_id": 43697,
+"key": "b_verdala",
+"tier": 1,
+"title_id": 2753
+},
+{
+"key": "b_hitrar",
+"tier": 1,
+"title_id": 2754
+}
+],
+"tier": 2,
+"title_id": 2750
+},
+"2755": {
+"de_jure_parent_id": 2749,
+"holder_id": 29767,
+"key": "c_norwegian_more",
+"sub_titles": [
+{
+"holder_id": 29767,
+"key": "b_raumsdali",
+"tier": 1,
+"title_id": 2756
+},
+{
+"holder_id": 43698,
+"key": "b_northri_more",
+"tier": 1,
+"title_id": 2757
+},
+{
+"key": "b_sunnmore",
+"tier": 1,
+"title_id": 2758
+}
+],
+"tier": 2,
+"title_id": 2755
+},
+"2759": {
+"de_jure_parent_id": 2749,
+"holder_id": 30838,
+"key": "c_firdafylki",
+"sub_titles": [
+{
+"holder_id": 30838,
+"key": "b_firdafylki",
+"tier": 1,
+"title_id": 2760
+},
+{
+"key": "b_jolster",
+"tier": 1,
+"title_id": 2761
+}
+],
+"tier": 2,
+"title_id": 2759
+},
+"2762": {
+"de_jure_parent_id": 2702,
+"holder_id": 36814,
+"key": "d_dalir",
+"sub_titles": [
+{
+"holder_id": 36814,
+"key": "c_hedmork",
+"tier": 2,
+"title_id": 2763
+},
+{
+"holder_id": 36814,
+"key": "c_gudbrandsdalir",
+"tier": 2,
+"title_id": 2767
+},
+{
+"holder_id": 36814,
+"key": "c_eystridalir",
+"tier": 2,
+"title_id": 2772
+},
+{
+"holder_id": 29767,
+"key": "c_gauldala",
+"tier": 2,
+"title_id": 2775
+}
+],
+"tier": 3,
+"title_id": 2762
+},
+"2763": {
+"de_jure_parent_id": 2762,
+"holder_id": 36814,
+"key": "c_hedmork",
+"sub_titles": [
+{
+"holder_id": 36814,
+"key": "b_hedmork",
+"tier": 1,
+"title_id": 2764
+},
+{
+"key": "b_valdres",
+"tier": 1,
+"title_id": 2765
+},
+{
+"key": "b_stange",
+"tier": 1,
+"title_id": 2766
+}
+],
+"tier": 2,
+"title_id": 2763
+},
+"2767": {
+"de_jure_parent_id": 2762,
+"holder_id": 36814,
+"key": "c_gudbrandsdalir",
+"sub_titles": [
+{
+"holder_id": 36814,
+"key": "b_suthri_gudbrandsdali",
+"tier": 1,
+"title_id": 2768
+},
+{
+"key": "b_northri_gudbrandsdali",
+"tier": 1,
+"title_id": 2769
+},
+{
+"holder_id": 43699,
+"key": "b_dovre",
+"tier": 1,
+"title_id": 2770
+},
+{
+"key": "b_orkdala",
+"tier": 1,
+"title_id": 2771
+}
+],
+"tier": 2,
+"title_id": 2767
+},
+"2772": {
+"de_jure_parent_id": 2762,
+"holder_id": 36814,
+"key": "c_eystridalir",
+"sub_titles": [
+{
+"holder_id": 36814,
+"key": "b_northri_eystridali",
+"tier": 1,
+"title_id": 2773
+},
+{
+"key": "b_suthri_eystridali",
+"tier": 1,
+"title_id": 2774
+}
+],
+"tier": 2,
+"title_id": 2772
+},
+"2775": {
+"de_jure_parent_id": 2762,
+"holder_id": 29767,
+"key": "c_gauldala",
+"sub_titles": [
+{
+"holder_id": 29767,
+"key": "b_gauldala",
+"tier": 1,
+"title_id": 2776
+},
+{
+"key": "b_stjordala",
+"tier": 1,
+"title_id": 2777
+}
+],
+"tier": 2,
+"title_id": 2775
+},
+"2778": {
+"de_jure_parent_id": 2702,
+"holder_id": 36360,
+"key": "d_halogaland",
+"sub_titles": [
+{
+"holder_id": 36360,
+"key": "c_vastvag",
+"tier": 2,
+"title_id": 2779
+},
+{
+"holder_id": 36360,
+"key": "c_bothin",
+"tier": 2,
+"title_id": 2783
+},
+{
+"holder_id": 29767,
+"key": "c_namdalfylki",
+"tier": 2,
+"title_id": 2788
+}
+],
+"tier": 3,
+"title_id": 2778
+},
+"2779": {
+"de_jure_parent_id": 2778,
+"holder_id": 36360,
+"key": "c_vastvag",
+"sub_titles": [
+{
+"holder_id": 36360,
+"key": "b_vastvagborg",
+"tier": 1,
+"title_id": 2780
+},
+{
+"key": "b_bjarkoy",
+"tier": 1,
+"title_id": 2781
+},
+{
+"key": "b_vagan",
+"tier": 1,
+"title_id": 2782
+}
+],
+"tier": 2,
+"title_id": 2779
+},
+"2783": {
+"de_jure_parent_id": 2778,
+"holder_id": 36360,
+"key": "c_bothin",
+"sub_titles": [
+{
+"holder_id": 36360,
+"key": "b_bothin",
+"tier": 1,
+"title_id": 2784
+},
+{
+"key": "b_rodoy",
+"tier": 1,
+"title_id": 2785
+},
+{
+"key": "b_aarborte",
+"tier": 1,
+"title_id": 2786
+},
+{
+"key": "b_sandnes",
+"tier": 1,
+"title_id": 2787
+}
+],
+"tier": 2,
+"title_id": 2783
+},
+"2788": {
+"de_jure_parent_id": 2778,
+"holder_id": 29767,
+"key": "c_namdalfylki",
+"sub_titles": [
+{
+"holder_id": 29767,
+"key": "b_utan_namdal",
+"tier": 1,
+"title_id": 2789
+},
+{
+"key": "b_innan_namdal",
+"tier": 1,
+"title_id": 2790
+},
+{
+"key": "b_torgar",
+"tier": 1,
+"title_id": 2791
+},
+{
+"key": "b_grong",
+"tier": 1,
+"title_id": 2792
+}
+],
+"tier": 2,
+"title_id": 2788
+},
+"2793": {
+"de_jure_parent_id": 2702,
+"holder_id": 28545,
+"key": "d_iceland",
+"sub_titles": [
+{
+"holder_id": 33916,
+"key": "c_vestisland",
+"tier": 2,
+"title_id": 2794
+},
+{
+"holder_id": 28545,
+"key": "c_nordrland",
+"tier": 2,
+"title_id": 2798
+},
+{
+"holder_id": 28545,
+"key": "c_austisland",
+"tier": 2,
+"title_id": 2801
+},
+{
+"holder_id": 33916,
+"key": "c_sudurland",
+"tier": 2,
+"title_id": 2804
+}
+],
+"tier": 3,
+"title_id": 2793
+},
+"2807": {
+"de_jure_parent_id": 2702,
+"holder_id": 35343,
+"key": "d_northern_isles",
+"sub_titles": [
+{
+"holder_id": 35343,
+"key": "c_orkney",
+"tier": 2,
+"title_id": 2808
+},
+{
+"holder_id": 29767,
+"key": "c_faereyar",
+"tier": 2,
+"title_id": 2810
+},
+{
+"holder_id": 35343,
+"key": "c_shetland",
+"tier": 2,
+"title_id": 2812
+}
+],
+"tier": 3,
+"title_id": 2807
+},
+"2808": {
+"de_jure_parent_id": 2807,
+"holder_id": 35343,
+"key": "c_orkney",
+"sub_titles": [
+{
+"holder_id": 35343,
+"key": "b_kirkwall",
+"tier": 1,
+"title_id": 2809
+}
+],
+"tier": 2,
+"title_id": 2808
+},
+"2810": {
+"de_jure_parent_id": 2807,
+"holder_id": 29767,
+"key": "c_faereyar",
+"sub_titles": [
+{
+"holder_id": 29767,
+"key": "b_torshavn",
+"tier": 1,
+"title_id": 2811
+}
+],
+"tier": 2,
+"title_id": 2810
+},
+"2812": {
+"de_jure_parent_id": 2807,
+"holder_id": 35343,
+"key": "c_shetland",
+"sub_titles": [
+{
+"holder_id": 35343,
+"key": "b_scalloway",
+"tier": 1,
+"title_id": 2813
+}
+],
+"tier": 2,
+"title_id": 2812
+},
+"2814": {
+"de_jure_parent_id": 2702,
+"key": "d_jamtland",
+"sub_titles": [
+{
+"holder_id": 30702,
+"key": "c_jamtfir",
+"tier": 2,
+"title_id": 2815
+},
+{
+"holder_id": 30702,
+"key": "c_morarna",
+"tier": 2,
+"title_id": 2821
+},
+{
+"holder_id": 34241,
+"key": "c_helgum",
+"tier": 2,
+"title_id": 2825
+},
+{
+"holder_id": 30702,
+"key": "c_harjadalen",
+"tier": 2,
+"title_id": 2830
+}
+],
+"tier": 3,
+"title_id": 2814
+},
+"2834": {
+"de_jure_parent_id": 2415,
+"key": "k_finland",
+"sub_titles": [
+{
+"holder_id": 36631,
+"key": "d_finland",
+"tier": 3,
+"title_id": 2835
+},
+{
+"key": "d_savo",
+"tier": 3,
+"title_id": 2857
+},
+{
+"key": "d_pohjanmaa",
+"tier": 3,
+"title_id": 2871
+},
+{
+"holder_id": 36775,
+"key": "d_karelia",
+"tier": 3,
+"title_id": 2887
+}
+],
+"tier": 4,
+"title_id": 2834
+},
+"2835": {
+"de_jure_parent_id": 2834,
+"holder_id": 36631,
+"key": "d_finland",
+"sub_titles": [
+{
+"holder_id": 36629,
+"key": "c_finland",
+"tier": 2,
+"title_id": 2836
+},
+{
+"holder_id": 35628,
+"key": "c_nyland",
+"tier": 2,
+"title_id": 2840
+},
+{
+"holder_id": 36631,
+"key": "c_satakunta",
+"tier": 2,
+"title_id": 2845
+},
+{
+"holder_id": 36631,
+"key": "c_messukyla",
+"tier": 2,
+"title_id": 2850
+},
+{
+"holder_id": 35628,
+"key": "c_tavasts",
+"tier": 2,
+"title_id": 2853
+}
+],
+"tier": 3,
+"title_id": 2835
+},
+"2857": {
+"de_jure_parent_id": 2834,
+"key": "d_savo",
+"sub_titles": [
+{
+"holder_id": 36630,
+"key": "c_olavinlinna",
+"tier": 2,
+"title_id": 2858
+},
+{
+"holder_id": 35628,
+"key": "c_sysma",
+"tier": 2,
+"title_id": 2864
+},
+{
+"holder_id": 36630,
+"key": "c_pielinen",
+"tier": 2,
+"title_id": 2868
+}
+],
+"tier": 3,
+"title_id": 2857
+},
+"2871": {
+"de_jure_parent_id": 2834,
+"key": "d_pohjanmaa",
+"sub_titles": [
+{
+"holder_id": 34069,
+"key": "c_oulu",
+"tier": 2,
+"title_id": 2872
+},
+{
+"holder_id": 34068,
+"key": "c_pedersore",
+"tier": 2,
+"title_id": 2877
+},
+{
+"holder_id": 34068,
+"key": "c_mustasaari",
+"tier": 2,
+"title_id": 2880
+},
+{
+"holder_id": 34069,
+"key": "c_kainuu",
+"tier": 2,
+"title_id": 2884
+}
+],
+"tier": 3,
+"title_id": 2871
+},
+"2887": {
+"de_jure_parent_id": 2834,
+"holder_id": 36775,
+"key": "d_karelia",
+"sub_titles": [
+{
+"holder_id": 34612,
+"key": "c_kakisalmi",
+"tier": 2,
+"title_id": 2888
+},
+{
+"holder_id": 34612,
+"key": "c_viipuri",
+"tier": 2,
+"title_id": 2892
+},
+{
+"holder_id": 34612,
+"key": "c_sortavala",
+"tier": 2,
+"title_id": 2896
+},
+{
+"holder_id": 36775,
+"key": "c_salinis",
+"tier": 2,
+"title_id": 2900
+},
+{
+"holder_id": 36775,
+"key": "c_onega",
+"tier": 2,
+"title_id": 2903
+},
+{
+"holder_id": 36775,
+"key": "c_viena",
+"tier": 2,
+"title_id": 2907
+},
+{
+"holder_id": 36775,
+"key": "c_kontupohja",
+"tier": 2,
+"title_id": 2912
+}
+],
+"tier": 3,
+"title_id": 2887
+},
+"3389": {
+"de_jure_parent_id": 3153,
+"key": "k_galicia-volhynia",
+"sub_titles": [
+{
+"holder_id": 35207,
+"key": "d_volhynia",
+"tier": 3,
+"title_id": 3390
+},
+{
+"key": "d_halych",
+"tier": 3,
+"title_id": 3410
+},
+{
+"key": "d_cherven_cities",
+"tier": 3,
+"title_id": 3430
+}
+],
+"tier": 4,
+"title_id": 3389
+},
+"3390": {
+"de_jure_parent_id": 3389,
+"holder_id": 35207,
+"key": "d_volhynia",
+"sub_titles": [
+{
+"holder_id": 35207,
+"key": "c_volodymyr",
+"tier": 2,
+"title_id": 3391
+},
+{
+"holder_id": 35207,
+"key": "c_peresopnytsia",
+"tier": 2,
+"title_id": 3397
+},
+{
+"holder_id": 32631,
+"key": "c_berestye",
+"tier": 2,
+"title_id": 3401
+},
+{
+"holder_id": 32631,
+"key": "c_dorohychyn",
+"tier": 2,
+"title_id": 3406
+}
+],
+"tier": 3,
+"title_id": 3390
+},
+"3391": {
+"de_jure_parent_id": 3390,
+"holder_id": 35207,
+"key": "c_volodymyr",
+"sub_titles": [
+{
+"holder_id": 35207,
+"key": "b_volodymyr",
+"tier": 1,
+"title_id": 3392
+},
+{
+"holder_id": 43741,
+"key": "b_lutsk",
+"tier": 1,
+"title_id": 3393
+},
+{
+"key": "b_luboml",
+"tier": 1,
+"title_id": 3394
+},
+{
+"key": "b_kovel",
+"tier": 1,
+"title_id": 3395
+},
+{
+"key": "b_rozhyshche",
+"tier": 1,
+"title_id": 3396
+}
+],
+"tier": 2,
+"title_id": 3391
+},
+"3397": {
+"de_jure_parent_id": 3390,
+"holder_id": 35207,
+"key": "c_peresopnytsia",
+"sub_titles": [
+{
+"holder_id": 35207,
+"key": "b_peresopnytsia",
+"tier": 1,
+"title_id": 3398
+},
+{
+"key": "b_rivne",
+"tier": 1,
+"title_id": 3399
+},
+{
+"key": "b_klevan",
+"tier": 1,
+"title_id": 3400
+}
+],
+"tier": 2,
+"title_id": 3397
+},
+"3401": {
+"de_jure_parent_id": 3390,
+"holder_id": 32631,
+"key": "c_berestye",
+"sub_titles": [
+{
+"holder_id": 32631,
+"key": "b_berestye",
+"tier": 1,
+"title_id": 3402
+},
+{
+"holder_id": 43742,
+"key": "b_bielsk",
+"tier": 1,
+"title_id": 3403
+},
+{
+"key": "b_kamyanyets",
+"tier": 1,
+"title_id": 3404
+},
+{
+"key": "b_simiatychi",
+"tier": 1,
+"title_id": 3405
+}
+],
+"tier": 2,
+"title_id": 3401
+},
+"3406": {
+"de_jure_parent_id": 3390,
+"holder_id": 32631,
+"key": "c_dorohychyn",
+"sub_titles": [
+{
+"holder_id": 32631,
+"key": "b_dorohychyn",
+"tier": 1,
+"title_id": 3407
+},
+{
+"key": "b_kobryn",
+"tier": 1,
+"title_id": 3408
+},
+{
+"key": "b_blotkowo",
+"tier": 1,
+"title_id": 3409
+}
+],
+"tier": 2,
+"title_id": 3406
+},
+"3410": {
+"de_jure_parent_id": 3389,
+"key": "d_halych",
+"sub_titles": [
+{
+"holder_id": 34277,
+"key": "c_halych",
+"tier": 2,
+"title_id": 3411
+},
+{
+"holder_id": 33769,
+"key": "c_lviv",
+"tier": 2,
+"title_id": 3416
+},
+{
+"holder_id": 32990,
+"key": "c_terebovl",
+"tier": 2,
+"title_id": 3422
+},
+{
+"holder_id": 32990,
+"key": "c_zaslavl",
+"tier": 2,
+"title_id": 3426
+}
+],
+"tier": 3,
+"title_id": 3410
+},
+"3411": {
+"de_jure_parent_id": 3410,
+"holder_id": 34277,
+"key": "c_halych",
+"sub_titles": [
+{
+"holder_id": 34277,
+"key": "b_halych",
+"tier": 1,
+"title_id": 3412
+},
+{
+"key": "b_sambir",
+"tier": 1,
+"title_id": 3413
+},
+{
+"key": "b_kolomyia",
+"tier": 1,
+"title_id": 3414
+},
+{
+"key": "b_spas",
+"tier": 1,
+"title_id": 3415
+}
+],
+"tier": 2,
+"title_id": 3411
+},
+"3416": {
+"de_jure_parent_id": 3410,
+"holder_id": 33769,
+"key": "c_lviv",
+"sub_titles": [
+{
+"holder_id": 33769,
+"key": "b_lviv",
+"tier": 1,
+"title_id": 3417
+},
+{
+"holder_id": 43743,
+"key": "b_zvenyhorod",
+"tier": 1,
+"title_id": 3418
+},
+{
+"key": "b_busk",
+"tier": 1,
+"title_id": 3419
+},
+{
+"key": "b_buchach",
+"tier": 1,
+"title_id": 3420
+},
+{
+"key": "b_moklekov",
+"tier": 1,
+"title_id": 3421
+}
+],
+"tier": 2,
+"title_id": 3416
+},
+"3422": {
+"de_jure_parent_id": 3410,
+"holder_id": 32990,
+"key": "c_terebovl",
+"sub_titles": [
+{
+"holder_id": 32990,
+"key": "b_terebovl",
+"tier": 1,
+"title_id": 3423
+},
+{
+"key": "b_horodok",
+"tier": 1,
+"title_id": 3424
+},
+{
+"key": "b_chortkiv",
+"tier": 1,
+"title_id": 3425
+}
+],
+"tier": 2,
+"title_id": 3422
+},
+"3426": {
+"de_jure_parent_id": 3410,
+"holder_id": 32990,
+"key": "c_zaslavl",
+"sub_titles": [
+{
+"holder_id": 32990,
+"key": "b_zaslavl",
+"tier": 1,
+"title_id": 3427
+},
+{
+"key": "b_dubno",
+"tier": 1,
+"title_id": 3428
+},
+{
+"key": "b_ostroh",
+"tier": 1,
+"title_id": 3429
+}
+],
+"tier": 2,
+"title_id": 3426
+},
+"3430": {
+"de_jure_parent_id": 3389,
+"key": "d_cherven_cities",
+"sub_titles": [
+{
+"holder_id": 33769,
+"key": "c_cherven",
+"tier": 2,
+"title_id": 3431
+},
+{
+"holder_id": 33769,
+"key": "c_belz",
+"tier": 2,
+"title_id": 3436
+},
+{
+"holder_id": 33754,
+"key": "c_peremyshl",
+"tier": 2,
+"title_id": 3439
+}
+],
+"tier": 3,
+"title_id": 3430
+},
+"3431": {
+"de_jure_parent_id": 3430,
+"holder_id": 33769,
+"key": "c_cherven",
+"sub_titles": [
+{
+"holder_id": 33769,
+"key": "b_cherven_VOL",
+"tier": 1,
+"title_id": 3432
+},
+{
+"holder_id": 43744,
+"key": "b_volin",
+"tier": 1,
+"title_id": 3433
+},
+{
+"holder_id": 43745,
+"key": "b_kholm",
+"tier": 1,
+"title_id": 3434
+},
+{
+"holder_id": 33769,
+"key": "b_suteysk",
+"tier": 1,
+"title_id": 3435
+}
+],
+"tier": 2,
+"title_id": 3431
+},
+"3436": {
+"de_jure_parent_id": 3430,
+"holder_id": 33769,
+"key": "c_belz",
+"sub_titles": [
+{
+"holder_id": 33769,
+"key": "b_belz",
+"tier": 1,
+"title_id": 3437
+},
+{
+"key": "b_liubachev",
+"tier": 1,
+"title_id": 3438
+}
+],
+"tier": 2,
+"title_id": 3436
+},
+"3439": {
+"de_jure_parent_id": 3430,
+"holder_id": 33754,
+"key": "c_peremyshl",
+"sub_titles": [
+{
+"holder_id": 33754,
+"key": "b_peremyshl",
+"tier": 1,
+"title_id": 3440
+},
+{
+"holder_id": 33754,
+"key": "b_yaroslav_VOL",
+"tier": 1,
+"title_id": 3441
+},
+{
+"holder_id": 43746,
+"key": "b_sanok",
+"tier": 1,
+"title_id": 3442
+},
+{
+"key": "b_lizhensk",
+"tier": 1,
+"title_id": 3443
+}
+],
+"tier": 2,
+"title_id": 3439
+},
+"3497": {
+"de_jure_parent_id": 3496,
+"holder_id": 31269,
+"key": "k_ruthenia",
+"sub_titles": [
+{
+"holder_id": 31269,
+"key": "d_kiev",
+"tier": 3,
+"title_id": 3498
+},
+{
+"holder_id": 31269,
+"key": "d_turov",
+"tier": 3,
+"title_id": 3527
+},
+{
+"holder_id": 32430,
+"key": "d_pereyaslavl",
+"tier": 3,
+"title_id": 3542
+},
+{
+"holder_id": 31806,
+"key": "d_chernigov",
+"tier": 3,
+"title_id": 3561
+},
+{
+"key": "d_karachev",
+"tier": 3,
+"title_id": 3586
+},
+{
+"key": "d_novosil",
+"tier": 3,
+"title_id": 3599
+}
+],
+"tier": 4,
+"title_id": 3497
+},
+"3498": {
+"de_jure_parent_id": 3497,
+"holder_id": 31269,
+"key": "d_kiev",
+"sub_titles": [
+{
+"holder_id": 31269,
+"key": "c_kiev",
+"tier": 2,
+"title_id": 3499
+},
+{
+"holder_id": 31269,
+"key": "c_zhytomyr",
+"tier": 2,
+"title_id": 3506
+},
+{
+"holder_id": 31269,
+"key": "c_zvyahel",
+"tier": 2,
+"title_id": 3510
+},
+{
+"holder_id": 31269,
+"key": "c_chornobyl",
+"tier": 2,
+"title_id": 3515
+},
+{
+"holder_id": 32990,
+"key": "c_ushytsia",
+"tier": 2,
+"title_id": 3519
+},
+{
+"holder_id": 35350,
+"key": "c_korsun",
+"tier": 2,
+"title_id": 3523
+}
+],
+"tier": 3,
+"title_id": 3498
+},
+"3499": {
+"de_jure_parent_id": 3498,
+"holder_id": 31269,
+"key": "c_kiev",
+"sub_titles": [
+{
+"holder_id": 31269,
+"key": "b_kiev",
+"tier": 1,
+"title_id": 3500
+},
+{
+"holder_id": 43753,
+"key": "b_vyshgorod",
+"tier": 1,
+"title_id": 3501
+},
+{
+"holder_id": 43754,
+"key": "b_bilhorod",
+"tier": 1,
+"title_id": 3502
+},
+{
+"holder_id": 31269,
+"key": "b_yuriev",
+"tier": 1,
+"title_id": 3503
+},
+{
+"key": "b_kaniv",
+"tier": 1,
+"title_id": 3504
+},
+{
+"key": "b_zdvyzhen",
+"tier": 1,
+"title_id": 3505
+}
+],
+"tier": 2,
+"title_id": 3499
+},
+"3506": {
+"de_jure_parent_id": 3498,
+"holder_id": 31269,
+"key": "c_zhytomyr",
+"sub_titles": [
+{
+"holder_id": 31269,
+"key": "b_zhytomyr",
+"tier": 1,
+"title_id": 3507
+},
+{
+"holder_id": 43755,
+"key": "b_mezhybozhe",
+"tier": 1,
+"title_id": 3508
+},
+{
+"key": "b_rastovets",
+"tier": 1,
+"title_id": 3509
+}
+],
+"tier": 2,
+"title_id": 3506
+},
+"351": {
+"de_jure_parent_id": 107,
+"holder_id": 32624,
+"key": "k_scotland",
+"sub_titles": [
+{
+"holder_id": 32624,
+"key": "d_albany",
+"tier": 3,
+"title_id": 352
+},
+{
+"key": "d_the_isles",
+"tier": 3,
+"title_id": 376
+},
+{
+"holder_id": 27837,
+"key": "d_galloway",
+"tier": 3,
+"title_id": 380
+},
+{
+"holder_id": 36529,
+"key": "d_western_isles",
+"tier": 3,
+"title_id": 399
+},
+{
+"holder_id": 34776,
+"key": "d_lothian",
+"tier": 3,
+"title_id": 413
+},
+{
+"holder_id": 36358,
+"key": "d_moray",
+"tier": 3,
+"title_id": 434
+}
+],
+"tier": 4,
+"title_id": 351
+},
+"3510": {
+"de_jure_parent_id": 3498,
+"holder_id": 31269,
+"key": "c_zvyahel",
+"sub_titles": [
+{
+"holder_id": 31269,
+"key": "b_zvyahel",
+"tier": 1,
+"title_id": 3511
+},
+{
+"key": "b_kolodiazhen",
+"tier": 1,
+"title_id": 3512
+},
+{
+"key": "b_chortolisy",
+"tier": 1,
+"title_id": 3513
+},
+{
+"key": "b_horodnytsia",
+"tier": 1,
+"title_id": 3514
+}
+],
+"tier": 2,
+"title_id": 3510
+},
+"3515": {
+"de_jure_parent_id": 3498,
+"holder_id": 31269,
+"key": "c_chornobyl",
+"sub_titles": [
+{
+"holder_id": 31269,
+"key": "b_chornobyl",
+"tier": 1,
+"title_id": 3516
+},
+{
+"key": "b_ivankiv",
+"tier": 1,
+"title_id": 3517
+},
+{
+"key": "b_radynka",
+"tier": 1,
+"title_id": 3518
+}
+],
+"tier": 2,
+"title_id": 3515
+},
+"3519": {
+"de_jure_parent_id": 3498,
+"holder_id": 32990,
+"key": "c_ushytsia",
+"sub_titles": [
+{
+"holder_id": 32990,
+"key": "b_ushytsia",
+"tier": 1,
+"title_id": 3520
+},
+{
+"key": "b_vinnytsia",
+"tier": 1,
+"title_id": 3521
+},
+{
+"key": "b_yampil",
+"tier": 1,
+"title_id": 3522
+}
+],
+"tier": 2,
+"title_id": 3519
+},
+"352": {
+"de_jure_parent_id": 351,
+"holder_id": 32624,
+"key": "d_albany",
+"sub_titles": [
+{
+"holder_id": 32624,
+"key": "c_gowrie",
+"tier": 2,
+"title_id": 353
+},
+{
+"holder_id": 31955,
+"key": "c_fife",
+"tier": 2,
+"title_id": 357
+},
+{
+"holder_id": 32419,
+"key": "c_strathearn",
+"tier": 2,
+"title_id": 361
+},
+{
+"holder_id": 34959,
+"key": "c_atholl",
+"tier": 2,
+"title_id": 365
+},
+{
+"holder_id": 34959,
+"key": "c_angus",
+"tier": 2,
+"title_id": 368
+},
+{
+"holder_id": 34959,
+"key": "c_mearns",
+"tier": 2,
+"title_id": 372
+}
+],
+"tier": 3,
+"title_id": 352
+},
+"3523": {
+"de_jure_parent_id": 3498,
+"holder_id": 35350,
+"key": "c_korsun",
+"sub_titles": [
+{
+"holder_id": 35350,
+"key": "b_korsun",
+"tier": 1,
+"title_id": 3524
+},
+{
+"key": "b_malaia_skvirka",
+"tier": 1,
+"title_id": 3525
+},
+{
+"key": "b_haisyn",
+"tier": 1,
+"title_id": 3526
+}
+],
+"tier": 2,
+"title_id": 3523
+},
+"3527": {
+"de_jure_parent_id": 3497,
+"holder_id": 31269,
+"key": "d_turov",
+"sub_titles": [
+{
+"holder_id": 31269,
+"key": "c_turov",
+"tier": 2,
+"title_id": 3528
+},
+{
+"holder_id": 35839,
+"key": "c_korosten",
+"tier": 2,
+"title_id": 3532
+},
+{
+"holder_id": 35839,
+"key": "c_dubrovytsia",
+"tier": 2,
+"title_id": 3538
+}
+],
+"tier": 3,
+"title_id": 3527
+},
+"3528": {
+"de_jure_parent_id": 3527,
+"holder_id": 31269,
+"key": "c_turov",
+"sub_titles": [
+{
+"holder_id": 31269,
+"key": "b_turov",
+"tier": 1,
+"title_id": 3529
+},
+{
+"key": "b_sarny",
+"tier": 1,
+"title_id": 3530
+},
+{
+"key": "b_selo",
+"tier": 1,
+"title_id": 3531
+}
+],
+"tier": 2,
+"title_id": 3528
+},
+"3532": {
+"de_jure_parent_id": 3527,
+"holder_id": 35839,
+"key": "c_korosten",
+"sub_titles": [
+{
+"holder_id": 35839,
+"key": "b_korosten",
+"tier": 1,
+"title_id": 3533
+},
+{
+"holder_id": 43756,
+"key": "b_ovruch",
+"tier": 1,
+"title_id": 3534
+},
+{
+"key": "b_mazyr",
+"tier": 1,
+"title_id": 3535
+},
+{
+"key": "b_naroulia",
+"tier": 1,
+"title_id": 3536
+},
+{
+"key": "b_lelchytsy",
+"tier": 1,
+"title_id": 3537
+}
+],
+"tier": 2,
+"title_id": 3532
+},
+"3538": {
+"de_jure_parent_id": 3527,
+"holder_id": 35839,
+"key": "c_dubrovytsia",
+"sub_titles": [
+{
+"holder_id": 35839,
+"key": "b_dubrovytsia",
+"tier": 1,
+"title_id": 3539
+},
+{
+"key": "b_stepan",
+"tier": 1,
+"title_id": 3540
+},
+{
+"key": "b_liubeshiv",
+"tier": 1,
+"title_id": 3541
+}
+],
+"tier": 2,
+"title_id": 3538
+},
+"3542": {
+"de_jure_parent_id": 3497,
+"holder_id": 32430,
+"key": "d_pereyaslavl",
+"sub_titles": [
+{
+"holder_id": 32430,
+"key": "c_pereyaslavl",
+"tier": 2,
+"title_id": 3543
+},
+{
+"holder_id": 32430,
+"key": "c_hradyzk",
+"tier": 2,
+"title_id": 3548
+},
+{
+"holder_id": 32430,
+"key": "c_romen",
+"tier": 2,
+"title_id": 3553
+},
+{
+"holder_id": 32430,
+"key": "c_voin",
+"tier": 2,
+"title_id": 3558
+}
+],
+"tier": 3,
+"title_id": 3542
+},
+"3561": {
+"de_jure_parent_id": 3497,
+"holder_id": 31806,
+"key": "d_chernigov",
+"sub_titles": [
+{
+"holder_id": 31806,
+"key": "c_chernigov",
+"tier": 2,
+"title_id": 3562
+},
+{
+"holder_id": 31806,
+"key": "c_starodub",
+"tier": 2,
+"title_id": 3568
+},
+{
+"holder_id": 31806,
+"key": "c_novgorod_seversky",
+"tier": 2,
+"title_id": 3573
+},
+{
+"holder_id": 36363,
+"key": "c_putyvl",
+"tier": 2,
+"title_id": 3577
+},
+{
+"holder_id": 36363,
+"key": "c_kursk",
+"tier": 2,
+"title_id": 3581
+}
+],
+"tier": 3,
+"title_id": 3561
+},
+"3586": {
+"de_jure_parent_id": 3497,
+"key": "d_karachev",
+"sub_titles": [
+{
+"holder_id": 31968,
+"key": "c_karachev",
+"tier": 2,
+"title_id": 3587
+},
+{
+"holder_id": 31968,
+"key": "c_kozelsk",
+"tier": 2,
+"title_id": 3591
+},
+{
+"holder_id": 36363,
+"key": "c_sevsk",
+"tier": 2,
+"title_id": 3595
+}
+],
+"tier": 3,
+"title_id": 3586
+},
+"3599": {
+"de_jure_parent_id": 3497,
+"key": "d_novosil",
+"sub_titles": [
+{
+"holder_id": 31968,
+"key": "c_novosil",
+"tier": 2,
+"title_id": 3600
+},
+{
+"holder_id": 38050,
+"key": "c_odoyev",
+"tier": 2,
+"title_id": 3603
+}
+],
+"tier": 3,
+"title_id": 3599
+},
+"3606": {
+"de_jure_parent_id": 3496,
+"key": "k_novgorod",
+"sub_titles": [
+{
+"holder_id": 36181,
+"key": "d_novgorod",
+"tier": 3,
+"title_id": 3607
+},
+{
+"key": "d_vepsia",
+"tier": 3,
+"title_id": 3634
+},
+{
+"key": "d_luki",
+"tier": 3,
+"title_id": 3648
+}
+],
+"tier": 4,
+"title_id": 3606
+},
+"3607": {
+"de_jure_parent_id": 3606,
+"holder_id": 36181,
+"key": "d_novgorod",
+"sub_titles": [
+{
+"holder_id": 36181,
+"key": "c_novgorod",
+"tier": 2,
+"title_id": 3608
+},
+{
+"holder_id": 36181,
+"key": "c_rusa",
+"tier": 2,
+"title_id": 3615
+},
+{
+"holder_id": 36181,
+"key": "c_pskov",
+"tier": 2,
+"title_id": 3620
+},
+{
+"holder_id": 36181,
+"key": "c_sebezh",
+"tier": 2,
+"title_id": 3625
+},
+{
+"holder_id": 36625,
+"key": "c_vodi",
+"tier": 2,
+"title_id": 3629
+}
+],
+"tier": 3,
+"title_id": 3607
+},
+"3634": {
+"de_jure_parent_id": 3606,
+"key": "d_vepsia",
+"sub_titles": [
+{
+"holder_id": 36922,
+"key": "c_beloozero",
+"tier": 2,
+"title_id": 3635
+},
+{
+"holder_id": 39452,
+"key": "c_tikhvin",
+"tier": 2,
+"title_id": 3639
+},
+{
+"holder_id": 39452,
+"key": "c_vyangi",
+"tier": 2,
+"title_id": 3645
+}
+],
+"tier": 3,
+"title_id": 3634
+},
+"3648": {
+"de_jure_parent_id": 3606,
+"key": "d_luki",
+"sub_titles": [
+{
+"holder_id": 39452,
+"key": "c_luki",
+"tier": 2,
+"title_id": 3649
+},
+{
+"holder_id": 38579,
+"key": "c_valdai",
+"tier": 2,
+"title_id": 3653
+},
+{
+"holder_id": 36922,
+"key": "c_bezichi",
+"tier": 2,
+"title_id": 3658
+}
+],
+"tier": 3,
+"title_id": 3648
+},
+"3661": {
+"de_jure_parent_id": 3496,
+"key": "k_white_rus",
+"sub_titles": [
+{
+"key": "d_grodno",
+"tier": 3,
+"title_id": 3662
+},
+{
+"key": "d_pinsk",
+"tier": 3,
+"title_id": 3673
+},
+{
+"key": "d_minsk",
+"tier": 3,
+"title_id": 3690
+},
+{
+"holder_id": 32431,
+"key": "d_polotsk",
+"tier": 3,
+"title_id": 3700
+},
+{
+"holder_id": 31806,
+"key": "d_smolensk",
+"tier": 3,
+"title_id": 3712
+}
+],
+"tier": 4,
+"title_id": 3661
+},
+"3662": {
+"de_jure_parent_id": 3661,
+"key": "d_grodno",
+"sub_titles": [
+{
+"holder_id": 28749,
+"key": "c_grodno",
+"tier": 2,
+"title_id": 3663
+},
+{
+"holder_id": 35350,
+"key": "c_volkovysk",
+"tier": 2,
+"title_id": 3666
+},
+{
+"holder_id": 35350,
+"key": "c_novogrudok",
+"tier": 2,
+"title_id": 3670
+}
+],
+"tier": 3,
+"title_id": 3662
+},
+"3666": {
+"de_jure_parent_id": 3662,
+"holder_id": 35350,
+"key": "c_volkovysk",
+"sub_titles": [
+{
+"holder_id": 35350,
+"key": "b_volkovysk",
+"tier": 1,
+"title_id": 3667
+},
+{
+"key": "b_sokolka",
+"tier": 1,
+"title_id": 3668
+},
+{
+"key": "b_bielastock",
+"tier": 1,
+"title_id": 3669
+}
+],
+"tier": 2,
+"title_id": 3666
+},
+"3670": {
+"de_jure_parent_id": 3662,
+"holder_id": 35350,
+"key": "c_novogrudok",
+"sub_titles": [
+{
+"holder_id": 35350,
+"key": "b_novogrudok",
+"tier": 1,
+"title_id": 3671
+},
+{
+"key": "b_slonim",
+"tier": 1,
+"title_id": 3672
+}
+],
+"tier": 2,
+"title_id": 3670
+},
+"3673": {
+"de_jure_parent_id": 3661,
+"key": "d_pinsk",
+"sub_titles": [
+{
+"holder_id": 35549,
+"key": "c_pinsk",
+"tier": 2,
+"title_id": 3674
+},
+{
+"holder_id": 34800,
+"key": "c_slutsk",
+"tier": 2,
+"title_id": 3678
+},
+{
+"holder_id": 35549,
+"key": "c_kletsk",
+"tier": 2,
+"title_id": 3682
+},
+{
+"holder_id": 34800,
+"key": "c_babruysk",
+"tier": 2,
+"title_id": 3685
+}
+],
+"tier": 3,
+"title_id": 3673
+},
+"3674": {
+"de_jure_parent_id": 3673,
+"holder_id": 35549,
+"key": "c_pinsk",
+"sub_titles": [
+{
+"holder_id": 35549,
+"key": "b_pinsk",
+"tier": 1,
+"title_id": 3675
+},
+{
+"key": "b_lahishyn",
+"tier": 1,
+"title_id": 3676
+},
+{
+"key": "b_luninets",
+"tier": 1,
+"title_id": 3677
+}
+],
+"tier": 2,
+"title_id": 3674
+},
+"3678": {
+"de_jure_parent_id": 3673,
+"holder_id": 34800,
+"key": "c_slutsk",
+"sub_titles": [
+{
+"holder_id": 34800,
+"key": "b_slutsk",
+"tier": 1,
+"title_id": 3679
+},
+{
+"key": "b_zhytkavichy",
+"tier": 1,
+"title_id": 3680
+},
+{
+"key": "b_mikashevichy",
+"tier": 1,
+"title_id": 3681
+}
+],
+"tier": 2,
+"title_id": 3678
+},
+"3682": {
+"de_jure_parent_id": 3673,
+"holder_id": 35549,
+"key": "c_kletsk",
+"sub_titles": [
+{
+"holder_id": 35549,
+"key": "b_kletsk",
+"tier": 1,
+"title_id": 3683
+},
+{
+"key": "b_baranovichi",
+"tier": 1,
+"title_id": 3684
+}
+],
+"tier": 2,
+"title_id": 3682
+},
+"3685": {
+"de_jure_parent_id": 3673,
+"holder_id": 34800,
+"key": "c_babruysk",
+"sub_titles": [
+{
+"holder_id": 34800,
+"key": "b_babruysk",
+"tier": 1,
+"title_id": 3686
+},
+{
+"key": "b_zhlobin",
+"tier": 1,
+"title_id": 3687
+},
+{
+"key": "b_kalinkavichy",
+"tier": 1,
+"title_id": 3688
+},
+{
+"holder_id": 43764,
+"key": "b_rechytsa",
+"tier": 1,
+"title_id": 3689
+}
+],
+"tier": 2,
+"title_id": 3685
+},
+"3690": {
+"de_jure_parent_id": 3661,
+"key": "d_minsk",
+"sub_titles": [
+{
+"holder_id": 32431,
+"key": "c_minsk",
+"tier": 2,
+"title_id": 3691
+},
+{
+"holder_id": 32431,
+"key": "c_orsha",
+"tier": 2,
+"title_id": 3697
+}
+],
+"tier": 3,
+"title_id": 3690
+},
+"3700": {
+"de_jure_parent_id": 3661,
+"holder_id": 32431,
+"key": "d_polotsk",
+"sub_titles": [
+{
+"holder_id": 32431,
+"key": "c_polotsk",
+"tier": 2,
+"title_id": 3701
+},
+{
+"holder_id": 37282,
+"key": "c_lukoml",
+"tier": 2,
+"title_id": 3705
+},
+{
+"holder_id": 32431,
+"key": "c_vitebsk",
+"tier": 2,
+"title_id": 3709
+}
+],
+"tier": 3,
+"title_id": 3700
+},
+"3712": {
+"de_jure_parent_id": 3661,
+"holder_id": 31806,
+"key": "d_smolensk",
+"sub_titles": [
+{
+"holder_id": 36005,
+"key": "c_smolensk",
+"tier": 2,
+"title_id": 3713
+},
+{
+"holder_id": 36005,
+"key": "c_gnezdovo",
+"tier": 2,
+"title_id": 3719
+},
+{
+"holder_id": 31806,
+"key": "c_roslavl",
+"tier": 2,
+"title_id": 3723
+},
+{
+"holder_id": 38050,
+"key": "c_mozhaysk",
+"tier": 2,
+"title_id": 3727
+},
+{
+"holder_id": 36005,
+"key": "c_toropets",
+"tier": 2,
+"title_id": 3731
+}
+],
+"tier": 3,
+"title_id": 3712
+},
+"3735": {
+"de_jure_parent_id": 3496,
+"key": "k_opolye",
+"sub_titles": [
+{
+"key": "d_opolye",
+"tier": 3,
+"title_id": 3736
+},
+{
+"key": "d_ryazan",
+"tier": 3,
+"title_id": 3765
+},
+{
+"key": "d_nizhny_novgorod",
+"tier": 3,
+"title_id": 3781
+}
+],
+"tier": 4,
+"title_id": 3735
+},
+"3736": {
+"de_jure_parent_id": 3735,
+"key": "d_opolye",
+"sub_titles": [
+{
+"holder_id": 35849,
+"key": "c_yaroslavl",
+"tier": 2,
+"title_id": 3737
+},
+{
+"holder_id": 34979,
+"key": "c_vladimir",
+"tier": 2,
+"title_id": 3742
+},
+{
+"holder_id": 35849,
+"key": "c_suzdal",
+"tier": 2,
+"title_id": 3748
+},
+{
+"holder_id": 38579,
+"key": "c_tver",
+"tier": 2,
+"title_id": 3754
+},
+{
+"holder_id": 34979,
+"key": "c_moskva",
+"tier": 2,
+"title_id": 3759
+}
+],
+"tier": 3,
+"title_id": 3736
+},
+"376": {
+"de_jure_parent_id": 351,
+"key": "d_the_isles",
+"sub_titles": [
+{
+"holder_id": 28290,
+"key": "c_isle_of_man",
+"tier": 2,
+"title_id": 377
+}
+],
+"tier": 3,
+"title_id": 376
+},
+"3765": {
+"de_jure_parent_id": 3735,
+"key": "d_ryazan",
+"sub_titles": [
+{
+"holder_id": 29459,
+"key": "c_ryazan",
+"tier": 2,
+"title_id": 3766
+},
+{
+"holder_id": 29459,
+"key": "c_tula",
+"tier": 2,
+"title_id": 3772
+},
+{
+"holder_id": 29459,
+"key": "c_murom",
+"tier": 2,
+"title_id": 3776
+}
+],
+"tier": 3,
+"title_id": 3765
+},
+"3781": {
+"de_jure_parent_id": 3735,
+"key": "d_nizhny_novgorod",
+"sub_titles": [
+{
+"holder_id": 31520,
+"key": "c_nizhny_novgorod",
+"tier": 2,
+"title_id": 3782
+},
+{
+"holder_id": 31520,
+"key": "c_plyos",
+"tier": 2,
+"title_id": 3787
+},
+{
+"holder_id": 31520,
+"key": "c_manturovo",
+"tier": 2,
+"title_id": 3791
+}
+],
+"tier": 3,
+"title_id": 3781
+},
+"3796": {
+"de_jure_parent_id": 3496,
+"key": "k_bjarmaland",
+"sub_titles": [
+{
+"holder_id": 35194,
+"key": "d_biarmia",
+"tier": 3,
+"title_id": 3797
+},
+{
+"key": "d_chudia",
+"tier": 3,
+"title_id": 3818
+},
+{
+"key": "d_vologda",
+"tier": 3,
+"title_id": 3832
+},
+{
+"key": "d_ustyug",
+"tier": 3,
+"title_id": 3851
+}
+],
+"tier": 4,
+"title_id": 3796
+},
+"3797": {
+"de_jure_parent_id": 3796,
+"holder_id": 35194,
+"key": "d_biarmia",
+"sub_titles": [
+{
+"holder_id": 35194,
+"key": "c_kholmogory",
+"tier": 2,
+"title_id": 3798
+},
+{
+"holder_id": 35194,
+"key": "c_onega_BJA",
+"tier": 2,
+"title_id": 3804
+},
+{
+"holder_id": 35194,
+"key": "c_povenets",
+"tier": 2,
+"title_id": 3809
+},
+{
+"holder_id": 34283,
+"key": "c_pudozh",
+"tier": 2,
+"title_id": 3814
+}
+],
+"tier": 3,
+"title_id": 3797
+},
+"380": {
+"de_jure_parent_id": 351,
+"holder_id": 27837,
+"key": "d_galloway",
+"sub_titles": [
+{
+"holder_id": 32624,
+"key": "c_lennox",
+"tier": 2,
+"title_id": 381
+},
+{
+"holder_id": 30984,
+"key": "c_galloway",
+"tier": 2,
+"title_id": 385
+},
+{
+"holder_id": 34321,
+"key": "c_carrick",
+"tier": 2,
+"title_id": 389
+},
+{
+"holder_id": 34321,
+"key": "c_ayrshire",
+"tier": 2,
+"title_id": 392
+},
+{
+"holder_id": 27837,
+"key": "c_annandale",
+"tier": 2,
+"title_id": 396
+}
+],
+"tier": 3,
+"title_id": 380
+},
+"3818": {
+"de_jure_parent_id": 3796,
+"key": "d_chudia",
+"sub_titles": [
+{
+"holder_id": 33963,
+"key": "c_kargopol",
+"tier": 2,
+"title_id": 3819
+},
+{
+"holder_id": 33963,
+"key": "c_kirillov",
+"tier": 2,
+"title_id": 3823
+},
+{
+"holder_id": 33963,
+"key": "c_totma",
+"tier": 2,
+"title_id": 3827
+}
+],
+"tier": 3,
+"title_id": 3818
+},
+"3832": {
+"de_jure_parent_id": 3796,
+"key": "d_vologda",
+"sub_titles": [
+{
+"holder_id": 36368,
+"key": "c_vologda",
+"tier": 2,
+"title_id": 3833
+},
+{
+"holder_id": 30996,
+"key": "c_lyubim",
+"tier": 2,
+"title_id": 3839
+},
+{
+"holder_id": 30996,
+"key": "c_onsthia",
+"tier": 2,
+"title_id": 3843
+},
+{
+"holder_id": 30996,
+"key": "c_choklema",
+"tier": 2,
+"title_id": 3847
+}
+],
+"tier": 3,
+"title_id": 3832
+},
+"3851": {
+"de_jure_parent_id": 3796,
+"key": "d_ustyug",
+"sub_titles": [
+{
+"holder_id": 35216,
+"key": "c_ustyug",
+"tier": 2,
+"title_id": 3852
+},
+{
+"holder_id": 35216,
+"key": "c_shenkursk",
+"tier": 2,
+"title_id": 3857
+},
+{
+"holder_id": 35216,
+"key": "c_velsk",
+"tier": 2,
+"title_id": 3861
+},
+{
+"holder_id": 32640,
+"key": "c_kevrola",
+"tier": 2,
+"title_id": 3866
+}
+],
+"tier": 3,
+"title_id": 3851
+},
+"3961": {
+"de_jure_parent_id": 3870,
+"key": "k_caucasus",
+"sub_titles": [
+{
+"key": "d_khazaria",
+"tier": 3,
+"title_id": 3962
+},
+{
+"holder_id": 34048,
+"key": "d_azov",
+"tier": 3,
+"title_id": 3975
+},
+{
+"holder_id": 28295,
+"key": "d_alania",
+"tier": 3,
+"title_id": 3990
+},
+{
+"key": "d_ciscaucasia",
+"tier": 3,
+"title_id": 4006
+}
+],
+"tier": 4,
+"title_id": 3961
+},
+"3962": {
+"de_jure_parent_id": 3961,
+"key": "d_khazaria",
+"sub_titles": [
+{
+"holder_id": 34462,
+"key": "c_sarkel",
+"tier": 2,
+"title_id": 3963
+},
+{
+"holder_id": 31444,
+"key": "c_astrakhan",
+"tier": 2,
+"title_id": 3967
+},
+{
+"holder_id": 34462,
+"key": "c_beksima",
+"tier": 2,
+"title_id": 3971
+}
+],
+"tier": 3,
+"title_id": 3962
+},
+"3975": {
+"de_jure_parent_id": 3961,
+"holder_id": 34048,
+"key": "d_azov",
+"sub_titles": [
+{
+"holder_id": 33946,
+"key": "c_tmutarakan",
+"tier": 2,
+"title_id": 3976
+},
+{
+"holder_id": 34048,
+"key": "c_khumar",
+"tier": 2,
+"title_id": 3981
+},
+{
+"holder_id": 34048,
+"key": "c_azov",
+"tier": 2,
+"title_id": 3985
+}
+],
+"tier": 3,
+"title_id": 3975
+},
+"3976": {
+"de_jure_parent_id": 3975,
+"holder_id": 33946,
+"key": "c_tmutarakan",
+"sub_titles": [
+{
+"holder_id": 33946,
+"key": "b_tmutarakan",
+"tier": 1,
+"title_id": 3977
+},
+{
+"key": "b_papagia",
+"tier": 1,
+"title_id": 3978
+},
+{
+"key": "b_kuban",
+"tier": 1,
+"title_id": 3979
+},
+{
+"key": "b_soleny",
+"tier": 1,
+"title_id": 3980
+}
+],
+"tier": 2,
+"title_id": 3976
+},
+"399": {
+"de_jure_parent_id": 351,
+"holder_id": 36529,
+"key": "d_western_isles",
+"sub_titles": [
+{
+"holder_id": 36529,
+"key": "c_inner_hebrides",
+"tier": 2,
+"title_id": 400
+},
+{
+"holder_id": 34321,
+"key": "c_outer_hebrides",
+"tier": 2,
+"title_id": 404
+},
+{
+"holder_id": 35178,
+"key": "c_argyll",
+"tier": 2,
+"title_id": 408
+}
+],
+"tier": 3,
+"title_id": 399
+},
+"3990": {
+"de_jure_parent_id": 3961,
+"holder_id": 28295,
+"key": "d_alania",
+"sub_titles": [
+{
+"holder_id": 28295,
+"key": "c_maghas",
+"tier": 2,
+"title_id": 3991
+},
+{
+"holder_id": 28295,
+"key": "c_cabardinia",
+"tier": 2,
+"title_id": 3995
+},
+{
+"holder_id": 31666,
+"key": "c_besinada",
+"tier": 2,
+"title_id": 3999
+},
+{
+"holder_id": 28295,
+"key": "c_zichia",
+"tier": 2,
+"title_id": 4002
+}
+],
+"tier": 3,
+"title_id": 3990
+},
+"4006": {
+"de_jure_parent_id": 3961,
+"key": "d_ciscaucasia",
+"sub_titles": [
+{
+"holder_id": 32361,
+"key": "c_derbent",
+"tier": 2,
+"title_id": 4007
+},
+{
+"holder_id": 32607,
+"key": "c_samander",
+"tier": 2,
+"title_id": 4012
+},
+{
+"holder_id": 31444,
+"key": "c_samiran",
+"tier": 2,
+"title_id": 4016
+},
+{
+"holder_id": 31444,
+"key": "c_anket",
+"tier": 2,
+"title_id": 4020
+}
+],
+"tier": 3,
+"title_id": 4006
+},
+"413": {
+"de_jure_parent_id": 351,
+"holder_id": 34776,
+"key": "d_lothian",
+"sub_titles": [
+{
+"holder_id": 34776,
+"key": "c_lothian",
+"tier": 2,
+"title_id": 414
+},
+{
+"holder_id": 34776,
+"key": "c_dunbar",
+"tier": 2,
+"title_id": 419
+},
+{
+"holder_id": 34752,
+"key": "c_teviotdale",
+"tier": 2,
+"title_id": 422
+},
+{
+"holder_id": 32624,
+"key": "c_linlithgowshire",
+"tier": 2,
+"title_id": 426
+},
+{
+"holder_id": 34752,
+"key": "c_lanarkshire",
+"tier": 2,
+"title_id": 430
+}
+],
+"tier": 3,
+"title_id": 413
+},
+"434": {
+"de_jure_parent_id": 351,
+"holder_id": 36358,
+"key": "d_moray",
+"sub_titles": [
+{
+"holder_id": 36358,
+"key": "c_moray",
+"tier": 2,
+"title_id": 435
+},
+{
+"holder_id": 36358,
+"key": "c_ross",
+"tier": 2,
+"title_id": 439
+},
+{
+"holder_id": 36939,
+"key": "c_buchan",
+"tier": 2,
+"title_id": 444
+},
+{
+"holder_id": 35344,
+"key": "c_sutherland",
+"tier": 2,
+"title_id": 448
+},
+{
+"holder_id": 35344,
+"key": "c_caithness",
+"tier": 2,
+"title_id": 452
+},
+{
+"holder_id": 36358,
+"key": "c_inverness",
+"tier": 2,
+"title_id": 455
+}
+],
+"tier": 3,
+"title_id": 434
+},
+"448": {
+"de_jure_parent_id": 434,
+"holder_id": 35344,
+"key": "c_sutherland",
+"sub_titles": [
+{
+"holder_id": 35344,
+"key": "b_dornoch",
+"tier": 1,
+"title_id": 449
+},
+{
+"key": "b_durness",
+"tier": 1,
+"title_id": 450
+},
+{
+"key": "b_assynt",
+"tier": 1,
+"title_id": 451
+}
+],
+"tier": 2,
+"title_id": 448
+},
+"452": {
+"de_jure_parent_id": 434,
+"holder_id": 35344,
+"key": "c_caithness",
+"sub_titles": [
+{
+"holder_id": 35344,
+"key": "b_thurso",
+"tier": 1,
+"title_id": 453
+},
+{
+"holder_id": 35344,
+"key": "b_wick",
+"tier": 1,
+"title_id": 454
+}
+],
+"tier": 2,
+"title_id": 452
+},
+"5169": {
+"de_jure_parent_id": 5168,
+"holder_id": 32944,
+"key": "k_zhetysu",
+"sub_titles": [
+{
+"holder_id": 32944,
+"key": "d_zhetysu",
+"tier": 3,
+"title_id": 5170
+},
+{
+"key": "d_alakol",
+"tier": 3,
+"title_id": 5197
+},
+{
+"key": "d_tarbagatai",
+"tier": 3,
+"title_id": 5217
+},
+{
+"key": "d_ili-alatau",
+"tier": 3,
+"title_id": 5234
+}
+],
+"tier": 4,
+"title_id": 5169
+},
+"5170": {
+"de_jure_parent_id": 5169,
+"holder_id": 32944,
+"key": "d_zhetysu",
+"sub_titles": [
+{
+"holder_id": 33314,
+"key": "c_qayaliq",
+"tier": 2,
+"title_id": 5171
+},
+{
+"holder_id": 27341,
+"key": "c_almaty",
+"tier": 2,
+"title_id": 5175
+},
+{
+"holder_id": 38584,
+"key": "c_kopathal",
+"tier": 2,
+"title_id": 5180
+},
+{
+"holder_id": 38584,
+"key": "c_kaskelen",
+"tier": 2,
+"title_id": 5184
+},
+{
+"holder_id": 29899,
+"key": "c_aksuyek",
+"tier": 2,
+"title_id": 5188
+},
+{
+"holder_id": 33314,
+"key": "c_uchkul",
+"tier": 2,
+"title_id": 5192
+}
+],
+"tier": 3,
+"title_id": 5170
+},
+"5197": {
+"de_jure_parent_id": 5169,
+"key": "d_alakol",
+"sub_titles": [
+{
+"holder_id": 34993,
+"key": "c_chuguchak",
+"tier": 2,
+"title_id": 5198
+},
+{
+"holder_id": 35384,
+"key": "c_kokpekty",
+"tier": 2,
+"title_id": 5202
+},
+{
+"holder_id": 35384,
+"key": "c_bazarka",
+"tier": 2,
+"title_id": 5205
+},
+{
+"holder_id": 38427,
+"key": "c_guzkol",
+"tier": 2,
+"title_id": 5208
+},
+{
+"holder_id": 33115,
+"key": "c_lepsink",
+"tier": 2,
+"title_id": 5212
+}
+],
+"tier": 3,
+"title_id": 5197
+},
+"5217": {
+"de_jure_parent_id": 5169,
+"key": "d_tarbagatai",
+"sub_titles": [
+{
+"holder_id": 33948,
+"key": "c_emil",
+"tier": 2,
+"title_id": 5218
+},
+{
+"holder_id": 32106,
+"key": "c_jinsko",
+"tier": 2,
+"title_id": 5223
+},
+{
+"holder_id": 34794,
+"key": "c_ebi-nor",
+"tier": 2,
+"title_id": 5227
+},
+{
+"holder_id": 33948,
+"key": "c_karamay",
+"tier": 2,
+"title_id": 5230
+}
+],
+"tier": 3,
+"title_id": 5217
+},
+"5234": {
+"de_jure_parent_id": 5169,
+"key": "d_ili-alatau",
+"sub_titles": [
+{
+"holder_id": 33115,
+"key": "c_iliq",
+"tier": 2,
+"title_id": 5235
+},
+{
+"holder_id": 33115,
+"key": "c_ghulja",
+"tier": 2,
+"title_id": 5240
+},
+{
+"holder_id": 30340,
+"key": "c_kash",
+"tier": 2,
+"title_id": 5244
+}
+],
+"tier": 3,
+"title_id": 5234
+},
+"5248": {
+"de_jure_parent_id": 5168,
+"key": "k_cuman",
+"sub_titles": [
+{
+"key": "d_turgay",
+"tier": 3,
+"title_id": 5249
+},
+{
+"key": "d_kokturgay",
+"tier": 3,
+"title_id": 5263
+},
+{
+"holder_id": 29379,
+"key": "d_saryarka",
+"tier": 3,
+"title_id": 5274
+},
+{
+"key": "d_qyzylsaryarka",
+"tier": 3,
+"title_id": 5290
+},
+{
+"key": "d_kazakh",
+"tier": 3,
+"title_id": 5302
+}
+],
+"tier": 4,
+"title_id": 5248
+},
+"5249": {
+"de_jure_parent_id": 5248,
+"key": "d_turgay",
+"sub_titles": [
+{
+"holder_id": 29770,
+"key": "c_turgay",
+"tier": 2,
+"title_id": 5250
+},
+{
+"holder_id": 34998,
+"key": "c_chumkar_kia",
+"tier": 2,
+"title_id": 5253
+},
+{
+"holder_id": 34998,
+"key": "c_tumar",
+"tier": 2,
+"title_id": 5256
+},
+{
+"holder_id": 34998,
+"key": "c_murun_tomis",
+"tier": 2,
+"title_id": 5260
+}
+],
+"tier": 3,
+"title_id": 5249
+},
+"5263": {
+"de_jure_parent_id": 5248,
+"key": "d_kokturgay",
+"sub_titles": [
+{
+"holder_id": 30845,
+"key": "c_jilali",
+"tier": 2,
+"title_id": 5264
+},
+{
+"holder_id": 30992,
+"key": "c_achu",
+"tier": 2,
+"title_id": 5267
+},
+{
+"holder_id": 35002,
+"key": "c_ulu_jitanjik",
+"tier": 2,
+"title_id": 5270
+}
+],
+"tier": 3,
+"title_id": 5263
+},
+"5274": {
+"de_jure_parent_id": 5248,
+"holder_id": 29379,
+"key": "d_saryarka",
+"sub_titles": [
+{
+"holder_id": 29379,
+"key": "c_teniz",
+"tier": 2,
+"title_id": 5275
+},
+{
+"holder_id": 29379,
+"key": "c_qyzylteniz",
+"tier": 2,
+"title_id": 5280
+},
+{
+"holder_id": 29379,
+"key": "c_kaska",
+"tier": 2,
+"title_id": 5284
+},
+{
+"holder_id": 35206,
+"key": "c_togotai",
+"tier": 2,
+"title_id": 5287
+}
+],
+"tier": 3,
+"title_id": 5274
+},
+"5290": {
+"de_jure_parent_id": 5248,
+"key": "d_qyzylsaryarka",
+"sub_titles": [
+{
+"holder_id": 33555,
+"key": "c_eghiz_kara",
+"tier": 2,
+"title_id": 5291
+},
+{
+"holder_id": 35206,
+"key": "c_ulytau",
+"tier": 2,
+"title_id": 5295
+},
+{
+"holder_id": 35206,
+"key": "c_jilanjik",
+"tier": 2,
+"title_id": 5299
+}
+],
+"tier": 3,
+"title_id": 5290
+},
+"5302": {
+"de_jure_parent_id": 5248,
+"key": "d_kazakh",
+"sub_titles": [
+{
+"holder_id": 33750,
+"key": "c_astana",
+"tier": 2,
+"title_id": 5303
+},
+{
+"holder_id": 28770,
+"key": "c_astrakhanka",
+"tier": 2,
+"title_id": 5307
+},
+{
+"holder_id": 31672,
+"key": "c_shchuchinsk",
+"tier": 2,
+"title_id": 5310
+},
+{
+"holder_id": 35205,
+"key": "c_teke",
+"tier": 2,
+"title_id": 5314
+}
+],
+"tier": 3,
+"title_id": 5302
+},
+"5318": {
+"de_jure_parent_id": 5168,
+"key": "k_qara_dala",
+"sub_titles": [
+{
+"key": "d_atbasar",
+"tier": 3,
+"title_id": 5319
+},
+{
+"key": "d_kurgan",
+"tier": 3,
+"title_id": 5329
+},
+{
+"key": "d_kush-murun",
+"tier": 3,
+"title_id": 5340
+},
+{
+"key": "d_tobol-ishim",
+"tier": 3,
+"title_id": 5351
+}
+],
+"tier": 4,
+"title_id": 5318
+},
+"5319": {
+"de_jure_parent_id": 5318,
+"key": "d_atbasar",
+"sub_titles": [
+{
+"holder_id": 31962,
+"key": "c_atbasar",
+"tier": 2,
+"title_id": 5320
+},
+{
+"holder_id": 31962,
+"key": "c_jangyztau",
+"tier": 2,
+"title_id": 5323
+},
+{
+"holder_id": 29458,
+"key": "c_kafa",
+"tier": 2,
+"title_id": 5326
+}
+],
+"tier": 3,
+"title_id": 5319
+},
+"5329": {
+"de_jure_parent_id": 5318,
+"key": "d_kurgan",
+"sub_titles": [
+{
+"holder_id": 30714,
+"key": "c_kurgan",
+"tier": 2,
+"title_id": 5330
+},
+{
+"holder_id": 30714,
+"key": "c_sabakyul",
+"tier": 2,
+"title_id": 5334
+},
+{
+"holder_id": 27235,
+"key": "c_kostanay",
+"tier": 2,
+"title_id": 5337
+}
+],
+"tier": 3,
+"title_id": 5329
+},
+"5340": {
+"de_jure_parent_id": 5318,
+"key": "d_kush-murun",
+"sub_titles": [
+{
+"holder_id": 33562,
+"key": "c_kush-murun",
+"tier": 2,
+"title_id": 5341
+},
+{
+"holder_id": 33562,
+"key": "c_abugan",
+"tier": 2,
+"title_id": 5345
+},
+{
+"holder_id": 33562,
+"key": "c_karasu",
+"tier": 2,
+"title_id": 5348
+}
+],
+"tier": 3,
+"title_id": 5340
+},
+"5351": {
+"de_jure_parent_id": 5318,
+"key": "d_tobol-ishim",
+"sub_titles": [
+{
+"holder_id": 32982,
+"key": "c_petropavl",
+"tier": 2,
+"title_id": 5352
+},
+{
+"holder_id": 29912,
+"key": "c_vargashi",
+"tier": 2,
+"title_id": 5356
+}
+],
+"tier": 3,
+"title_id": 5351
+},
+"5360": {
+"de_jure_parent_id": 5168,
+"key": "k_saryarka",
+"sub_titles": [
+{
+"key": "d_karkaraly",
+"tier": 3,
+"title_id": 5361
+},
+{
+"key": "d_tokumbay",
+"tier": 3,
+"title_id": 5373
+},
+{
+"key": "d_karabas",
+"tier": 3,
+"title_id": 5383
+},
+{
+"key": "d_betpa",
+"tier": 3,
+"title_id": 5398
+}
+],
+"tier": 4,
+"title_id": 5360
+},
+"5361": {
+"de_jure_parent_id": 5360,
+"key": "d_karkaraly",
+"sub_titles": [
+{
+"holder_id": 35852,
+"key": "c_karkaraly",
+"tier": 2,
+"title_id": 5362
+},
+{
+"holder_id": 29381,
+"key": "c_uch_katyn",
+"tier": 2,
+"title_id": 5366
+},
+{
+"holder_id": 34988,
+"key": "c_nurtay",
+"tier": 2,
+"title_id": 5369
+}
+],
+"tier": 3,
+"title_id": 5361
+},
+"5373": {
+"de_jure_parent_id": 5360,
+"key": "d_tokumbay",
+"sub_titles": [
+{
+"holder_id": 28185,
+"key": "c_tokumbay",
+"tier": 2,
+"title_id": 5374
+},
+{
+"holder_id": 32632,
+"key": "c_arkalyk",
+"tier": 2,
+"title_id": 5377
+},
+{
+"holder_id": 36534,
+"key": "c_kulan_utmas",
+"tier": 2,
+"title_id": 5380
+}
+],
+"tier": 3,
+"title_id": 5373
+},
+"5383": {
+"de_jure_parent_id": 5360,
+"key": "d_karabas",
+"sub_titles": [
+{
+"holder_id": 29594,
+"key": "c_karabas",
+"tier": 2,
+"title_id": 5384
+},
+{
+"holder_id": 29594,
+"key": "c_jasky_kart",
+"tier": 2,
+"title_id": 5388
+},
+{
+"holder_id": 32114,
+"key": "c_ku_jeku",
+"tier": 2,
+"title_id": 5391
+},
+{
+"holder_id": 32114,
+"key": "c_uliuty",
+"tier": 2,
+"title_id": 5394
+}
+],
+"tier": 3,
+"title_id": 5383
+},
+"5398": {
+"de_jure_parent_id": 5360,
+"key": "d_betpa",
+"sub_titles": [
+{
+"holder_id": 33555,
+"key": "c_betpa",
+"tier": 2,
+"title_id": 5399
+},
+{
+"holder_id": 32632,
+"key": "c_manaka",
+"tier": 2,
+"title_id": 5403
+},
+{
+"holder_id": 34988,
+"key": "c_targyl",
+"tier": 2,
+"title_id": 5406
+},
+{
+"holder_id": 31516,
+"key": "c_bulat",
+"tier": 2,
+"title_id": 5409
+}
+],
+"tier": 3,
+"title_id": 5398
+},
+"5412": {
+"de_jure_parent_id": 5168,
+"key": "k_kipchak",
+"sub_titles": [
+{
+"key": "d_semey",
+"tier": 3,
+"title_id": 5413
+},
+{
+"key": "d_jinghiz",
+"tier": 3,
+"title_id": 5428
+},
+{
+"holder_id": 33389,
+"key": "d_degelen",
+"tier": 3,
+"title_id": 5438
+},
+{
+"key": "d_kentarlau",
+"tier": 3,
+"title_id": 5448
+}
+],
+"tier": 4,
+"title_id": 5412
+},
+"5413": {
+"de_jure_parent_id": 5412,
+"key": "d_semey",
+"sub_titles": [
+{
+"holder_id": 36196,
+"key": "c_semey",
+"tier": 2,
+"title_id": 5414
+},
+{
+"holder_id": 36196,
+"key": "c_koksemey",
+"tier": 2,
+"title_id": 5418
+},
+{
+"holder_id": 30170,
+"key": "c_kalbin",
+"tier": 2,
+"title_id": 5422
+},
+{
+"holder_id": 30170,
+"key": "c_sasyk_kul",
+"tier": 2,
+"title_id": 5425
+}
+],
+"tier": 3,
+"title_id": 5413
+},
+"5428": {
+"de_jure_parent_id": 5412,
+"key": "d_jinghiz",
+"sub_titles": [
+{
+"holder_id": 28885,
+"key": "c_jinghiz",
+"tier": 2,
+"title_id": 5429
+},
+{
+"holder_id": 32451,
+"key": "c_kandygatai",
+"tier": 2,
+"title_id": 5432
+},
+{
+"holder_id": 33389,
+"key": "c_tekar",
+"tier": 2,
+"title_id": 5435
+}
+],
+"tier": 3,
+"title_id": 5428
+},
+"5438": {
+"de_jure_parent_id": 5412,
+"holder_id": 33389,
+"key": "d_degelen",
+"sub_titles": [
+{
+"holder_id": 33389,
+"key": "c_degelen",
+"tier": 2,
+"title_id": 5439
+},
+{
+"holder_id": 33389,
+"key": "c_ak-taylak",
+"tier": 2,
+"title_id": 5442
+},
+{
+"holder_id": 33389,
+"key": "c_arkat",
+"tier": 2,
+"title_id": 5445
+}
+],
+"tier": 3,
+"title_id": 5438
+},
+"5448": {
+"de_jure_parent_id": 5412,
+"key": "d_kentarlau",
+"sub_titles": [
+{
+"holder_id": 33772,
+"key": "c_kulan_uynak",
+"tier": 2,
+"title_id": 5449
+},
+{
+"holder_id": 33772,
+"key": "c_aigun",
+"tier": 2,
+"title_id": 5453
+},
+{
+"holder_id": 31668,
+"key": "c_jiren_suat",
+"tier": 2,
+"title_id": 5456
+},
+{
+"holder_id": 31668,
+"key": "c_koi-bagar",
+"tier": 2,
+"title_id": 5461
+}
+],
+"tier": 3,
+"title_id": 5448
+},
+"5465": {
+"de_jure_parent_id": 5168,
+"holder_id": 27959,
+"key": "k_dzungaria",
+"sub_titles": [
+{
+"holder_id": 27959,
+"key": "d_kara_khoja",
+"tier": 3,
+"title_id": 5466
+},
+{
+"key": "d_beshbalik",
+"tier": 3,
+"title_id": 5483
+},
+{
+"key": "d_altay",
+"tier": 3,
+"title_id": 5500
+},
+{
+"key": "d_akaltay",
+"tier": 3,
+"title_id": 5516
+},
+{
+"holder_id": 32445,
+"key": "d_gurbantunggut",
+"tier": 3,
+"title_id": 5529
+},
+{
+"holder_id": 33152,
+"key": "d_naiman_gobi",
+"tier": 3,
+"title_id": 5544
+}
+],
+"tier": 4,
+"title_id": 5465
+},
+"5466": {
+"de_jure_parent_id": 5465,
+"holder_id": 27959,
+"key": "d_kara_khoja",
+"sub_titles": [
+{
+"holder_id": 27959,
+"key": "c_kara_khoja",
+"tier": 2,
+"title_id": 5467
+},
+{
+"holder_id": 35846,
+"key": "c_barkul",
+"tier": 2,
+"title_id": 5472
+},
+{
+"holder_id": 30661,
+"key": "c_chamil",
+"tier": 2,
+"title_id": 5476
+},
+{
+"holder_id": 30661,
+"key": "c_burgasutai",
+"tier": 2,
+"title_id": 5480
+}
+],
+"tier": 3,
+"title_id": 5466
+},
+"5483": {
+"de_jure_parent_id": 5465,
+"key": "d_beshbalik",
+"sub_titles": [
+{
+"holder_id": 27959,
+"key": "c_beshbalik",
+"tier": 2,
+"title_id": 5484
+},
+{
+"holder_id": 27959,
+"key": "c_jimsar",
+"tier": 2,
+"title_id": 5490
+},
+{
+"holder_id": 31124,
+"key": "c_yangjibaliq",
+"tier": 2,
+"title_id": 5493
+},
+{
+"holder_id": 31124,
+"key": "c_bugur",
+"tier": 2,
+"title_id": 5497
+}
+],
+"tier": 3,
+"title_id": 5483
+},
+"5500": {
+"de_jure_parent_id": 5465,
+"key": "d_altay",
+"sub_titles": [
+{
+"holder_id": 33572,
+"key": "c_altay",
+"tier": 2,
+"title_id": 5501
+},
+{
+"holder_id": 27962,
+"key": "c_burqin",
+"tier": 2,
+"title_id": 5505
+},
+{
+"holder_id": 30719,
+"key": "c_qinggil",
+"tier": 2,
+"title_id": 5509
+},
+{
+"holder_id": 33572,
+"key": "c_tengerge",
+"tier": 2,
+"title_id": 5513
+}
+],
+"tier": 3,
+"title_id": 5500
+},
+"5516": {
+"de_jure_parent_id": 5465,
+"key": "d_akaltay",
+"sub_titles": [
+{
+"holder_id": 32818,
+"key": "c_agairik",
+"tier": 2,
+"title_id": 5517
+},
+{
+"holder_id": 36196,
+"key": "c_narym_DZU",
+"tier": 2,
+"title_id": 5521
+},
+{
+"holder_id": 29130,
+"key": "c_torangy_kul",
+"tier": 2,
+"title_id": 5525
+}
+],
+"tier": 3,
+"title_id": 5516
+},
+"5529": {
+"de_jure_parent_id": 5465,
+"holder_id": 32445,
+"key": "d_gurbantunggut",
+"sub_titles": [
+{
+"holder_id": 32445,
+"key": "c_hoboksar",
+"tier": 2,
+"title_id": 5530
+},
+{
+"holder_id": 32445,
+"key": "c_kaerji",
+"tier": 2,
+"title_id": 5533
+},
+{
+"holder_id": 32445,
+"key": "c_ulan_chuzir",
+"tier": 2,
+"title_id": 5536
+},
+{
+"holder_id": 32445,
+"key": "c_jie_DZU",
+"tier": 2,
+"title_id": 5540
+}
+],
+"tier": 3,
+"title_id": 5529
+},
+"5544": {
+"de_jure_parent_id": 5465,
+"holder_id": 33152,
+"key": "d_naiman_gobi",
+"sub_titles": [
+{
+"holder_id": 33152,
+"key": "c_balgun",
+"tier": 2,
+"title_id": 5545
+},
+{
+"holder_id": 33152,
+"key": "c_kabtag",
+"tier": 2,
+"title_id": 5548
+},
+{
+"holder_id": 33152,
+"key": "c_kara_asirgan",
+"tier": 2,
+"title_id": 5551
+},
+{
+"holder_id": 33152,
+"key": "c_boro_burgasu",
+"tier": 2,
+"title_id": 5555
+}
+],
+"tier": 3,
+"title_id": 5544
+},
+"5560": {
+"de_jure_parent_id": 5559,
+"key": "k_khotan",
+"sub_titles": [
+{
+"holder_id": 34614,
+"key": "d_khotan",
+"tier": 3,
+"title_id": 5561
+},
+{
+"holder_id": 30562,
+"key": "d_kashgar",
+"tier": 3,
+"title_id": 5584
+},
+{
+"holder_id": 30663,
+"key": "d_karashar",
+"tier": 3,
+"title_id": 5607
+},
+{
+"holder_id": 30665,
+"key": "d_charkliq",
+"tier": 3,
+"title_id": 5630
+},
+{
+"key": "d_loulan",
+"tier": 3,
+"title_id": 5641
+}
+],
+"tier": 4,
+"title_id": 5560
+},
+"5561": {
+"de_jure_parent_id": 5560,
+"holder_id": 34614,
+"key": "d_khotan",
+"sub_titles": [
+{
+"holder_id": 34614,
+"key": "c_khotan",
+"tier": 2,
+"title_id": 5562
+},
+{
+"holder_id": 34614,
+"key": "c_dondan_oilik",
+"tier": 2,
+"title_id": 5568
+},
+{
+"holder_id": 34614,
+"key": "c_karghalik",
+"tier": 2,
+"title_id": 5572
+},
+{
+"holder_id": 34614,
+"key": "c_keriya",
+"tier": 2,
+"title_id": 5576
+},
+{
+"holder_id": 30561,
+"key": "c_cherchen",
+"tier": 2,
+"title_id": 5580
+}
+],
+"tier": 3,
+"title_id": 5561
+},
+"5584": {
+"de_jure_parent_id": 5560,
+"holder_id": 30562,
+"key": "d_kashgar",
+"sub_titles": [
+{
+"holder_id": 30562,
+"key": "c_kashgar",
+"tier": 2,
+"title_id": 5585
+},
+{
+"holder_id": 30562,
+"key": "c_maralbeshi",
+"tier": 2,
+"title_id": 5591
+},
+{
+"holder_id": 30562,
+"key": "c_terek_pass",
+"tier": 2,
+"title_id": 5594
+},
+{
+"holder_id": 30662,
+"key": "c_aksu",
+"tier": 2,
+"title_id": 5597
+},
+{
+"holder_id": 31521,
+"key": "c_yarkand",
+"tier": 2,
+"title_id": 5603
+}
+],
+"tier": 3,
+"title_id": 5584
+},
+"5607": {
+"de_jure_parent_id": 5560,
+"holder_id": 30663,
+"key": "d_karashar",
+"sub_titles": [
+{
+"holder_id": 30663,
+"key": "c_karashar",
+"tier": 2,
+"title_id": 5608
+},
+{
+"holder_id": 30664,
+"key": "c_kucha",
+"tier": 2,
+"title_id": 5614
+},
+{
+"holder_id": 30663,
+"key": "c_luntai",
+"tier": 2,
+"title_id": 5620
+},
+{
+"holder_id": 27959,
+"key": "c_toksun",
+"tier": 2,
+"title_id": 5626
+}
+],
+"tier": 3,
+"title_id": 5607
+},
+"5630": {
+"de_jure_parent_id": 5560,
+"holder_id": 30665,
+"key": "d_charkliq",
+"sub_titles": [
+{
+"holder_id": 30665,
+"key": "c_charkliq",
+"tier": 2,
+"title_id": 5631
+},
+{
+"holder_id": 30665,
+"key": "c_dunhuang",
+"tier": 2,
+"title_id": 5635
+},
+{
+"holder_id": 32980,
+"key": "c_luobupo",
+"tier": 2,
+"title_id": 5638
+}
+],
+"tier": 3,
+"title_id": 5630
+},
+"5641": {
+"de_jure_parent_id": 5560,
+"key": "d_loulan",
+"sub_titles": [
+{
+"holder_id": 30665,
+"key": "c_loulan",
+"tier": 2,
+"title_id": 5642
+},
+{
+"holder_id": 32980,
+"key": "c_kumtag",
+"tier": 2,
+"title_id": 5647
+},
+{
+"holder_id": 32980,
+"key": "c_dafang",
+"tier": 2,
+"title_id": 5650
+}
+],
+"tier": 3,
+"title_id": 5641
+},
+"6763": {
+"de_jure_parent_id": 6707,
+"key": "k_moldavia",
+"sub_titles": [
+{
+"key": "d_bukovina",
+"tier": 3,
+"title_id": 6764
+},
+{
+"key": "d_moldova",
+"tier": 3,
+"title_id": 6782
+},
+{
+"holder_id": 34252,
+"key": "d_bugeac",
+"tier": 3,
+"title_id": 6804
+}
+],
+"tier": 4,
+"title_id": 6763
+},
+"6764": {
+"de_jure_parent_id": 6763,
+"key": "d_bukovina",
+"sub_titles": [
+{
+"holder_id": 36012,
+"key": "c_suceava",
+"tier": 2,
+"title_id": 6765
+},
+{
+"holder_id": 36012,
+"key": "c_neamnt",
+"tier": 2,
+"title_id": 6771
+},
+{
+"holder_id": 34806,
+"key": "c_dorohoi",
+"tier": 2,
+"title_id": 6775
+},
+{
+"holder_id": 34806,
+"key": "c_hotin",
+"tier": 2,
+"title_id": 6778
+}
+],
+"tier": 3,
+"title_id": 6764
+},
+"6765": {
+"de_jure_parent_id": 6764,
+"holder_id": 36012,
+"key": "c_suceava",
+"sub_titles": [
+{
+"holder_id": 36012,
+"key": "b_suceava",
+"tier": 1,
+"title_id": 6766
+},
+{
+"key": "b_baia",
+"tier": 1,
+"title_id": 6767
+},
+{
+"key": "b_vatra_dornei",
+"tier": 1,
+"title_id": 6768
+},
+{
+"key": "b_campulung_moldovenesc",
+"tier": 1,
+"title_id": 6769
+},
+{
+"key": "b_siret",
+"tier": 1,
+"title_id": 6770
+}
+],
+"tier": 2,
+"title_id": 6765
+},
+"6771": {
+"de_jure_parent_id": 6764,
+"holder_id": 36012,
+"key": "c_neamnt",
+"sub_titles": [
+{
+"holder_id": 36012,
+"key": "b_piatra_neamnt",
+"tier": 1,
+"title_id": 6772
+},
+{
+"holder_id": 44075,
+"key": "b_targu_neamnt",
+"tier": 1,
+"title_id": 6773
+},
+{
+"key": "b_roman",
+"tier": 1,
+"title_id": 6774
+}
+],
+"tier": 2,
+"title_id": 6771
+},
+"6775": {
+"de_jure_parent_id": 6764,
+"holder_id": 34806,
+"key": "c_dorohoi",
+"sub_titles": [
+{
+"holder_id": 34806,
+"key": "b_dorohoi",
+"tier": 1,
+"title_id": 6776
+},
+{
+"key": "b_harlau",
+"tier": 1,
+"title_id": 6777
+}
+],
+"tier": 2,
+"title_id": 6775
+},
+"6778": {
+"de_jure_parent_id": 6764,
+"holder_id": 34806,
+"key": "c_hotin",
+"sub_titles": [
+{
+"holder_id": 34806,
+"key": "b_hotin",
+"tier": 1,
+"title_id": 6779
+},
+{
+"key": "b_tetina",
+"tier": 1,
+"title_id": 6780
+},
+{
+"key": "b_cernauti",
+"tier": 1,
+"title_id": 6781
+}
+],
+"tier": 2,
+"title_id": 6778
+},
+"6782": {
+"de_jure_parent_id": 6763,
+"key": "d_moldova",
+"sub_titles": [
+{
+"holder_id": 33563,
+"key": "c_iasi",
+"tier": 2,
+"title_id": 6783
+},
+{
+"holder_id": 34248,
+"key": "c_orhei",
+"tier": 2,
+"title_id": 6787
+},
+{
+"holder_id": 34248,
+"key": "c_soroca",
+"tier": 2,
+"title_id": 6790
+},
+{
+"holder_id": 33563,
+"key": "c_barlad",
+"tier": 2,
+"title_id": 6793
+},
+{
+"holder_id": 32112,
+"key": "c_galati",
+"tier": 2,
+"title_id": 6797
+},
+{
+"holder_id": 32112,
+"key": "c_stoenesti",
+"tier": 2,
+"title_id": 6801
+}
+],
+"tier": 3,
+"title_id": 6782
+},
+"6804": {
+"de_jure_parent_id": 6763,
+"holder_id": 34252,
+"key": "d_bugeac",
+"sub_titles": [
+{
+"holder_id": 34253,
+"key": "c_tigheci",
+"tier": 2,
+"title_id": 6805
+},
+{
+"holder_id": 34252,
+"key": "c_cetatea_alba",
+"tier": 2,
+"title_id": 6808
+},
+{
+"holder_id": 32087,
+"key": "c_chilia",
+"tier": 2,
+"title_id": 6811
+},
+{
+"holder_id": 34253,
+"key": "c_lapusna",
+"tier": 2,
+"title_id": 6815
+}
+],
+"tier": 3,
+"title_id": 6804
+}
+}
+}

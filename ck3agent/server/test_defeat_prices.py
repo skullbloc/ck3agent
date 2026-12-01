@@ -456,7 +456,8 @@ def test_B_a_dukes_younger_sons_take_his_held_and_created_duchies():
     assert [s["title"] for s in shares] == ["d_ulster", "d_leinster"] and shares[1]["created"] is True
     ys = {s["id"]: s for s in fc["younger_shares"]}
     assert set(ys) == {71992, 64065} and all(s["fate"] == "leaves_realm" for s in ys.values())
-    assert ys[64065]["takes"] == ["d_leinster"] and not fc["excluded_children"]
+    # `takes` holds title ids everywhere: d_leinster is 505
+    assert ys[64065]["takes"] == [505] and not fc["excluded_children"]
 
 
 def test_B_CONTROL_a_duchy_below_the_creation_bar_is_no_share():

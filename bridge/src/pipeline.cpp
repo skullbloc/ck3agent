@@ -1303,7 +1303,7 @@ void pipeline_declare_episode_observer(const char* session_id,
                 "[CK3-Bridge][pipeline] episode_observer REFUSED to session %s "
                 "(client '%s'): it is a CONTROL session, and the episode "
                 "observer is the READER. The session stands; only the privilege "
-                "is refused. If this is the meter lane it is handshaking in the "
+                "is refused. If this is the goal-meter reader it is handshaking in the "
                 "wrong mode; if it is the driver the declaration is on the wrong "
                 "client.\n",
                 session_id, client_name ? client_name : "?");
@@ -1483,7 +1483,7 @@ namespace {
 //
 // THE TEST THAT SETTLES IT is not how the sentence reads but whether a change
 // justified by one silently moves the other in a direction nobody argued for —
-// and it does, both ways. A node that shows reconnect taking 90 s must GROW this
+// and it does, both ways. A host that shows reconnect taking 90 s must GROW this
 // one, and would have made the leak detector 50% slower as a side effect. A
 // release/state-update race that turns out to need only 10 s would tighten the
 // detector and SILENTLY REINTRODUCE THE CLOCK FREEZE THIS FIXED. The failure modes are

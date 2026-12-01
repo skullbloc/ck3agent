@@ -14,6 +14,7 @@
 #include "init_order.h"   // CK3_EARLY_INIT
 
 #include <shared_mutex>
+#include <cinttypes>
 #include <deque>
 #include <chrono>
 #include <cstring>
@@ -159,7 +160,7 @@ static char on_interaction_try_send(uintptr_t* tls_ctx, long extra) {
 
         // Log to bridge log
         if (g_trace) ADLOG("MARRIAGE %s: interaction=%s actor=%u(%s) target=%u(%s) "
-              "sec_actor=%u(%s) sec_recip=%u(%s) tick=%lu\n",
+              "sec_actor=%u(%s) sec_recip=%u(%s) tick=%" PRIu64 "\n",
               result ? "ACCEPTED" : "REJECTED",
               rec.interaction_name,
               rec.actor_id, rec.actor_name,
@@ -187,10 +188,10 @@ void init_marriage_observation_hook() {
         reinterpret_cast<void*>(on_interaction_try_send));
 
     if (g_orig_interaction_try_send) {
-        ADLOG("marriage_observation_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("marriage_observation_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_interaction_try_send);
     } else {
-        ADLOG("marriage_observation_hook: FAILED to install at 0x%lx\n", target);
+        ADLOG("marriage_observation_hook: FAILED to install at 0x%" PRIxPTR "\n", target);
     }
 }
 

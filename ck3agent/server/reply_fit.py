@@ -161,6 +161,9 @@ SPECS: dict = {
                     "succession_eta_basis", "levers.*.readback", "partition_forecast.excluded_children.why"],
         "drop": [("per_title_map", "inspect subject=title_succession title_id=<title>")],
         "cut": [("partition_forecast.excluded_children", None), ("primary_heir.keeps_titles", None)],
+        # invariant: page one always carries partition_verdict whole (each younger heir's verdict and the realm's
+        # bottom line), however many heirs; only the forecast's detail may move to a later page
+        "keep": ["partition_verdict"],
         "narrow": "inspect subject=heir_plan reads the heirs; inspect subject=title_succession one title",
     },
     "inspect:title": {
@@ -751,7 +754,8 @@ PAGE_ORDER = {
     "cbs": ["target_state", "valid_options", "strength_verdict", "committed_strength", "offensive_war_open",
             "ducal_conquest", "defender_allies", "invalid_by_gate", "by_family"],
     "succession_plan": ["dynasty_warning", "line_risk", "outcome", "passes_intact", "at_war", "eligible_heir_count",
-                        "succession_eta_years", "crown_titles", "primary_heir", "breaker", "prevent_split",
+                        "succession_eta_years", "partition_verdict", "crown_titles", "primary_heir", "breaker",
+                        "prevent_split",
                         "death_estimate", "partition_forecast",
                         "levers", "per_title_map"],
 }

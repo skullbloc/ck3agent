@@ -1,0 +1,709 @@
+{
+ "_provenance": "a recorded game (an 867.01.01 save played from 1066.09.15, three kings under confederate partition watched to their deaths): for each, `forecast` is the partition_forecast block of the last succession_plan reply before the death (as_of its date), trimmed to the fields read here; `after` is the death record read once the game had moved past it: each partition heir's primary title, liege and county/development counts (takers_now), and the title histories of the titles the forecast checked (creation: n of N de jure counties in the realm at the last forecast, the events since)",
+ "kings": {
+  "29767": {
+   "as_of": "1085.07.05",
+   "death_seen": "1086.01.03",
+   "forecast": {
+    "law": "confederate_partition_succession_law",
+    "partition": true,
+    "primary_heir_id": 36360,
+    "primary_heir_is_child": true,
+    "takers": [
+     36360,
+     36813
+    ],
+    "younger_shares": [
+     {
+      "id": 36813,
+      "fate": "stays_vassal",
+      "why": "no title of your tier is left for him (none held beyond the primary one, and no unheld title of your tier holds any of your realm's counties: every such title over your realm's counties was checked, and the law creates only a title of your tier, duchy or kingdom): his share is below your tier and he stays in the realm as your heir's vassal",
+      "name": "Ólafr",
+      "takes": [
+       2755,
+       2759,
+       2775
+      ]
+     }
+    ],
+    "tier_search": {
+     "tier": 4,
+     "checked": [
+      {
+       "title": "k_scotland",
+       "title_id": 351,
+       "in_your_realm": 2,
+       "of": 26
+      },
+      {
+       "title": "k_sweden",
+       "title_id": 2416,
+       "in_your_realm": 0,
+       "of": 25
+      },
+      {
+       "title": "k_sapmi",
+       "title_id": 2537,
+       "in_your_realm": 3,
+       "of": 24
+      },
+      {
+       "title": "k_denmark",
+       "title_id": 2639,
+       "in_your_realm": 0,
+       "of": 14
+      },
+      {
+       "title": "k_norway",
+       "title_id": 2702,
+       "in_your_realm": 27,
+       "of": 30
+      },
+      {
+       "title": "k_finland",
+       "title_id": 2834,
+       "in_your_realm": 0,
+       "of": 19
+      }
+     ],
+     "census_counties": 32,
+     "realm_counties": 32,
+     "realm_counties_covered": 32,
+     "complete": true,
+     "not_expected": [
+      {
+       "title": "k_sapmi",
+       "title_id": 2537,
+       "share_pct": 12,
+       "creation": "not_expected",
+       "counties": {
+        "in_your_realm": 3,
+        "of": 24
+       },
+       "created": false
+      }
+     ]
+    },
+    "tier_titles": {
+     "titles": [
+      {
+       "title": "k_sapmi",
+       "title_id": 2537,
+       "state": "not_expected",
+       "share_pct": 12,
+       "creation": "not expected (observed: at a share of 29% or less the law left every such title uncreated)",
+       "counties_in_your_realm": 3
+      }
+     ]
+    },
+    "leaves_on_death": {
+     "heirs_leaving": 0,
+     "titles_leaving": [],
+     "counties": 0,
+     "development": 0,
+     "why": "the counties in your realm of the titles that leave: one title per leaving heir, the fewest heirs and smallest titles for the low end, the most heirs and largest titles for the high end. The game's split of the land below them is not read: a recorded death lost one county more than the titles held, another fewer (the primary heir kept counties of a created title)",
+     "bottom_line": "no title of your tier leaves the realm at your death"
+    }
+   },
+   "after": {
+    "takers_now": [
+     {
+      "id": 36360,
+      "name": "Magnús",
+      "dead": false,
+      "liege_id": 0,
+      "father_id": 29767,
+      "primary_title": "k_norway",
+      "counties": 32,
+      "development": 165
+     },
+     {
+      "id": 36813,
+      "name": "Ólafr",
+      "dead": false,
+      "liege_id": 36360,
+      "father_id": 29767,
+      "primary_title": "c_raniriki",
+      "counties": 5,
+      "development": 33
+     }
+    ],
+    "creation": [
+     {
+      "title": "k_scotland",
+      "n": 2,
+      "N": 26,
+      "events": [],
+      "holder_now": 32624
+     },
+     {
+      "title": "k_sapmi",
+      "n": 3,
+      "N": 24,
+      "events": [],
+      "holder_now": null
+     },
+     {
+      "title": "k_norway",
+      "n": 27,
+      "N": 30,
+      "events": [
+       [
+        "1085.11.27",
+        "inheritance",
+        36360
+       ]
+      ],
+      "holder_now": 36360
+     }
+    ]
+   }
+  },
+  "28053": {
+   "as_of": "1074.05.06",
+   "death_seen": "1075.05.06",
+   "forecast": {
+    "law": "confederate_partition_succession_law",
+    "partition": true,
+    "primary_heir_id": 31443,
+    "primary_heir_is_child": true,
+    "takers": [
+     31443,
+     31918,
+     32314,
+     32765
+    ],
+    "younger_shares": [
+     {
+      "id": 31918,
+      "fate": "may_leave_realm",
+      "why": "there may be more younger heirs (dead children's lines counted) than titles of your tier held or expected to be created, or a title may or may not be created: some heirs leave with one, the rest stay as your heir's vassals or take no land, and which is not read. which title of your tier is his is not read: the game hands them out by its own score (00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY, PARTITION_SCORE_PER_OTHER_COUNTY), and the game's per-title heir has named the wrong one: he may take any of may_take (land: the range over them)",
+      "name": "Vikramaditya",
+      "takes": [
+       11324
+      ],
+      "takes_title": null,
+      "may_take": [
+       "k_maharastra",
+       "k_telingana"
+      ],
+      "land": {
+       "counties": [
+        0,
+        13
+       ],
+       "development": [
+        0,
+        141
+       ]
+      }
+     },
+     {
+      "id": 32314,
+      "fate": "may_leave_realm",
+      "why": "there may be more younger heirs (dead children's lines counted) than titles of your tier held or expected to be created, or a title may or may not be created: some heirs leave with one, the rest stay as your heir's vassals or take no land, and which is not read. which title of your tier is his is not read: the game hands them out by its own score (00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY, PARTITION_SCORE_PER_OTHER_COUNTY), and the game's per-title heir has named the wrong one: he may take any of may_take (land: the range over them)",
+      "name": "Jayasimha",
+      "takes": [],
+      "takes_title": null,
+      "may_take": [
+       "k_maharastra",
+       "k_telingana"
+      ],
+      "land": {
+       "counties": [
+        0,
+        13
+       ],
+       "development": [
+        0,
+        141
+       ]
+      }
+     },
+     {
+      "id": 32765,
+      "fate": "may_leave_realm",
+      "why": "there may be more younger heirs (dead children's lines counted) than titles of your tier held or expected to be created, or a title may or may not be created: some heirs leave with one, the rest stay as your heir's vassals or take no land, and which is not read. which title of your tier is his is not read: the game hands them out by its own score (00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY, PARTITION_SCORE_PER_OTHER_COUNTY), and the game's per-title heir has named the wrong one: he may take any of may_take (land: the range over them)",
+      "name": "Kirtivarman",
+      "takes": [
+       11366
+      ],
+      "takes_title": null,
+      "may_take": [
+       "k_maharastra",
+       "k_telingana"
+      ],
+      "land": {
+       "counties": [
+        0,
+        13
+       ],
+       "development": [
+        0,
+        141
+       ]
+      }
+     }
+    ],
+    "tier_search": {
+     "tier": 4,
+     "checked": [
+      {
+       "title": "k_gujarat",
+       "title_id": 10625,
+       "in_your_realm": 1,
+       "of": 13
+      },
+      {
+       "title": "k_malwa",
+       "title_id": 10773,
+       "in_your_realm": 1,
+       "of": 12
+      },
+      {
+       "title": "k_maharastra",
+       "title_id": 11274,
+       "in_your_realm": 13,
+       "of": 17
+      },
+      {
+       "title": "k_karnata",
+       "title_id": 11359,
+       "in_your_realm": 13,
+       "of": 14
+      },
+      {
+       "title": "k_tamilakam",
+       "title_id": 11426,
+       "in_your_realm": 0,
+       "of": 17
+      },
+      {
+       "title": "k_andhra",
+       "title_id": 11506,
+       "in_your_realm": 0,
+       "of": 5
+      },
+      {
+       "title": "k_telingana",
+       "title_id": 11531,
+       "in_your_realm": 6,
+       "of": 7
+      },
+      {
+       "title": "k_lanka",
+       "title_id": 11564,
+       "in_your_realm": 0,
+       "of": 8
+      }
+     ],
+     "census_counties": 34,
+     "realm_counties": 34,
+     "realm_counties_covered": 34,
+     "complete": true
+    },
+    "tier_titles": {
+     "titles": [
+      {
+       "title": "k_maharastra",
+       "title_id": 11274,
+       "state": "created",
+       "share_pct": 76,
+       "creation": "likely (observed at 35% and above)",
+       "counties_in_your_realm": 13,
+       "development": 141
+      },
+      {
+       "title": "k_telingana",
+       "title_id": 11531,
+       "state": "created",
+       "share_pct": 86,
+       "creation": "likely (observed at 35% and above)",
+       "counties_in_your_realm": 6,
+       "development": 55
+      }
+     ]
+    },
+    "leaves_on_death": {
+     "heirs_leaving": 2,
+     "titles_leaving": [
+      "k_maharastra",
+      "k_telingana"
+     ],
+     "counties": 19,
+     "development": 196,
+     "why": "the counties in your realm of the titles that leave: one title per leaving heir, the fewest heirs and smallest titles for the low end, the most heirs and largest titles for the high end. The game's split of the land below them is not read: a recorded death lost one county more than the titles held, another fewer (the primary heir kept counties of a created title)",
+     "bottom_line": "19 counties / 196 development may leave the realm on your death (k_maharastra, k_telingana)"
+    }
+   },
+   "after": {
+    "takers_now": [
+     {
+      "id": 31443,
+      "name": "Somesvara",
+      "dead": false,
+      "liege_id": 0,
+      "father_id": 28053,
+      "primary_title": "k_karnata",
+      "counties": 11,
+      "development": 128
+     },
+     {
+      "id": 31918,
+      "name": "Vikramaditya",
+      "dead": false,
+      "liege_id": 0,
+      "father_id": 28053,
+      "primary_title": "k_maharastra",
+      "counties": 16,
+      "development": 177
+     },
+     {
+      "id": 32314,
+      "name": "Jayasimha",
+      "dead": false,
+      "liege_id": 0,
+      "father_id": 28053,
+      "primary_title": "k_telingana",
+      "counties": 6,
+      "development": 55
+     },
+     {
+      "id": 32765,
+      "name": "Kirtivarman",
+      "dead": false,
+      "liege_id": 31443,
+      "father_id": 28053,
+      "primary_title": "c_sagar",
+      "counties": 1,
+      "development": 12
+     }
+    ],
+    "creation": [
+     {
+      "title": "k_gujarat",
+      "n": 1,
+      "N": 13,
+      "events": [],
+      "holder_now": 34672
+     },
+     {
+      "title": "k_malwa",
+      "n": 1,
+      "N": 12,
+      "events": [],
+      "holder_now": 33354
+     },
+     {
+      "title": "k_maharastra",
+      "n": 13,
+      "N": 17,
+      "events": [
+       [
+        "1075.02.14",
+        "inheritance",
+        31918
+       ],
+       [
+        "1075.02.14",
+        "created",
+        28053
+       ]
+      ],
+      "holder_now": 31918
+     },
+     {
+      "title": "k_karnata",
+      "n": 13,
+      "N": 14,
+      "events": [
+       [
+        "1075.02.14",
+        "inheritance",
+        31443
+       ]
+      ],
+      "holder_now": 31443
+     },
+     {
+      "title": "k_telingana",
+      "n": 6,
+      "N": 7,
+      "events": [
+       [
+        "1075.02.14",
+        "inheritance",
+        32314
+       ],
+       [
+        "1075.02.14",
+        "created",
+        28053
+       ]
+      ],
+      "holder_now": 32314
+     }
+    ]
+   }
+  },
+  "31269": {
+   "as_of": "1090.08.22",
+   "death_seen": "1091.08.22",
+   "forecast": {
+    "law": "confederate_partition_succession_law",
+    "partition": true,
+    "primary_heir_id": 35350,
+    "primary_heir_is_child": true,
+    "takers": [
+     35350,
+     36181
+    ],
+    "younger_shares": [
+     {
+      "id": 36181,
+      "fate": "leaves_realm",
+      "why": "your realm holds, or the law is expected to create, at least as many titles of your tier beyond the primary one as there may be younger heirs (dead children's lines counted): each takes one, ranks with your heir and leaves the realm. which title of your tier is his is not read: the game hands them out by its own score (00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY, PARTITION_SCORE_PER_OTHER_COUNTY), and the game's per-title heir has named the wrong one: he may take any of may_take (land: the range over them)",
+      "name": "Mstislav",
+      "takes": [
+       3506,
+       3515
+      ],
+      "takes_title": null,
+      "may_take": [
+       "k_galicia-volhynia",
+       "k_white_rus"
+      ],
+      "land": {
+       "counties": 11,
+       "development": 95
+      }
+     }
+    ],
+    "tier_search": {
+     "tier": 4,
+     "checked": [
+      {
+       "title": "k_galicia-volhynia",
+       "title_id": 3389,
+       "in_your_realm": 11,
+       "of": 11
+      },
+      {
+       "title": "k_ruthenia",
+       "title_id": 3497,
+       "in_your_realm": 9,
+       "of": 23
+      },
+      {
+       "title": "k_novgorod",
+       "title_id": 3606,
+       "in_your_realm": 2,
+       "of": 11
+      },
+      {
+       "title": "k_white_rus",
+       "title_id": 3661,
+       "in_your_realm": 5,
+       "of": 17
+      },
+      {
+       "title": "k_opolye",
+       "title_id": 3735,
+       "in_your_realm": 0,
+       "of": 11
+      },
+      {
+       "title": "k_bjarmaland",
+       "title_id": 3796,
+       "in_your_realm": 0,
+       "of": 15
+      },
+      {
+       "title": "k_caucasus",
+       "title_id": 3961,
+       "in_your_realm": 1,
+       "of": 14
+      },
+      {
+       "title": "k_moldavia",
+       "title_id": 6763,
+       "in_your_realm": 4,
+       "of": 14
+      }
+     ],
+     "census_counties": 32,
+     "realm_counties": 32,
+     "realm_counties_covered": 32,
+     "complete": true,
+     "may_be_created": [
+      {
+       "title": "k_white_rus",
+       "title_id": 3661,
+       "share_pct": 29,
+       "creation": "may_be_created",
+       "counties": {
+        "in_your_realm": 5,
+        "of": 17,
+        "county_ids": [
+         3674,
+         3678,
+         3682,
+         3685,
+         3691
+        ],
+        "development": 37
+       },
+       "created": null,
+       "may_be_created": true
+      }
+     ],
+     "not_expected": [
+      {
+       "title": "k_novgorod",
+       "title_id": 3606,
+       "share_pct": 18,
+       "creation": "not_expected",
+       "counties": {
+        "in_your_realm": 2,
+        "of": 11
+       },
+       "created": false
+      }
+     ]
+    },
+    "tier_titles": {
+     "titles": [
+      {
+       "title": "k_galicia-volhynia",
+       "title_id": 3389,
+       "state": "created",
+       "share_pct": 100,
+       "creation": "likely (observed at 35% and above)",
+       "counties_in_your_realm": 11,
+       "development": 95
+      },
+      {
+       "title": "k_white_rus",
+       "title_id": 3661,
+       "state": "may_be_created",
+       "share_pct": 29,
+       "creation": "unknown (between 29% and 35%: no death observed in this band)",
+       "counties_in_your_realm": 5,
+       "development": 37
+      },
+      {
+       "title": "k_novgorod",
+       "title_id": 3606,
+       "state": "not_expected",
+       "share_pct": 18,
+       "creation": "not expected (observed: at a share of 29% or less the law left every such title uncreated)",
+       "counties_in_your_realm": 2
+      }
+     ]
+    },
+    "leaves_on_death": {
+     "heirs_leaving": 1,
+     "titles_leaving": "1 of k_galicia-volhynia, k_white_rus",
+     "counties": 11,
+     "development": 95,
+     "why": "the counties in your realm of the titles that leave: one title per leaving heir, the fewest heirs and smallest titles for the low end, the most heirs and largest titles for the high end. The game's split of the land below them is not read: a recorded death lost one county more than the titles held, another fewer (the primary heir kept counties of a created title)",
+     "bottom_line": "11 counties / 95 development may leave the realm on your death (1 of k_galicia-volhynia, k_white_rus)"
+    },
+    "dead_child_lines": [
+     {
+      "dead_child": 36922,
+      "name": "Sviatopolk",
+      "state": "empty",
+      "heir_id": null,
+      "why": "no child of his: the line holds no one"
+     }
+    ]
+   },
+   "after": {
+    "takers_now": [
+     {
+      "id": 35350,
+      "name": "Yaropolk",
+      "dead": false,
+      "liege_id": 0,
+      "father_id": 31269,
+      "primary_title": "k_ruthenia",
+      "counties": 14,
+      "development": 122
+     },
+     {
+      "id": 36181,
+      "name": "Mstislav",
+      "dead": false,
+      "liege_id": 0,
+      "father_id": 31269,
+      "primary_title": "k_galicia-volhynia",
+      "counties": 16,
+      "development": 110
+     }
+    ],
+    "creation": [
+     {
+      "title": "k_galicia-volhynia",
+      "n": 11,
+      "N": 11,
+      "events": [
+       [
+        "1090.12.31",
+        "inheritance",
+        36181
+       ],
+       [
+        "1090.12.31",
+        "created",
+        31269
+       ]
+      ],
+      "holder_now": 36181
+     },
+     {
+      "title": "k_ruthenia",
+      "n": 9,
+      "N": 23,
+      "events": [
+       [
+        "1090.12.31",
+        "inheritance",
+        35350
+       ]
+      ],
+      "holder_now": 35350
+     },
+     {
+      "title": "k_novgorod",
+      "n": 2,
+      "N": 11,
+      "events": [],
+      "holder_now": null
+     },
+     {
+      "title": "k_white_rus",
+      "n": 5,
+      "N": 17,
+      "events": [],
+      "holder_now": null
+     },
+     {
+      "title": "k_caucasus",
+      "n": 1,
+      "N": 14,
+      "events": [],
+      "holder_now": 30528
+     },
+     {
+      "title": "k_moldavia",
+      "n": 4,
+      "N": 14,
+      "events": [],
+      "holder_now": 34252
+     }
+    ]
+   }
+  }
+ }
+}

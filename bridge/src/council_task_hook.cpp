@@ -16,6 +16,7 @@
 #include "name_tables.h"   // recorded_or_cached_name
 
 #include <shared_mutex>
+#include <cinttypes>
 #include <deque>
 #include <chrono>
 
@@ -225,7 +226,7 @@ static void on_set_council_task(void* effect_obj, char flag) {
 
         // Log to bridge log
         if (g_trace) ADLOG("COUNCIL TASK: councillor=%u(%s) ruler=%u(%s) position=%s "
-              "task_ref=%u flag=%u tick=%lu\n",
+              "task_ref=%u flag=%u tick=%" PRIu64 "\n",
               rec.councillor_id, rec.councillor_name,
               rec.ruler_id, rec.ruler_name,
               rec.position_name[0] ? rec.position_name : "unknown",
@@ -261,10 +262,10 @@ void init_council_task_hook() {
     g_orig_set_council_task = install_hook(target, reinterpret_cast<void*>(on_set_council_task));
 
     if (g_orig_set_council_task) {
-        ADLOG("council_task_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("council_task_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_set_council_task);
     } else {
-        ADLOG("council_task_hook: FAILED to install at 0x%lx\n", target);
+        ADLOG("council_task_hook: FAILED to install at 0x%" PRIxPTR "\n", target);
     }
 }
 

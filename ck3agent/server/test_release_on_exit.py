@@ -3,7 +3,7 @@ the session it claims through on disk so `ck3agent run` can resume it when the
 server is SIGKILLed first.
 
 The end-to-end tests live in release/overlay/tests/test_cli.py and run only on
-an exported tree; these run under `mise run test`. They pin:
+an exported tree; these run under `python -m pytest`. They pin:
 
 - _record_session_at_handshake: opt-in, 0600, rewritten at EVERY handshake;
 - _try_reconnect: re-records the new session (CK3_SESSION_OUT must name the

@@ -8,6 +8,7 @@
 #include "offset_version.h"
 #include "build_id_witness.h"   // leg (e): retain what we OBSERVED
 #include <cstring>
+#include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -345,7 +346,7 @@ int resolve_rtti_targets(const ResolverContext* ctx, ResolvedOffsets* out) {
                 uintptr_t func_offset = func_addr - ctx->base_addr;
                 *reinterpret_cast<uintptr_t*>(reinterpret_cast<uint8_t*>(out) + target.result_offset) = func_offset;
 
-                RLOG("  -> %s = 0x%lx (vtable[%d])", target.label, func_offset, target.vtable_slot);
+                RLOG("  -> %s = 0x%" PRIxPTR " (vtable[%d])", target.label, func_offset, target.vtable_slot);
                 resolved++;
             } else {
                 RLOG("  -> %s vtable[%d] = %p NOT in .text!", target.label, target.vtable_slot, (void*)func_addr);
@@ -624,7 +625,7 @@ int resolve_signatures(const ResolverContext* ctx, ResolvedOffsets* out) {
     uintptr_t murmur = find_murmur_hash(ctx);
     if (murmur) {
         out->STRING_HASH = murmur - ctx->base_addr;
-        RLOG("SIG: STRING_HASH (MurmurHash3) = 0x%lx", out->STRING_HASH);
+        RLOG("SIG: STRING_HASH (MurmurHash3) = 0x%" PRIxPTR, out->STRING_HASH);
         resolved++;
     } else {
         RLOG("SIG: STRING_HASH -> FAILED");
@@ -634,7 +635,7 @@ int resolve_signatures(const ResolverContext* ctx, ResolvedOffsets* out) {
     uintptr_t is_alive = scan_pattern(ctx->text, SIG_IS_ALIVE, MASK_IS_ALIVE, sizeof(SIG_IS_ALIVE));
     if (is_alive) {
         out->IS_ALIVE = is_alive - ctx->base_addr;
-        RLOG("SIG: IS_ALIVE = 0x%lx", out->IS_ALIVE);
+        RLOG("SIG: IS_ALIVE = 0x%" PRIxPTR, out->IS_ALIVE);
         resolved++;
     } else {
         RLOG("SIG: IS_ALIVE -> FAILED");
@@ -644,7 +645,7 @@ int resolve_signatures(const ResolverContext* ctx, ResolvedOffsets* out) {
     uintptr_t is_ruler = scan_pattern(ctx->text, SIG_IS_RULER, MASK_IS_RULER, sizeof(SIG_IS_RULER));
     if (is_ruler) {
         out->IS_RULER = is_ruler - ctx->base_addr;
-        RLOG("SIG: IS_RULER = 0x%lx", out->IS_RULER);
+        RLOG("SIG: IS_RULER = 0x%" PRIxPTR, out->IS_RULER);
         resolved++;
     } else {
         RLOG("SIG: IS_RULER -> FAILED");
@@ -654,7 +655,7 @@ int resolve_signatures(const ResolverContext* ctx, ResolvedOffsets* out) {
     uintptr_t stress = scan_pattern(ctx->text, SIG_STRESS_GET, MASK_STRESS_GET, sizeof(SIG_STRESS_GET));
     if (stress) {
         out->STRESS_GET = stress - ctx->base_addr;
-        RLOG("SIG: STRESS_GET = 0x%lx", out->STRESS_GET);
+        RLOG("SIG: STRESS_GET = 0x%" PRIxPTR, out->STRESS_GET);
         resolved++;
     } else {
         RLOG("SIG: STRESS_GET -> FAILED");
@@ -664,7 +665,7 @@ int resolve_signatures(const ResolverContext* ctx, ResolvedOffsets* out) {
     uintptr_t dread = scan_pattern(ctx->text, SIG_DREAD_GET, MASK_DREAD_GET, sizeof(SIG_DREAD_GET));
     if (dread) {
         out->DREAD_GET = dread - ctx->base_addr;
-        RLOG("SIG: DREAD_GET = 0x%lx", out->DREAD_GET);
+        RLOG("SIG: DREAD_GET = 0x%" PRIxPTR, out->DREAD_GET);
         resolved++;
     } else {
         RLOG("SIG: DREAD_GET -> FAILED");
@@ -674,7 +675,7 @@ int resolve_signatures(const ResolverContext* ctx, ResolvedOffsets* out) {
     uintptr_t piety = scan_pattern(ctx->text, SIG_PIETY_GET, MASK_PIETY_GET, sizeof(SIG_PIETY_GET));
     if (piety) {
         out->PIETY_GET = piety - ctx->base_addr;
-        RLOG("SIG: PIETY_GET = 0x%lx", out->PIETY_GET);
+        RLOG("SIG: PIETY_GET = 0x%" PRIxPTR, out->PIETY_GET);
         resolved++;
     } else {
         RLOG("SIG: PIETY_GET -> FAILED");
@@ -684,7 +685,7 @@ int resolve_signatures(const ResolverContext* ctx, ResolvedOffsets* out) {
     uintptr_t prestige = scan_pattern(ctx->text, SIG_PRESTIGE_GET, MASK_PRESTIGE_GET, sizeof(SIG_PRESTIGE_GET));
     if (prestige) {
         out->PRESTIGE_GET = prestige - ctx->base_addr;
-        RLOG("SIG: PRESTIGE_GET = 0x%lx", out->PRESTIGE_GET);
+        RLOG("SIG: PRESTIGE_GET = 0x%" PRIxPTR, out->PRESTIGE_GET);
         resolved++;
     } else {
         RLOG("SIG: PRESTIGE_GET -> FAILED");
@@ -695,7 +696,7 @@ int resolve_signatures(const ResolverContext* ctx, ResolvedOffsets* out) {
                                           sizeof(SIG_GET_FACTION_LIST));
     if (faction_list) {
         out->GET_FACTION_LIST = faction_list - ctx->base_addr;
-        RLOG("SIG: GET_FACTION_LIST = 0x%lx", out->GET_FACTION_LIST);
+        RLOG("SIG: GET_FACTION_LIST = 0x%" PRIxPTR, out->GET_FACTION_LIST);
         resolved++;
     } else {
         RLOG("SIG: GET_FACTION_LIST -> FAILED");
@@ -705,7 +706,7 @@ int resolve_signatures(const ResolverContext* ctx, ResolvedOffsets* out) {
     uintptr_t gold = scan_pattern(ctx->text, SIG_GOLD_GET, MASK_GOLD_GET, sizeof(SIG_GOLD_GET));
     if (gold) {
         out->GOLD_GET = gold - ctx->base_addr;
-        RLOG("SIG: GOLD_GET = 0x%lx", out->GOLD_GET);
+        RLOG("SIG: GOLD_GET = 0x%" PRIxPTR, out->GOLD_GET);
         resolved++;
     } else {
         RLOG("SIG: GOLD_GET -> FAILED");
@@ -869,7 +870,7 @@ int resolve_rip_anchors(const ResolverContext* ctx, ResolvedOffsets* out) {
         if (target) {
             uintptr_t target_offset = target - ctx->base_addr + anchor.offset_adjust;
             *reinterpret_cast<uintptr_t*>(reinterpret_cast<uint8_t*>(out) + anchor.target_offset) = target_offset;
-            RLOG("RIP: %s = 0x%lx", anchor.label, target_offset);
+            RLOG("RIP: %s = 0x%" PRIxPTR, anchor.label, target_offset);
             resolved++;
         } else {
             RLOG("RIP: %s -> FAILED", anchor.label);
@@ -1003,12 +1004,12 @@ int cross_validate(ResolvedOffsets* out) {
             reinterpret_cast<const uint8_t*>(out) + pair.offset_in_struct);
 
         if (discovered != 0 && discovered != pair.hardcoded_value) {
-            RLOG("MISMATCH: %s discovered=0x%lx hardcoded=0x%lx (delta=%+ld)",
+            RLOG("MISMATCH: %s discovered=0x%" PRIxPTR " hardcoded=0x%" PRIxPTR " (delta=%+ld)",
                  pair.name, discovered, pair.hardcoded_value,
                  (long)(discovered - pair.hardcoded_value));
             mismatches++;
         } else if (discovered != 0 && discovered == pair.hardcoded_value) {
-            RLOG("MATCH: %s = 0x%lx", pair.name, discovered);
+            RLOG("MATCH: %s = 0x%" PRIxPTR, pair.name, discovered);
         }
     }
 
@@ -1168,7 +1169,7 @@ void observe_build_id(uintptr_t base_addr) {
     //
     // IT DOES NOT ABORT, deliberately. The task's refusal lives in the DRIVER,
     // at episode start, where a mismatch costs one second instead of ~2.2 h of
-    // node time — and where it can say WHICH of five legs failed. Making this
+    // game time — and where it can say WHICH of five legs failed. Making this
     // abort would change what a bridge does to a running game on the strength
     // of a task about what a bundle records.
     (void)check_build_id(base_addr);
@@ -1461,7 +1462,7 @@ static uintptr_t follow_thunk(uintptr_t func_addr, const MemoryRegion* text_regi
                     uintptr_t target = func_addr + offset + insn.length +
                                        static_cast<int64_t>(operands[i].imm.value.s);
                     if (text_region && text_region->contains(target)) {
-                        RLOG("follow_thunk: 0x%lx -> 0x%lx via %s at +0x%zx",
+                        RLOG("follow_thunk: 0x%" PRIxPTR " -> 0x%" PRIxPTR " via %s at +0x%zx",
                              func_addr, target,
                              insn.mnemonic == ZYDIS_MNEMONIC_CALL ? "CALL" : "JMP",
                              offset);
@@ -1495,14 +1496,14 @@ uintptr_t discover_send_cmd_vtable(uintptr_t base_addr) {
 
     uintptr_t func_addr = base_addr + ck3::funcs::BUILD_SEND_CMD_FROM_BUF;
     if (!ctx.text.contains(func_addr)) {
-        RLOG("discover_send_cmd_vtable: BUILD_SEND_CMD_FROM_BUF at 0x%lx not in .text", func_addr);
+        RLOG("discover_send_cmd_vtable: BUILD_SEND_CMD_FROM_BUF at 0x%" PRIxPTR " not in .text", func_addr);
         return 0;
     }
 
     // Scan the first 128 bytes — the vtable store is in the prologue
     uintptr_t vtable = zydis_find_vtable_store(func_addr, 128, &ctx.data_relro);
     if (vtable) {
-        RLOG("discover_send_cmd_vtable: FOUND primary vtable at 0x%lx (offset=0x%lx)",
+        RLOG("discover_send_cmd_vtable: FOUND primary vtable at 0x%" PRIxPTR " (offset=0x%" PRIxPTR ")",
              vtable, vtable - base_addr);
         return vtable;
     }
@@ -1510,7 +1511,7 @@ uintptr_t discover_send_cmd_vtable(uintptr_t base_addr) {
     // Fallback: find the first LEA that targets .data.rel.ro
     vtable = zydis_find_rip_lea_in_region(func_addr, 0, 128, &ctx.data_relro);
     if (vtable) {
-        RLOG("discover_send_cmd_vtable: FOUND vtable via LEA fallback at 0x%lx (offset=0x%lx)",
+        RLOG("discover_send_cmd_vtable: FOUND vtable via LEA fallback at 0x%" PRIxPTR " (offset=0x%" PRIxPTR ")",
              vtable, vtable - base_addr);
         return vtable;
     }
@@ -1518,18 +1519,18 @@ uintptr_t discover_send_cmd_vtable(uintptr_t base_addr) {
     // Thunk handling: follow CALL/JMP to the real function body
     uintptr_t real_func = follow_thunk(func_addr, &ctx.text);
     if (real_func) {
-        RLOG("discover_send_cmd_vtable: following thunk to real function at 0x%lx", real_func);
+        RLOG("discover_send_cmd_vtable: following thunk to real function at 0x%" PRIxPTR, real_func);
 
         vtable = zydis_find_vtable_store(real_func, 256, &ctx.data_relro);
         if (vtable) {
-            RLOG("discover_send_cmd_vtable: FOUND vtable in thunk target at 0x%lx (offset=0x%lx)",
+            RLOG("discover_send_cmd_vtable: FOUND vtable in thunk target at 0x%" PRIxPTR " (offset=0x%" PRIxPTR ")",
                  vtable, vtable - base_addr);
             return vtable;
         }
 
         vtable = zydis_find_rip_lea_in_region(real_func, 0, 256, &ctx.data_relro);
         if (vtable) {
-            RLOG("discover_send_cmd_vtable: FOUND vtable via LEA in thunk target at 0x%lx (offset=0x%lx)",
+            RLOG("discover_send_cmd_vtable: FOUND vtable via LEA in thunk target at 0x%" PRIxPTR " (offset=0x%" PRIxPTR ")",
                  vtable, vtable - base_addr);
             return vtable;
         }
@@ -1538,16 +1539,16 @@ uintptr_t discover_send_cmd_vtable(uintptr_t base_addr) {
         // Follow one more level of indirection.
         uintptr_t real_func2 = follow_thunk(real_func, &ctx.text);
         if (real_func2) {
-            RLOG("discover_send_cmd_vtable: following second-level thunk to 0x%lx", real_func2);
+            RLOG("discover_send_cmd_vtable: following second-level thunk to 0x%" PRIxPTR, real_func2);
             vtable = zydis_find_vtable_store(real_func2, 256, &ctx.data_relro);
             if (vtable) {
-                RLOG("discover_send_cmd_vtable: FOUND vtable in 2nd thunk target at 0x%lx (offset=0x%lx)",
+                RLOG("discover_send_cmd_vtable: FOUND vtable in 2nd thunk target at 0x%" PRIxPTR " (offset=0x%" PRIxPTR ")",
                      vtable, vtable - base_addr);
                 return vtable;
             }
             vtable = zydis_find_rip_lea_in_region(real_func2, 0, 256, &ctx.data_relro);
             if (vtable) {
-                RLOG("discover_send_cmd_vtable: FOUND vtable via LEA in 2nd thunk at 0x%lx (offset=0x%lx)",
+                RLOG("discover_send_cmd_vtable: FOUND vtable via LEA in 2nd thunk at 0x%" PRIxPTR " (offset=0x%" PRIxPTR ")",
                      vtable, vtable - base_addr);
                 return vtable;
             }
@@ -1579,7 +1580,7 @@ uintptr_t discover_send_cmd_vtable2(uintptr_t base_addr) {
     // The second LEA to .data.rel.ro should be the secondary vtable
     uintptr_t vtable2 = zydis_find_rip_lea_in_region(func_addr, 1, 256, &ctx.data_relro);
     if (vtable2) {
-        RLOG("discover_send_cmd_vtable2: FOUND secondary vtable at 0x%lx (offset=0x%lx)",
+        RLOG("discover_send_cmd_vtable2: FOUND secondary vtable at 0x%" PRIxPTR " (offset=0x%" PRIxPTR ")",
              vtable2, vtable2 - base_addr);
     } else {
         RLOG("discover_send_cmd_vtable2: FAILED to find secondary vtable");
@@ -1666,7 +1667,7 @@ static uintptr_t find_global_from_callers(
         }
 
         if (last_lea_rdi_target) {
-            RLOG("find_global_from_callers: FOUND global at 0x%lx from caller at 0x%lx "
+            RLOG("find_global_from_callers: FOUND global at 0x%" PRIxPTR " from caller at 0x%" PRIxPTR " "
                  "(caller #%d)", last_lea_rdi_target, call_site, callers_found);
             return last_lea_rdi_target;
         }
@@ -1694,14 +1695,14 @@ uintptr_t discover_dispatch_mgr(uintptr_t base_addr) {
 
     uintptr_t func_addr = base_addr + ck3::funcs::GAME_COMMAND_DISPATCH;
     if (!ctx.text.contains(func_addr)) {
-        RLOG("discover_dispatch_mgr: GAME_COMMAND_DISPATCH at 0x%lx not in .text", func_addr);
+        RLOG("discover_dispatch_mgr: GAME_COMMAND_DISPATCH at 0x%" PRIxPTR " not in .text", func_addr);
         return 0;
     }
 
     // Try .data/.bss first (where mutable globals usually live)
     uintptr_t mgr = find_global_from_callers(func_addr, &ctx, &ctx.data_bss);
     if (mgr) {
-        RLOG("discover_dispatch_mgr: FOUND dispatch manager at 0x%lx (offset=0x%lx) via caller scan (.data/.bss)",
+        RLOG("discover_dispatch_mgr: FOUND dispatch manager at 0x%" PRIxPTR " (offset=0x%" PRIxPTR ") via caller scan (.data/.bss)",
              mgr, mgr - base_addr);
         return mgr;
     }
@@ -1709,7 +1710,7 @@ uintptr_t discover_dispatch_mgr(uintptr_t base_addr) {
     // Try .data.rel.ro
     mgr = find_global_from_callers(func_addr, &ctx, &ctx.data_relro);
     if (mgr) {
-        RLOG("discover_dispatch_mgr: FOUND dispatch manager at 0x%lx (offset=0x%lx) via caller scan (.data.rel.ro)",
+        RLOG("discover_dispatch_mgr: FOUND dispatch manager at 0x%" PRIxPTR " (offset=0x%" PRIxPTR ") via caller scan (.data.rel.ro)",
              mgr, mgr - base_addr);
         return mgr;
     }
@@ -1717,7 +1718,7 @@ uintptr_t discover_dispatch_mgr(uintptr_t base_addr) {
     // Last resort: try without region constraint
     mgr = find_global_from_callers(func_addr, &ctx, nullptr);
     if (mgr) {
-        RLOG("discover_dispatch_mgr: FOUND dispatch manager at 0x%lx (offset=0x%lx) via caller scan (any region)",
+        RLOG("discover_dispatch_mgr: FOUND dispatch manager at 0x%" PRIxPTR " (offset=0x%" PRIxPTR ") via caller scan (any region)",
              mgr, mgr - base_addr);
         return mgr;
     }
@@ -1740,10 +1741,10 @@ int resolve_instruction_refs(uintptr_t base_addr, ResolvedOffsets* out) {
         // Cross-validate against hardcoded
         uintptr_t hardcoded = 0x0bc73e38;
         if (out->SEND_CMD_VTABLE != hardcoded) {
-            RLOG("SEND_CMD_VTABLE: discovered=0x%lx hardcoded=0x%lx (delta=%+ld)",
+            RLOG("SEND_CMD_VTABLE: discovered=0x%" PRIxPTR " hardcoded=0x%" PRIxPTR " (delta=%+ld)",
                  out->SEND_CMD_VTABLE, hardcoded, (long)(out->SEND_CMD_VTABLE - hardcoded));
         } else {
-            RLOG("SEND_CMD_VTABLE: MATCH 0x%lx", out->SEND_CMD_VTABLE);
+            RLOG("SEND_CMD_VTABLE: MATCH 0x%" PRIxPTR, out->SEND_CMD_VTABLE);
         }
     }
 
@@ -1755,10 +1756,10 @@ int resolve_instruction_refs(uintptr_t base_addr, ResolvedOffsets* out) {
 
         uintptr_t hardcoded = 0x0bc73ee8;
         if (out->SEND_CMD_VTABLE2 != hardcoded) {
-            RLOG("SEND_CMD_VTABLE2: discovered=0x%lx hardcoded=0x%lx (delta=%+ld)",
+            RLOG("SEND_CMD_VTABLE2: discovered=0x%" PRIxPTR " hardcoded=0x%" PRIxPTR " (delta=%+ld)",
                  out->SEND_CMD_VTABLE2, hardcoded, (long)(out->SEND_CMD_VTABLE2 - hardcoded));
         } else {
-            RLOG("SEND_CMD_VTABLE2: MATCH 0x%lx", out->SEND_CMD_VTABLE2);
+            RLOG("SEND_CMD_VTABLE2: MATCH 0x%" PRIxPTR, out->SEND_CMD_VTABLE2);
         }
     }
 
@@ -1770,11 +1771,11 @@ int resolve_instruction_refs(uintptr_t base_addr, ResolvedOffsets* out) {
 
         uintptr_t hardcoded = ck3::globals::COMMAND_DISPATCH_MGR;
         if (out->DISCOVERED_DISPATCH_MGR != hardcoded) {
-            RLOG("DISPATCH_MGR: discovered=0x%lx hardcoded=0x%lx (delta=%+ld)",
+            RLOG("DISPATCH_MGR: discovered=0x%" PRIxPTR " hardcoded=0x%" PRIxPTR " (delta=%+ld)",
                  out->DISCOVERED_DISPATCH_MGR, hardcoded,
                  (long)(out->DISCOVERED_DISPATCH_MGR - hardcoded));
         } else {
-            RLOG("DISPATCH_MGR: MATCH 0x%lx", out->DISCOVERED_DISPATCH_MGR);
+            RLOG("DISPATCH_MGR: MATCH 0x%" PRIxPTR, out->DISCOVERED_DISPATCH_MGR);
         }
     }
 

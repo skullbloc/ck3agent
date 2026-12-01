@@ -12,7 +12,7 @@ sets a ruler's strategy. The game's own AI carries it out.
 ## What you get
 
 - **Watch Claude rule.** Load an observer save; Claude takes a ruler, plays it and explains each move. You interrupt and redirect it in plain language.
-- **Play against Claude.** Load your own campaign; Claude takes a rival or a neighbour while you keep playing your character. Claude can never take your character.
+- **Play against Claude (experimental).** Load your own campaign; Claude takes an AI rival or neighbour and plays it between your moves while you keep your character. Claude can never take your character. This mode has had one end-to-end test so far.
 - **Run it unattended.** `ck3agent run` plays a goal for N cycles and records a transcript and a manifest.
 - **Several rulers at once.** One Claude, one session, one posture per ruler; the same game clock.
 
@@ -31,6 +31,7 @@ sets a ruler's strategy. The game's own AI carries it out.
 | CK3 updated past 1.18.3.1 | Not until a matching release. See [Your game updated](docs/supported-versions.md). |
 | Flatpak or Snap Steam | No. See [troubleshooting](docs/troubleshooting.md#flatpak-or-snap-steam). |
 | Steam Deck | Untested. |
+| The Windows build under Proton | No. ck3agent supports the native Linux build only. |
 | Windows or macOS | Not yet. The Windows bridge builds with clang-cl and the MSVC libraries (xwin) from Linux ([porting](docs/porting/README.md)), CI builds its platform layer with MSVC, and it is not yet proven on a live Windows game; macOS is not built. See the [port plan](docs/adr/0001-windows-macos-port.md). |
 | Ironman, achievements, multiplayer | No. Single-player, non-Ironman saves only. |
 
@@ -38,16 +39,21 @@ sets a ruler's strategy. The game's own AI carries it out.
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing     # in the download directory
-tar xzf ck3agent-2026.12.12-linux-x86_64.tar.gz && cd ck3agent-2026.12.12-linux-x86_64
+tar xzf ck3agent-2026.12.13-linux-x86_64.tar.gz && cd ck3agent-2026.12.13-linux-x86_64
 ./install.sh                                 # installs the bridge and the ck3agent command
 ```
+
+`SHA256SUMS` is not signed. The release workflow also records build-provenance
+attestations with GitHub: they are stored by GitHub, not attached to the release
+as files. [Getting started](docs/getting-started.md#1-download-and-verify)
+shows the `gh attestation verify` command that checks them.
 
 Before you launch: have a non-Ironman single-player save ready. `ck3agent
 launch` gives the game its own user-data directory,
 `~/.local/state/ck3agent/game/` (`ck3agent config` prints it): the save is
-copied there, and the game's saves and autosaves land there. Your own
-`~/.local/share/Paradox Interactive/Crusader Kings III/` is read, never
-written. Claude cannot play your
+copied there, and the game's saves and autosaves land there. Most of your own
+`~/.local/share/Paradox Interactive/Crusader Kings III/` is linked into it, not
+copied ([below](#what-it-touches-on-your-machine)). Claude cannot play your
 character: use an observer save (start a new game, choose **Observe**, save),
 or let Claude take an AI ruler in your own campaign.
 [Getting started](docs/getting-started.md) covers both.
@@ -56,6 +62,112 @@ or let Claude take an AI ruler in your own campaign.
 ck3agent launch --continue      # the save CK3 played last, copied; --save PATH loads a specific one
 cd ~/ck3agent-play && claude
 ```
+
+The first `--continue` loads the save your own CK3 played last. If your CK3
+names none, or that file is gone, `launch` stops before starting the game and
+asks for `--save PATH`. Later `--continue` launches continue the launched
+game's own last save.
+
+## What it touches on your machine
+
+- **How it loads.** `ck3agent launch` starts the game binary directly, not
+  through Steam's Play button or the Paradox launcher, with the bridge library
+  first in `LD_PRELOAD`. The library runs inside the game process and reads and
+  writes the game's memory from there: no ptrace, no separate injector.
+- **Your game is left alone, with one exception.** ck3agent writes nothing
+  into the game's install directory or into your own CK3 user-data directory,
+  and Steam's library list is only read, to find the game. The first `launch`
+  builds the launched game's own user-data directory from yours: your settings
+  files are copied, and every other directory of yours (`mod/` and any other)
+  is linked, not copied, except the ones the launched game keeps for itself:
+  `save games`, `logs`, `crashes`, `dumps`, `exceptions`, `cache`,
+  `shadercache`, `player` and `pops_filestorage`. Anything the launched game
+  writes into a linked directory lands in your own CK3 folder. Started from
+  Steam as usual, the game runs as it always did, without the library. `ck3agent setup` prints an
+  `LD_PRELOAD=... %command%` Steam launch option but never sets it; if you add
+  it yourself, the library loads whenever Steam starts the game.
+- **Network.** The bridge opens no network connection. It listens on a Unix
+  socket (mode 0600) in your private runtime directory and refuses peers that
+  are not your user. The MCP server talks to Claude Code over stdio, so no port
+  is opened. The only port is the optional `ck3agent serve --transport http`
+  (for Claude Desktop), which has **no authentication**: it binds to 127.0.0.1
+  by default and refuses any address that is not loopback (`127.0.0.1`,
+  `localhost` or `::1`) unless you pass `--allow-remote`. Reach it through an
+  SSH tunnel. See [SECURITY.md](SECURITY.md).
+- **Downloads.** `install.sh` installs from the wheels bundled in the release,
+  offline. When those do not cover your Python version, it falls back to the
+  Python package index to fetch the dependencies.
+
+What install and play write (the XDG variables move them;
+[files and paths](docs/reference/files-and-paths.md) has the full list):
+
+| What | Where | Written by |
+|------|-------|------------|
+| the `ck3agent` command | a pipx venv, or a venv under `~/.local/share/ck3agent/`, linked as `~/.local/bin/ck3agent` | `install.sh` |
+| the bridge library | `~/.local/share/ck3agent/lib/libck3_bridge.so` | `install.sh` |
+| config | `~/.config/ck3agent/config.toml` | `ck3agent setup` |
+| play directory: `.mcp.json`, `CLAUDE.md`, `.claude/settings.json`, `runs/` | `~/ck3agent-play` | `ck3agent setup`, `ck3agent run` |
+| the launched game's own user-data directory: the saves Claude played, autosaves, a copy of your settings, about 600 MB of shader cache | `~/.local/state/ck3agent/game/` | `ck3agent launch`, the game |
+| game output and the last launch record | `~/.local/share/ck3agent/logs/`, `~/.local/share/ck3agent/state/` | `ck3agent launch` |
+| bridge socket and log | `$XDG_RUNTIME_DIR/ck3agent/` (fallbacks in files and paths) | the bridge |
+
+## Uninstall
+
+```bash
+./uninstall.sh          # from the unpacked release: removes the package and all of ~/.local/share/ck3agent
+./uninstall.sh --purge  # also removes ~/.config/ck3agent, and asks before deleting ~/ck3agent-play
+```
+
+Neither removes `~/.local/state/ck3agent/game/`: it holds the saves Claude
+played. Delete it by hand when you no longer want them. Neither removes the
+bridge's runtime directory: normally `$XDG_RUNTIME_DIR/ck3agent/`, which is
+usually cleared at logout, but without `XDG_RUNTIME_DIR` it is
+`/run/user/<uid>/ck3agent/` or, when that does not exist,
+`~/.local/state/ck3agent/` itself (`agent.sock`, `bridge.log`,
+`telemetry/action_log.jsonl`); delete those by hand. `--purge` removes only
+the default config directory: a config you moved with `CK3AGENT_CONFIG` stays,
+and so does the play directory it names. If you added the `LD_PRELOAD` launch
+option in Steam, remove it there.
+
+## Questions
+
+**Which Claude models work?** Games have been recorded with Claude Opus 5.5
+(`claude-opus-5-5`) and Claude Fable 5.2 (`claude-fable-5-2`). Other models
+are untested.
+
+**What does a whole game cost?** These are measurements of specific
+unattended games, not a promise: the cost Claude Code reported at API prices.
+They were measured under a benchmark harness that starts a fresh Claude Code
+session each turn, not under `ck3agent run`, which keeps one session and
+resumes it. Costs under `ck3agent run` have not been measured and may differ.
+
+- 30-year games, Claude Opus 5.5: 40 games cost a median of $9.62 each
+  (range $6.38 to $13.12).
+- 100-year games, Claude Fable 5.2: three games cost $78.54, $131.74 and
+  $194.73.
+
+Interactive play costs more per cycle, because the conversation grows and is
+resent each cycle ([time and cost](docs/claude-code.md#time-and-cost)). A full
+game played interactively has not been measured.
+
+**Mods and DLC?** The first `launch` links your `mod/` folder (with your other
+directories) into the launched game's directory and copies your `dlc_load.json` (the mods and DLC you enabled)
+once; later changes in your own CK3 folder are not picked up until you delete
+that copy. Playing with mods enabled is untested, and so is whether DLC needs
+the Steam client running when the game is started directly.
+
+**Steam Cloud?** Untested. The launched game saves into
+`~/.local/state/ck3agent/game/save games/`, not into your own CK3 folder.
+
+**Can a save Claude played go back into my normal game?** Untested. It is an
+ordinary `.ck3` file, but loading one in the game started without ck3agent has
+not been tried.
+
+**How do I stop Steam updating the game past 1.18.3.1?**
+[Your game updated](docs/supported-versions.md#steps) lists the Steam settings
+to use. Those steps have not been tested, and whether Steam offers a 1.18.3.1
+branch is untested. `ck3agent launch` starts the game directly, never through
+Steam's Play button.
 
 ## Documentation
 
@@ -83,7 +195,7 @@ stb_image and the MCP Python SDK ([THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES
 
 ## Status and license
 
-Alpha, versioned by date ([CHANGELOG.md](CHANGELOG.md)). Each release supports
+Alpha, versioned year.series.patch ([CHANGELOG.md](CHANGELOG.md)). Each release supports
 one game build and refuses all others. Code [Apache-2.0](LICENSE), docs
 [CC BY 4.0](LICENSE-docs), third party [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md),
 [SECURITY.md](SECURITY.md), [CITATION.cff](CITATION.cff).

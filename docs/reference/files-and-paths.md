@@ -36,8 +36,13 @@ on a single-user lab host.
 `ck3agent` never writes into the game's install directory or into your own
 CK3 user-data directory, `~/.local/share/Paradox Interactive/Crusader Kings
 III/`. `launch` starts the game with `-userdir=` set to its own directory
-(above). The first time, it copies your settings files there and links your
-`mod/` folder. `--save PATH` copies the save into that directory's
+(above). The first time, it copies your settings files there and links every
+other directory of yours into it (`mod/` and any other), except the
+directories the launched game keeps for itself: `save games`, `logs`,
+`crashes`, `dumps`, `exceptions`, `cache`, `shadercache`, `player` and
+`pops_filestorage`, which start empty. The links are not copies: anything the
+launched game writes into a linked directory lands in your own CK3 folder.
+`--save PATH` copies the save into that directory's
 `save games/` and points its `continue_game.json` at it (`title`, `desc` and
 `date`, the three keys CK3 reads from that file before its main menu). The first `--continue`
 does the same with the save your CK3 played last. The uninstaller leaves the
@@ -61,8 +66,14 @@ ck3agent setup        # --ck3 PATH and --bridge PATH override discovery
 1. From the unpacked release, run `./uninstall.sh`. It removes the pipx
    package and all of `DATA`, including the venv, the bridge and the logs.
 2. `./uninstall.sh --purge` also removes the config directory. It asks before
-   deleting the play directory, and keeps it when not run interactively.
-3. If you added `LD_PRELOAD=...` to the game's Steam launch options, remove it.
+   deleting the play directory, and keeps it when not run interactively. A
+   config moved with `CK3AGENT_CONFIG` is not removed, and the play directory
+   it names is not offered.
+3. Neither removes `RUN` or the launched game's directory. When `RUN` is
+   `~/.local/state/ck3agent`, it shares that directory with the launched game's
+   `game/`, which holds the saves Claude played: delete `agent.sock`,
+   `bridge.log` and `telemetry/` by hand.
+4. If you added `LD_PRELOAD=...` to the game's Steam launch options, remove it.
 
 ## Environment variables
 

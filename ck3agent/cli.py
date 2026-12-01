@@ -492,7 +492,6 @@ def launch_env(base: dict, bridge: Path, allow_unsupported: bool,
 #: absent in the game's own tree. Every other file of the user's tree is copied
 #: once (pdx_settings.txt, dlc_load.json: a symlink would carry the game's
 #: write back), every other directory is symlinked (mod/: installed content).
-#: The same rule as the research tree's instance.py PRIVATE_USER_DIR_*.
 GAME_PRIVATE_DIRS = ("save games", "logs", "crashes", "dumps", "exceptions", "cache",
                      "shadercache", "player", "pops_filestorage")
 GAME_PRIVATE_FILES = ("continue_game.json", "pops_filestorage.index", "last_save.ck3")

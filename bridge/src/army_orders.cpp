@@ -33,6 +33,7 @@
 #include "scope_slot_policy.h"   // The scope latch + its one refusal text
 
 #include <atomic>
+#include <cinttypes>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -257,9 +258,9 @@ bool ensure_dispatch_hook() {
     g_orig_dispatch = install_hook(target, reinterpret_cast<void*>(on_game_command_dispatch));
     g_dispatch_hook_state.store(g_orig_dispatch ? 1 : 2, std::memory_order_release);
     if (g_orig_dispatch)
-        ADLOG("dispatch hook installed at 0x%lx (army hold and AI veto; inert until one is set)\n", target);
+        ADLOG("dispatch hook installed at 0x%" PRIxPTR " (army hold and AI veto; inert until one is set)\n", target);
     else
-        ADLOG("dispatch hook FAILED to install at 0x%lx\n", target);
+        ADLOG("dispatch hook FAILED to install at 0x%" PRIxPTR "\n", target);
     return g_orig_dispatch != nullptr;
 }
 

@@ -1,0 +1,223 @@
+{
+ "_provenance": {
+  "derived_from_game_files": "common/landed_titles/00_landed_titles.txt (1.18): k_sicily is e_byzantium's, k_sardinia e_italy's; k_sardinia = d_corsica (c_ajaccio, c_bastia, c_vecchio) + d_sardinia (c_cagliari, c_arborea, c_gallura, c_logudoro, c_tortoli); k_sicily 17 counties. Title ids are file order: 14 of 14 ids the run recorded match it (k_sicily 2098, d_sicily 2099, c_palermo 2100, c_malta 2117, d_apulia 2139, c_apulia 2140, d_salerno 2153, c_salerno 2154, c_camarda 2159, k_sardinia 2317, c_cagliari 2329, c_arborea 2333, c_gallura 2336, c_logudoro 2339); d_sardinia 2328, c_tortoli 2344 by the same order",
+  "not_recorded": "the bridge reads behind each tool reply; the per-county development of the five Sardinian counties (the realm's sum fell 226 -> 171 across the death, counties 17 -> 12)",
+  "recorded": "a model-played 1066 game. Verbatim excerpts of its trajectory.jsonl kind:call rows: succession_plan step 122 (1098.09.30), observe step 160 (the turn of Matilda's death, 1109.02.21), observe news step 161, inspect(map, k_sardinia) text lines, step metrics 159/161"
+ },
+ "dejure": {
+  "d_apulia": {
+   "parent": 2098,
+   "tier": 3,
+   "title_id": 2139
+  },
+  "d_corsica": {
+   "counties": {
+    "c_ajaccio": 2319,
+    "c_bastia": 2322,
+    "c_vecchio": 2325
+   },
+   "parent": 2317,
+   "tier": 3,
+   "title_id": 2318
+  },
+  "d_sardinia": {
+   "counties": {
+    "c_arborea": 2333,
+    "c_cagliari": 2329,
+    "c_gallura": 2336,
+    "c_logudoro": 2339,
+    "c_tortoli": 2344
+   },
+   "parent": 2317,
+   "tier": 3,
+   "title_id": 2328
+  },
+  "d_sicily": {
+   "parent": 2098,
+   "tier": 3,
+   "title_id": 2099
+  },
+  "k_sardinia": {
+   "counties": 8,
+   "tier": 4,
+   "title_id": 2317
+  },
+  "k_sicily": {
+   "counties": 17,
+   "tier": 4,
+   "title_id": 2098
+  }
+ },
+ "map_k_sardinia_lines": [
+  {
+   "line": "# k_sardinia 1072.03.31 you=29743 str=2125 counties 0/8 need 5 gold 194.8/500",
+   "step": 16
+  },
+  {
+   "line": "# k_sardinia 1077.02.04 you=29743 str=1855 counties 0/8 need 5 gold 157.2/500",
+   "step": 29
+  },
+  {
+   "line": "# k_sardinia 1154.12.19 you=120878 str=2131 counties 6/8 need 5 gold 15.1/500",
+   "step": 292
+  }
+ ],
+ "metrics_step_159": {
+  "game_date": "1109.02.14",
+  "realm_counties": 17,
+  "realm_development_sum": 226,
+  "source": "query_realm realm_total_counties (an independent ruler)"
+ },
+ "metrics_step_161": {
+  "game_date": "1109.08.20",
+  "realm_counties": 12,
+  "realm_development_sum": 171,
+  "source": "query_realm realm_total_counties (an independent ruler)"
+ },
+ "news_1109_08_20": {
+  "game_date": "1109.02.21",
+  "step": 161,
+  "titles_lost": [
+   {
+    "cause": "partition",
+    "holder_id": 41363,
+    "how": "partition: at 38187's death his younger child 41363 took it as his share (the succession law divides the late ruler's land among his eligible children); not a grant",
+    "key": "c_cagliari",
+    "left_realm": "his share is outside your realm",
+    "title_id": 2329
+   },
+   {
+    "how": "partition: at 38187's death his younger child 41363 took it as his share (the succession law divides the late ruler's land among his eligible children); not a grant",
+    "key": "b_cagliari",
+    "title_id": 2330,
+    "with_county": "c_cagliari"
+   }
+  ]
+ },
+ "observe_1109_02_21": {
+  "game_date": "1109.02.14",
+  "step": 160,
+  "succession": {
+   "breaker": {
+    "fate": "stays_vassal",
+    "id": 41363,
+    "name": "Robert",
+    "source": "partition_forecast",
+    "takes": [
+     2100,
+     2329
+    ]
+   },
+   "crown_titles": [
+    {
+     "agree": true,
+     "key": "k_sicily",
+     "map_heir_id": 65534,
+     "name": "Sicily",
+     "simulation_heir_id": 65534,
+     "tier": 4,
+     "title_id": 2098
+    }
+   ],
+   "eligible_heir_count": 2,
+   "outcome": "splits",
+   "partition_forecast": {
+    "intact": false,
+    "takers": [
+     65534,
+     41363
+    ]
+   },
+   "primary_heir": {
+    "id": 65534,
+    "name": "Ranulf"
+   }
+  }
+ },
+ "succession_plan_1098_09_30": {
+  "breaker": {
+   "fate": "stays_vassal",
+   "id": 41363,
+   "name": "Robert",
+   "source": "partition_forecast",
+   "takes": [
+    2329,
+    2336,
+    2339
+   ]
+  },
+  "game_date": "1098.09.30",
+  "levers.succession_laws": [
+   "confederate_partition_succession_law",
+   "male_preference_law"
+  ],
+  "partition_forecast": {
+   "excluded_children": [
+    {
+     "id": 53753,
+     "why": "male_preference_law: a daughter inherits only when no eligible child of the other sex lives"
+    }
+   ],
+   "law": "confederate_partition_succession_law",
+   "primary_heir_id": 65534,
+   "takers": [
+    65534,
+    41363,
+    64817
+   ],
+   "younger_shares": [
+    {
+     "fate": "stays_vassal",
+     "id": 41363,
+     "name": "Robert",
+     "takes": [
+      2329,
+      2336,
+      2339
+     ],
+     "why": "no title of your tier is left for him (none held beyond the primary one, and the law creates only a duchy whose counties your realm holds more than half of): his share is below your tier and he stays in the realm as your heir's vassal"
+    },
+    {
+     "fate": "stays_vassal",
+     "id": 64817,
+     "name": "Lancelin",
+     "takes": [
+      2153,
+      2154,
+      2159
+     ],
+     "why": "no title of your tier is left for him (none held beyond the primary one, and the law creates only a duchy whose counties your realm holds more than half of): his share is below your tier and he stays in the realm as your heir's vassal"
+    }
+   ]
+  },
+  "primary_heir": {
+   "dynasty_id": 175,
+   "id": 65534,
+   "keeps_titles": [
+    {
+     "key": "k_sicily",
+     "name": "Sicily",
+     "succession_type": "partition",
+     "tier": 4,
+     "title_id": 2098
+    },
+    {
+     "key": "d_apulia",
+     "name": "Apulia",
+     "succession_type": "partition",
+     "tier": 3,
+     "title_id": 2139
+    },
+    {
+     "key": "c_apulia",
+     "name": "Apulia",
+     "succession_type": "partition",
+     "tier": 2,
+     "title_id": 2140
+    }
+   ],
+   "name": "Ranulf"
+  },
+  "step": 122
+ }
+}

@@ -409,6 +409,18 @@ elseif(CK3_PLATFORM STREQUAL "windows")
         target_compile_options(ck3_bridge_core_win PRIVATE /Z7)
         target_compile_options(ck3_bridge_win PRIVATE /Z7)
         target_link_options(ck3_bridge_win PRIVATE /DEBUG)
+        # A printf/scanf argument wider than its conversion is an error here: LLP64
+        # `long` is 32 bits, so "%lx" with a uintptr_t logs the low half of an
+        # address ("base=0x40000000" for 0x140000000). The shared sources spell
+        # 64-bit conversions with <cinttypes> (PRIxPTR, PRIx64, PRIu64, PRId64,
+        # SCNxPTR), which expand to the same "l" conversions on Linux, so the Linux
+        # binary is unchanged. cl.exe: C4477; clang-cl: -Wformat (format-security
+        # stays a warning: fault_site.h's ladder formats through a non-literal).
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            target_compile_options(ck3_bridge_core_win PRIVATE -Werror=format -Wno-error=format-security)
+        else()
+            target_compile_options(ck3_bridge_core_win PRIVATE /we4477)
+        endif()
         if(BUILD_BRIDGE_TESTS)
             # The shim's fault recovery in the bridge's inline-query shape.
             add_executable(test_os_win_posix_recovery src/os/test/test_os_win_posix_recovery.cpp
