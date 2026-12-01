@@ -8,6 +8,7 @@
 #include "primary_cause.h"   //: cause register
 #include "fault_site.h"
 #include <cerrno>
+#include <cinttypes>
 #include "log_rotate.h"
 #include "log_archive.h"
 #include "skip_held_heir.h"
@@ -639,7 +640,7 @@ void refresh_memory_map() {
     char line[256];
     while (fgets(line, sizeof(line), f)) {
         uintptr_t start, end;
-        if (sscanf(line, "%lx-%lx", &start, &end) == 2) {
+        if (sscanf(line, "%" SCNxPTR "-%" SCNxPTR, &start, &end) == 2) {
             // Merge with previous range if contiguous (reduces search time)
             if (!ranges.empty() && ranges.back().end == start) {
                 ranges.back().end = end;
@@ -1030,9 +1031,9 @@ static bool install_main_tick_hooks() {
     uintptr_t expected_thunk = bridge::game_fn(ck3::funcs::AI_MANAGER_MAIN_TICK_THUNK);
 
     blog("[CK3-Bridge] Installing tick hook via DUAL vtable swap (deferred until game-ready)...\n");
-    blog("[CK3-Bridge]   primary vtable at 0x%lx, internal vtable at 0x%lx\n",
+    blog("[CK3-Bridge]   primary vtable at 0x%" PRIxPTR ", internal vtable at 0x%" PRIxPTR "\n",
          vtable_addr, ivtable_addr);
-    blog("[CK3-Bridge]   looking for MainTick=0x%lx, Thunk=0x%lx\n",
+    blog("[CK3-Bridge]   looking for MainTick=0x%" PRIxPTR ", Thunk=0x%" PRIxPTR "\n",
          expected_tick, expected_thunk);
 
     // --- Scan primary vtable ---
@@ -1110,7 +1111,7 @@ static bool install_main_tick_hooks() {
             g_orig_main_tick = reinterpret_cast<void*>(expected_tick);
             g_hooked_internal_vtable = true;
             blog("[CK3-Bridge] Using internal vtable as primary dispatch path "
-                 "(orig_main_tick=0x%lx)\n", expected_tick);
+                 "(orig_main_tick=0x%" PRIxPTR ")\n", expected_tick);
         }
     }
 
@@ -1431,7 +1432,7 @@ void bridge_init() {
         }
     }
     if (!is_addr_readable(g_base_addr + ck3::globals::AI_ENABLED_FLAG)) {
-        blog("[CK3-Bridge] ERROR: AI_ENABLED_FLAG (0x%lx) not readable. Wrong binary or version?\n",
+        blog("[CK3-Bridge] ERROR: AI_ENABLED_FLAG (0x%" PRIxPTR ") not readable. Wrong binary or version?\n",
                 g_base_addr + ck3::globals::AI_ENABLED_FLAG);
         return;
     }
@@ -1498,7 +1499,7 @@ void bridge_init() {
     // (before AI manager backing state is constructed). A background thread
     // polls is_game_ready() and installs the hooks atomically when it flips.
     blog("[CK3-Bridge] Step 6: Main-tick hook install DEFERRED until game-ready signal\n");
-    blog("[CK3-Bridge]   gating on *GAME_STATE_ROOT != 0 (base-rel 0x%lx)\n",
+    blog("[CK3-Bridge]   gating on *GAME_STATE_ROOT != 0 (base-rel 0x%" PRIxPTR ")\n",
          static_cast<uintptr_t>(ck3::globals::GAME_STATE_ROOT));
 
     g_initialized = true;
@@ -2717,7 +2718,7 @@ static void drain_game_thread_work_at(DrainSite site) {
             int32_t raw_date = gs ? safe_read<int32_t>(gs + ck3::game_state::GAME_DATE) : 0;
             if (raw_date != 0) emit_monthly_telemetry(raw_date);
         } else {
-            blog("[CK3-Bridge] WARNING: SIGSEGV in emit_monthly_telemetry at tick=%lu\n", tick);
+            blog("[CK3-Bridge] WARNING: SIGSEGV in emit_monthly_telemetry at tick=%" PRIu64 "\n", tick);
         }
         g_in_protected_region = false;
 
@@ -2739,7 +2740,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         if (sigsetjmp(g_recovery_point, 1) == 0) {
             check_line_watches();
         } else {
-            blog("[CK3-Bridge] WARNING: SIGSEGV in check_line_watches at tick=%lu\n", tick);
+            blog("[CK3-Bridge] WARNING: SIGSEGV in check_line_watches at tick=%" PRIu64 "\n", tick);
             bridge_strict_check_abort("check_line_watches");
         }
         g_in_protected_region = false;
@@ -2752,7 +2753,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         if (sigsetjmp(g_recovery_point, 1) == 0) {
             check_controlled_handoff();
         } else {
-            blog("[CK3-Bridge] WARNING: SIGSEGV in check_controlled_handoff at tick=%lu\n", tick);
+            blog("[CK3-Bridge] WARNING: SIGSEGV in check_controlled_handoff at tick=%" PRIu64 "\n", tick);
             bridge_strict_check_abort("check_controlled_handoff");
         }
         g_in_protected_region = false;
@@ -2774,7 +2775,7 @@ static void drain_game_thread_work_at(DrainSite site) {
             if (sigsetjmp(g_recovery_point, 1) == 0) {
                 int notified = poll_and_notify_events();
                 if (notified > 0) {
-                    blog("[CK3-Bridge] Notified agent of %d new event(s) at tick=%lu\n",
+                    blog("[CK3-Bridge] Notified agent of %d new event(s) at tick=%" PRIu64 "\n",
                          notified, tick);
                 }
             } else {
@@ -2787,7 +2788,7 @@ static void drain_game_thread_work_at(DrainSite site) {
             if (sigsetjmp(g_recovery_point, 1) == 0) {
                 int dismissed = auto_respond_pending_events();
                 if (dismissed > 0) {
-                    blog("[CK3-Bridge] Auto-responded to %d pending events at tick=%lu\n",
+                    blog("[CK3-Bridge] Auto-responded to %d pending events at tick=%" PRIu64 "\n",
                          dismissed, tick);
                 }
             } else {
@@ -2824,7 +2825,7 @@ static void drain_game_thread_work_at(DrainSite site) {
     if (sigsetjmp(g_recovery_point, 1) == 0) {
         pause_alarm_drain_check();
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV in pause_alarm_drain_check at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV in pause_alarm_drain_check at tick=%" PRIu64 "\n", tick);
         bridge_strict_check_abort("pause_alarm_drain_check");
     }
     g_in_protected_region = false;
@@ -2854,7 +2855,7 @@ static void drain_game_thread_work_at(DrainSite site) {
             blog("[CK3-Bridge] WARNING: check_delayed_unpause() threw exception\n");
         }
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV in check_delayed_unpause at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV in check_delayed_unpause at tick=%" PRIu64 "\n", tick);
         bridge_strict_check_abort("check_delayed_unpause");
     }
     g_in_protected_region = false;
@@ -3186,7 +3187,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         }
         static uint64_t s_batches = 0;
         if (processed > 0 && (++s_batches <= 5 || s_batches % 50 == 0)) {
-            blog("[CK3-Bridge] Processed %d queued actions at tick=%lu (batch %llu)\n",
+            blog("[CK3-Bridge] Processed %d queued actions at tick=%" PRIu64 " (batch %llu)\n",
                  processed, tick, (unsigned long long)s_batches);
         }
     }
@@ -3202,7 +3203,7 @@ static void drain_game_thread_work_at(DrainSite site) {
     if (sigsetjmp(g_recovery_point, 1) == 0) {
         drain_and_execute_intents();
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV in drain_and_execute_intents at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV in drain_and_execute_intents at tick=%" PRIu64 "\n", tick);
         // 2026-06-09: attribute the crash to the in-flight intent (by seq) so
         // its IPC poll gets a real rejection instead of timing out with no result.
         const uint64_t marked = bridge::recover_drain_crash(
@@ -3240,7 +3241,7 @@ static void drain_game_thread_work_at(DrainSite site) {
     if (sigsetjmp(g_recovery_point, 1) == 0) {
         populate_name_cache();
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV/timeout in populate_name_cache at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV/timeout in populate_name_cache at tick=%" PRIu64 "\n", tick);
     }
     watchdog_disarm();
     g_in_protected_region = false;
@@ -3424,7 +3425,7 @@ if (bridge::ai_watch_requested()) {
 
     // DIAG logging every 50 ticks
     if (tick <= 5 || tick % 50 == 0) {
-        blog("[CK3-Bridge] DIAG tick=%lu ai_mgr=%p session=%s tid=%d\n",
+        blog("[CK3-Bridge] DIAG tick=%" PRIu64 " ai_mgr=%p session=%s tid=%d\n",
              tick, ai_manager, session_state_string(), bridge::current_tid());
     }
 
@@ -3446,10 +3447,10 @@ if (bridge::ai_watch_requested()) {
         try {
             apply_personality_locks();
         } catch (...) {
-            blog("[CK3-Bridge] WARNING: pre-tick apply_personality_locks() threw at tick=%lu\n", tick);
+            blog("[CK3-Bridge] WARNING: pre-tick apply_personality_locks() threw at tick=%" PRIu64 "\n", tick);
         }
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV in pre-tick apply_personality_locks at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV in pre-tick apply_personality_locks at tick=%" PRIu64 "\n", tick);
         bridge_strict_check_abort("pre_tick_apply_personality_locks");
     }
     g_in_protected_region = false;
@@ -3475,10 +3476,10 @@ if (bridge::ai_watch_requested()) {
         try {
             apply_personality_locks();
         } catch (...) {
-            blog("[CK3-Bridge] WARNING: apply_personality_locks() threw at tick=%lu\n", tick);
+            blog("[CK3-Bridge] WARNING: apply_personality_locks() threw at tick=%" PRIu64 "\n", tick);
         }
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV in post-tick apply_personality_locks at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV in post-tick apply_personality_locks at tick=%" PRIu64 "\n", tick);
         bridge_strict_check_abort("post_tick_apply_personality_locks");
     }
     g_in_protected_region = false;
@@ -3529,10 +3530,10 @@ if (bridge::ai_watch_requested()) {
         try {
             apply_personality_locks();
         } catch (...) {
-            blog("[CK3-Bridge] WARNING: end-of-tick apply_personality_locks() threw at tick=%lu\n", tick);
+            blog("[CK3-Bridge] WARNING: end-of-tick apply_personality_locks() threw at tick=%" PRIu64 "\n", tick);
         }
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV in end-of-tick apply_personality_locks at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV in end-of-tick apply_personality_locks at tick=%" PRIu64 "\n", tick);
         bridge_strict_check_abort("end_of_tick_apply_personality_locks");
     }
     g_in_protected_region = false;

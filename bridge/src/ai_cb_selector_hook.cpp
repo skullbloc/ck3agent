@@ -30,6 +30,7 @@
 
 #include "action_dispatch_internal.h"
 #include <cstdlib>
+#include <cinttypes>
 
 namespace bridge {
 
@@ -288,12 +289,12 @@ static void on_ai_cb_selector(void* result_buf, void* ai_ctrl, int rng) {
     CBSelectorOverride ov = take_cb_selector_override();
     if (ov.enabled) {
         bool ok = apply_cb_override(rb, ov);
-        ADLOG("[CB_OVERRIDE] %s: cb_ref=0x%lx titles_ref=0x%lx target=0x%lx "
-              "score=%d extra_roll=%u titles_data=0x%lx titles_count=%d claimant=0x%08x\n",
+        ADLOG("[CB_OVERRIDE] %s: cb_ref=0x%" PRIxPTR " titles_ref=0x%" PRIxPTR " target=0x%" PRIxPTR " "
+              "score=%d extra_roll=%u titles_data=0x%" PRIxPTR " titles_count=%d claimant=0x%08x\n",
               ok ? "applied" : "FAILED (rb unmapped)",
-              (unsigned long)ov.cb_ref, (unsigned long)ov.cb_titles_ref,
-              (unsigned long)ov.target_ref, ov.score, ov.extra_roll,
-              (unsigned long)ov.titles_data, ov.titles_count,
+              (uintptr_t)ov.cb_ref, (uintptr_t)ov.cb_titles_ref,
+              (uintptr_t)ov.target_ref, ov.score, ov.extra_roll,
+              (uintptr_t)ov.titles_data, ov.titles_count,
               ov.claimant_handle ? ov.claimant_handle : 0xFFFFFFFFu);
         return;
     }
@@ -325,10 +326,10 @@ static void on_ai_cb_selector(void* result_buf, void* ai_ctrl, int rng) {
         verdict = "PARTIAL (unexpected state)";
     }
 
-    ADLOG("[CB_PROBE] cb_ref=0x%lx titles=0x%lx target=0x%lx sentinel=0x%08x "
+    ADLOG("[CB_PROBE] cb_ref=0x%" PRIxPTR " titles=0x%" PRIxPTR " target=0x%" PRIxPTR " sentinel=0x%08x "
           "score=%d extra_roll=%u → %s\n",
-          (unsigned long)cb_ref, (unsigned long)cb_titles,
-          (unsigned long)target_ref, sentinel, score, extra_roll, verdict);
+          (uintptr_t)cb_ref, (uintptr_t)cb_titles,
+          (uintptr_t)target_ref, sentinel, score, extra_roll, verdict);
 
     // Capture for execute_war_intent's epilogue: last verdict wins
     // if multiple AI_CB_SELECTOR calls fire while gated, which matches the
@@ -469,10 +470,10 @@ void init_ai_cb_selector_hook() {
         reinterpret_cast<void*>(on_ai_cb_selector));
 
     if (g_orig_ai_cb_selector) {
-        ADLOG("ai_cb_selector_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("ai_cb_selector_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_ai_cb_selector);
     } else {
-        ADLOG("ai_cb_selector_hook: FAILED to install at 0x%lx\n", target);
+        ADLOG("ai_cb_selector_hook: FAILED to install at 0x%" PRIxPTR "\n", target);
     }
 }
 
@@ -499,8 +500,8 @@ static void on_war_decl_handler(void* req, void* ctx) {
     uint32_t claimant = (req && is_mapped(r + 0x28))  ? safe_read<uint32_t>(r + 0x28)  : 0;
     uint32_t atk      = (ctx && is_mapped(c + 0x2d8)) ? safe_read<uint32_t>(c + 0x2d8) : 0;
     uint32_t def      = (ctx && is_mapped(c + 0x2dc)) ? safe_read<uint32_t>(c + 0x2dc) : 0;
-    ADLOG("[WAR_DECL_HANDLER] FIRED: atk=%u def=%u claimant=0x%08x cb_type=0x%lx (req=%p ctx=%p)\n",
-          atk & 0xFFFFFF, def & 0xFFFFFF, claimant, (unsigned long)cb_type, req, ctx);
+    ADLOG("[WAR_DECL_HANDLER] FIRED: atk=%u def=%u claimant=0x%08x cb_type=0x%" PRIxPTR " (req=%p ctx=%p)\n",
+          atk & 0xFFFFFF, def & 0xFFFFFF, claimant, (uintptr_t)cb_type, req, ctx);
     auto orig = reinterpret_cast<fn_war_decl_handler>(g_orig_war_decl_handler);
     orig(req, ctx);
 }
@@ -511,10 +512,10 @@ void init_war_decl_handler_hook() {
     g_orig_war_decl_handler = install_hook(target,
         reinterpret_cast<void*>(on_war_decl_handler));
     if (g_orig_war_decl_handler) {
-        ADLOG("war_decl_handler_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("war_decl_handler_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_war_decl_handler);
     } else {
-        ADLOG("war_decl_handler_hook: FAILED to install at 0x%lx\n", target);
+        ADLOG("war_decl_handler_hook: FAILED to install at 0x%" PRIxPTR "\n", target);
     }
 }
 

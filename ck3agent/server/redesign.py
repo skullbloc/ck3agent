@@ -31,6 +31,7 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
+import copy
 import math
 import re
 from typing import Any, Optional
@@ -3536,8 +3537,7 @@ async def _observe_news(gw, character_id: int, actor: Optional[dict]) -> dict[st
     chr_sect = _char_section(chr_ or {})
     msum = succession_verdict.map_summary(sp_raw or {})
     sv = succession_verdict.verdict(sim_raw, succ_raw, msum)
-    fc, _kids = await partition_forecast_for(gw, chr_sect, _law_names(laws_raw), sv, sim_raw,
-                                         map_titles=msum.get("titles"))
+    fc, split = await observe_forecast(gw, chr_sect, _law_names(laws_raw), sv, sim_raw, msum.get("titles"), realm)
     sv = _pf.apply(sv, fc)
     risk = await line_risk_for(gw, chr_sect, sv["primary"])
     actor_id = _as_int((actor or {}).get("id")) or character_id
@@ -3553,7 +3553,7 @@ async def _observe_news(gw, character_id: int, actor: Optional[dict]) -> dict[st
                        event_rules=ev_raw, ai_budget=bud_raw, ai_veto=veto_raw, faction_threat=ft_raw,
                        legitimacy=await legitimacy_of(gw, actor_id),
                        chaplain_learning=await _news.chaplain_learning(gw, council_raw), realm=realm,
-                       split=_forecast_brief(fc) if fc.get("partition") or fc.get("refused") else None,
+                       split=split,
                        truces=await _truces.truce_map(gw, actor_id),
                        liege_factions=await liege_factions_of(gw, chr_sect), line_risk=risk,
                        **(await head_and_overliege(gw, chr_sect))),
@@ -3936,8 +3936,7 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
     msum = succession_verdict.map_summary(sp_raw if isinstance(sp_raw, dict) else {})
     sv = succession_verdict.verdict(sim_raw, succ_raw, msum)
     # Patch A: under partition, the heirs who take land are the ruler's eligible children
-    fc, _fc_kids = await partition_forecast_for(gw, chr_sect, _law_names(laws_raw), sv, sim_raw,
-                                         map_titles=msum.get("titles"))
+    fc, split = await observe_forecast(gw, chr_sect, _law_names(laws_raw), sv, sim_raw, msum.get("titles"), realm)
     sv = _pf.apply(sv, fc)
     risk = await line_risk_for(gw, chr_sect, sv["primary"])      # Whose dynasty inherits
     succession_block = {
@@ -3962,8 +3961,8 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
     }
     if sv.get("breaker_simulation"):
         succession_block["breaker_simulation"] = sv["breaker_simulation"]
-    if fc.get("partition") or fc.get("refused"):
-        succession_block["partition_forecast"] = _forecast_brief(fc)
+    if split is not None:
+        succession_block["partition_forecast"] = split
     if facts_out is not None:
         facts_out["partition_forecast"] = fc
     if (risk or {}).get("warning"):
@@ -4204,7 +4203,7 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
                        legitimacy=await legitimacy_of(gw, _actor_id),
                        chaplain_learning=await _news.chaplain_learning(gw, council_raw),
                        realm=realm if isinstance(realm, dict) else None,
-                       split=_forecast_brief(fc) if fc.get("partition") or fc.get("refused") else None,
+                       split=split,
                        truces=await _truces.truce_map(gw, _actor_id),
                        liege_factions=await liege_factions_of(gw, chr_sect),
                        **(await head_and_overliege(gw, chr_sect))),
@@ -8602,28 +8601,131 @@ async def war_county_ids(gw, target_id: int, cb_title_id: int, cache: dict) -> O
 
 #: the most children read for the partition forecast (Murchad had 3 sons in 1066; a lustful ruler more)
 FORECAST_MAX_CHILDREN = 16
+#: the most children of dead children read for their lines (partition_forecast.dead_child_lines)
+FORECAST_MAX_GRANDCHILDREN = 24
+
+#: (recorded: succession_plan took 3.4-5.2 s and observe 4.5-5.7 s once the whole-realm search ran in both) The
+#: whole-realm forecast is succession_plan's (and the goal row's) alone; observe shows the last one computed, with the
+#: game date it was computed on, while the realm and the heirs it was computed for are the same (forecast_fingerprint),
+#: and says it is unread otherwise. {ruler id: {"date", "fingerprint", "fc"}}.
+_FORECAST_CACHE: dict = {}
+#: observe's pointer when no whole-realm forecast of this realm and these heirs was computed
+FORECAST_UNREAD = {"verdict": "unread", "why": "the whole-realm partition forecast (which titles of your tier leave and "
+                                               "with what land) is computed by succession_plan, not by observe",
+                   "read_by": {"tool": "succession_plan", "args": {}}}
+
+
+class _CountingGw:
+    """The gateway with each bridge read it serves counted (a batch counts each of its reads)."""
+
+    def __init__(self, gw):
+        self._gw, self.n = gw, 0
+
+    def __getattr__(self, k):
+        return getattr(self._gw, k)
+
+    async def read(self, action, params=None):
+        self.n += 1
+        return await self._gw.read(action, params)
+
+    async def read_many(self, specs):
+        many = getattr(self._gw, "read_many", None)
+        if many is None:
+            return [await self.read(a, p) for a, p in specs]
+        self.n += len(specs)
+        return await many(specs)
+
+
+def forecast_fingerprint(me: Any, realm_counties: Any, primary_id: Any, rows: list, map_titles: Any = None) -> Any:
+    """What a whole-realm forecast was computed for: the ruler, his realm's county count, the primary heir, each child
+    (alive, and the inheritance-blocking traits he holds) and the titles the game's per-title heir read names. None
+    when the realm's count is unread: an unread fact never matches."""
+    if not me or not isinstance(realm_counties, int) or isinstance(realm_counties, bool) or realm_counties <= 0:
+        return None
+    kids = tuple(sorted((r.get("id"), r.get("alive"),
+                         tuple(sorted(_pf._trait_names(r.get("traits")) & _pf.INHERITANCE_BLOCKING_TRAITS)))
+                        for r in rows if isinstance(r, dict)))
+    heirs = tuple(sorted((_as_int(t.get("title_id")), _as_int(t.get("heir_id"))) for t in map_titles or []
+                         if isinstance(t, dict)))
+    return (me, realm_counties, primary_id, kids, heirs)
+
+
+def cached_forecast(me: Any, fingerprint: Any) -> Optional[dict]:
+    """The last whole-realm forecast of this ruler when `fingerprint` matches it: {date, fc}; None otherwise."""
+    hit = _FORECAST_CACHE.get(me)
+    if hit is None or fingerprint is None or hit.get("fingerprint") != fingerprint:
+        return None
+    return {"date": hit.get("date"), "fc": copy.deepcopy(hit["fc"])}
 
 
 async def partition_forecast_for(gw, ruler_sect: dict, law_names: Any, sv: dict, sim_raw: Any,
-                                 map_titles: Any = None) -> tuple[dict, list]:
+                                 map_titles: Any = None, *, full: bool = True,
+                                 realm_counties: Any = None) -> tuple[dict, list]:
     """Patch A: the partition forecast from reads (the ruler's children read now, his laws, the
     verdict's primary heir) as (forecast, child rows). The forecast refuses (`refused`, takers
-    'unknown') when a fact it needs is unread; it carries `_inputs` for lever_rows (pop before reply)."""
+    'unknown') when a fact it needs is unread; it carries `_inputs` for lever_rows (pop before reply).
+
+    full False (observe): the takers from the children alone, no search of the realm's titles and no read of a dead
+    child's line; `_fingerprint` says what a whole-realm forecast would be computed for (cached_forecast). full True
+    (succession_plan, the goal row): the whole-realm search (tier_search_for) and the dead children's lines, reused on
+    the same game date for the same fingerprint, its bridge reads counted in `reads`."""
     kids = [_as_int(c) for c in (ruler_sect.get("children") or []) if _as_int(c)][:FORECAST_MAX_CHILDREN]
     got = await gw.read_many([("query_character", {"character_id": c}) for c in kids]) if kids else []
     rows = [_pf.child_row(g, c) for c, g in zip(kids, got)]
     names = law_names if isinstance(law_names, list) else []
-    shares = await tier_shares_for(gw, ruler_sect, names, sim_raw)
+    me = _as_int(ruler_sect.get("id"))
+    primary = _as_int((sv.get("primary") or {}).get("id")) or None
+    if not full:
+        fc = _pf.forecast_from_reads(ruler=ruler_sect, law_names=names, children=rows, sim=sim_raw,
+                                     primary_heir_id=primary, map_titles=map_titles)
+        fc["_fingerprint"] = forecast_fingerprint(me, _as_int(realm_counties) or None, primary, rows, map_titles)
+        return fc, rows
+    counted = _CountingGw(gw)
+    succ, gender = _pf.laws_of(names)
+    tier = ruler_sect.get("ruler_tier")
+    searched = bool(kids) and succ == _pf.CONFEDERATE and isinstance(tier, int) and tier >= _pf.TIER_DUCHY
+    fp, realm_row = None, None
+    if searched:
+        if not _as_int(realm_counties) and me:
+            realm_row = (await _reads_or_none(counted, [("query_realm", {"character_id": me})]))[0] or {}
+            realm_counties = None if realm_row.get("realm_total_counties_unresolved") else \
+                _as_int(realm_row.get("realm_total_counties"))
+        fp = forecast_fingerprint(me, _as_int(realm_counties) or None, primary, rows, map_titles)
+        date = (gw.game() or {}).get("date")
+        hit = cached_forecast(me, fp)
+        if hit is not None and date is not None and hit["date"] == date:
+            fc = hit["fc"]
+            fc["reads"] = {"bridge_reads": counted.n + len(kids), "reused": f"computed on {date}, this game date"}
+            return fc, rows
+    lines = None
+    if succ in _pf.PARTITION_LAWS and gender and any(r.get("alive") is False for r in rows):
+        # each dead child's line: his children, read when his row lists them
+        gk = sorted({g for r in rows if r.get("alive") is False for g in r.get("children") or []
+                     if g != primary})[:FORECAST_MAX_GRANDCHILDREN]
+        gr = await counted.read_many([("query_character", {"character_id": g}) for g in gk]) if gk else []
+        grand = {g: _pf.child_row(x, g) for g, x in zip(gk, gr)}
+        game_ids = {_as_int(h.get("character_id")) for h in ((sim_raw or {}).get("heirs") or [])
+                    if isinstance(h, dict)} if isinstance(sim_raw, dict) else set()
+        game_ids |= {_as_int(t.get("heir_id")) for t in map_titles or [] if isinstance(t, dict)}
+        lines = _pf.dead_child_lines(rows, grand, gender, primary, {g for g in game_ids if g})
+    shares, search = await tier_search_for(counted, ruler_sect, names, sim_raw, map_titles,
+                                           realm_row=realm_row) if kids else (None, None)
+    title_of = (search.pop("_title_of", None) or {}) if isinstance(search, dict) else None
     fc = _pf.forecast_from_reads(ruler=ruler_sect, law_names=names, children=rows, sim=sim_raw,
-                 primary_heir_id=_as_int((sv.get("primary") or {}).get("id")) or None, map_titles=map_titles,
-                 tier_shares=shares)
+                                 primary_heir_id=primary, map_titles=map_titles,
+                                 tier_shares=shares, tier_search=search, title_of=title_of, lines=lines)
     # Only the
     # titles of your tier no younger child takes are listed here; the taken ones are in younger_shares
     taken = {str((s.get("takes_title") or {}).get("title")) for s in fc.get("younger_shares") or []
              if isinstance(s, dict) and isinstance(s.get("takes_title"), dict)}
     left = [t for t in shares or [] if isinstance(t, dict) and str(t.get("title")) not in taken]
-    if left:
+    if left and not fc.get("tier_titles"):      # tier_titles lists every title once, with its state
         fc["tier_shares_untaken"] = left
+    if searched:
+        fc["reads"] = {"bridge_reads": counted.n + len(kids)}
+        if fp is not None and not fc.get("refused"):
+            _FORECAST_CACHE[me] = {"date": (gw.game() or {}).get("date"), "fingerprint": fp,
+                                   "fc": copy.deepcopy(fc)}
     return fc, rows
 
 
@@ -8699,46 +8801,445 @@ async def line_risk_for(gw, ruler_sect: dict, heir: Optional[dict]) -> Optional[
     return out or None
 
 
-async def tier_shares_for(gw, ruler_sect: dict, law_names: list, sim_raw: Any) -> Optional[list]:
-    """Under confederate partition, a duke's (or higher) titles of his tier beyond the primary one, held
-    (the simulation's titles) or created by the law at his death (create_primary_tier_titles: each de jure duchy of
-    his kingdom that is not created and whose counties his realm holds to the creation bar, query_dejure_progress).
-    None when the law is not confederate or the tier is below duchy."""
+async def tier_shares_for(gw, ruler_sect: dict, law_names: list, sim_raw: Any,
+                          map_titles: Any = None) -> Optional[list]:
+    """The titles of the ruler's tier his younger sons take under confederate partition (tier_search_for's list)."""
+    return (await tier_search_for(gw, ruler_sect, law_names, sim_raw, map_titles))[0]
+
+
+#: the most title reads the tier search climbs (a realm's own counties and duchies, de jure parents up to the tier)
+TIER_SEARCH_MAX_READS = 96
+#: the most title reads the climb from the census's uncovered counties takes (each county, its duchy, its title)
+CENSUS_CLIMB_MAX_READS = 96
+#: the census of the realm's counties, taken only when the titles found do not cover the realm: the most characters of
+#: the vassal tree read, the ids one query_realm(character_ids) takes (realm_tally.h kBatchMax), the deepest tree walked,
+#: the most county holders whose counties are listed, and query_development_growth's own cap on one character's list
+CENSUS_MAX_MEMBERS = 400
+CENSUS_BATCH = 64
+CENSUS_MAX_DEPTH = 12
+CENSUS_MAX_HOLDERS = 96
+CENSUS_COUNTY_CAP = 64
+
+
+async def _reads_or_none(gw, reqs: list) -> list:
+    """Each read's reply in order, None for one that raised, answered an error or nothing, or was not a dict. The
+    reads are issued together (gw.read_many: one flush serves them all), one by one where the gateway has no batch."""
+    if not reqs:
+        return []
+    got = None
+    many = getattr(gw, "read_many", None)
+    if many is not None:
+        try:
+            got = await many(list(reqs))
+        except Exception:  # noqa: BLE001 - a batch that raised is read again one by one
+            got = None
+    if not isinstance(got, list) or len(got) != len(reqs):
+        got = []
+        for a, prm in reqs:
+            try:
+                got.append(await gw.read(a, prm))
+            except Exception:  # noqa: BLE001 - a read that raised is a read that did not answer
+                got.append(None)
+    return [g if isinstance(g, dict) and g and not g.get("error") else None for g in got]
+
+
+def _title_row_tier(t: dict) -> Optional[int]:
+    return t.get("tier") if isinstance(t.get("tier"), int) else title_tier_of_key(t.get("key"))
+
+
+async def realm_county_census(gw, me: int) -> tuple:
+    """(counties, why, reads): every county held in the ruler's realm as {county_id: development or None}, read from
+    his vassal tree: query_realm(character_ids=[...]) batched breadth first from him (each element's direct `vassals`
+    and `domain_size`, the counties he holds himself), then query_development_growth(character_id) for each member who
+    holds one. The realm is the set query_realm.realm_total_counties counts (a county whose holder's liege chain reaches
+    him). counties None, with `why`, when a read did not answer or a list may be cut: never a part called the whole."""
+    reads = 0
+    domain: dict = {}
+    seen, frontier, retried, depth = {me}, [me], set(), 0
+    while frontier:
+        depth += 1
+        if depth > CENSUS_MAX_DEPTH:
+            return None, f"your vassal tree is deeper than {CENSUS_MAX_DEPTH}", reads
+        chunks = [frontier[i:i + CENSUS_BATCH] for i in range(0, len(frontier), CENSUS_BATCH)]
+        got = await _reads_or_none(gw, [("query_realm", {"character_ids": c}) for c in chunks])
+        reads += len(chunks)
+        nxt: list = []
+        for chunk, r in zip(chunks, got):
+            rows = (r or {}).get("realms")
+            if not isinstance(rows, list):
+                return None, f"query_realm(character_ids) for {len(chunk)} characters gave no realms list", reads
+            by = {_as_int(e.get("character_id")) & 0xFFFFFF: e for e in rows if isinstance(e, dict)}
+            for m in chunk:
+                e = by.get(m)
+                if e is None:
+                    return None, f"query_realm(character_ids) carried no row for {m}", reads
+                if e.get("error") == "not_reached" and m not in retried:
+                    retried.add(m)              # the game thread's budget ran out before him: asked once more
+                    nxt.append(m)
+                    continue
+                if e.get("error"):
+                    return None, f"query_realm(character_ids) row {m}: {e.get('error')}", reads
+                if e.get("has_realm") is False:
+                    domain[m] = 0
+                    continue
+                ds, vs = e.get("domain_size"), e.get("vassals")
+                if not isinstance(ds, int) or ds < 0 or not isinstance(vs, list):
+                    return None, f"query_realm(character_ids) row {m}: no domain_size or vassals", reads
+                domain[m] = ds
+                for v in vs:
+                    vid = (_as_int(v.get("id")) if isinstance(v, dict) else 0) & 0xFFFFFF
+                    if not vid:
+                        return None, f"query_realm(character_ids) row {m} lists a vassal with no id", reads
+                    if vid not in seen:
+                        seen.add(vid)
+                        nxt.append(vid)
+                if len(seen) > CENSUS_MAX_MEMBERS:
+                    return None, f"your vassal tree holds more than {CENSUS_MAX_MEMBERS} characters", reads
+        frontier = nxt
+    holders = sorted(m for m, ds in domain.items() if ds > 0)
+    if len(holders) > CENSUS_MAX_HOLDERS:
+        return None, f"{len(holders)} characters of your realm hold counties (read at most {CENSUS_MAX_HOLDERS})", reads
+    got = await _reads_or_none(gw, [("query_development_growth", {"character_id": m}) for m in holders])
+    reads += len(holders)
+    counties: dict = {}
+    for m, r in zip(holders, got):
+        rows = (r or {}).get("counties")
+        if not isinstance(rows, list):
+            return None, f"query_development_growth({m}) gave no counties list", reads
+        if len(rows) >= CENSUS_COUNTY_CAP or len(rows) != domain[m]:
+            return None, (f"query_development_growth({m}) listed {len(rows)} counties beside his domain_size "
+                          f"{domain[m]} (the list may be cut at {CENSUS_COUNTY_CAP})"), reads
+        for row in rows:
+            tid = _as_int(row.get("title_id")) if isinstance(row, dict) else 0
+            if not tid:
+                return None, f"query_development_growth({m}) lists a county with no title_id", reads
+            d = row.get("development")
+            counties[tid] = d if isinstance(d, int) and d >= 0 else None
+    return counties, None, reads
+
+
+async def _climb_to_tier(gw, frontier: list, tier: int, tier_rows: dict, up_of: dict, seen: set, search: dict,
+                         budget: int) -> int:
+    """Climb `frontier`'s titles by their de jure parents (query_title_hierarchy) to the titles of `tier`, which land in
+    `tier_rows` ({id: {key, holder_id}}); each climbed title's parent in `up_of`. Returns the reads made."""
+    frontier = [t for t in frontier if t not in seen]
+    reads = 0
+    while frontier and reads < budget:
+        batch, frontier = frontier[:budget - reads], frontier[budget - reads:]
+        reads += len(batch)
+        got = await _reads_or_none(gw, [("query_title_hierarchy", {"title_id": t}) for t in batch])
+        for tid, g in zip(batch, got):
+            seen.add(tid)
+            t = g.get("title") if isinstance((g or {}).get("title"), dict) else None
+            if t is None:
+                search["unread"].append(f"title {tid}: its de jure parent")
+                continue
+            tr = _title_row_tier(t)
+            if tr == tier:
+                tier_rows.setdefault(tid, {"key": t.get("key"), "holder_id": _as_int(t.get("holder_id"))})
+                continue
+            up = _as_int(t.get("de_jure_parent_id"))
+            if not isinstance(tr, int) or tr > tier:
+                continue
+            if not up:
+                search["unread"].append(f"title {tid}: its de jure parent")
+                continue
+            up_of[tid] = up
+            if up not in seen and up not in frontier:
+                frontier.append(up)
+    if frontier:
+        search["unread"].append(f"{len(frontier)} titles past the read budget ({budget})")
+    return reads
+
+
+async def _tier_progress(gw, me: int, ids: list, progress: dict, tier_rows: dict, search: dict) -> int:
+    """Each title's counties in the realm (query_dejure_progress, verbose: the count and each de jure county with
+    you_control) into `progress` {id: (held, total, rows or None)}. Returns the reads made."""
+    got = await _reads_or_none(gw, [("query_dejure_progress", {"character_id": me, "title_id": t, "verbose": 1})
+                                    for t in ids])
+    for tid, pr in zip(ids, got):
+        if pr is None:
+            search["unread"].append(f"{tier_rows[tid].get('key') or tid}: your realm's counties in it")
+            continue
+        rows = pr.get("counties") if isinstance(pr.get("counties"), list) else None
+        progress[tid] = (_as_int(pr.get("held")), _as_int(pr.get("total")),
+                         {_as_int(r.get("county_id")): r.get("you_control") is True for r in rows
+                          if isinstance(r, dict) and _as_int(r.get("county_id"))} if rows is not None else None)
+    return len(ids)
+
+
+async def tier_search_for(gw, ruler_sect: dict, law_names: list, sim_raw: Any,
+                          map_titles: Any = None, realm_row: Optional[dict] = None) -> tuple:
+    """(tier_shares, tier_search) under confederate partition for a duke or higher; (None, None) otherwise.
+
+    tier_shares: the ruler's titles of his tier beyond the primary one, held (the simulation's titles), and the ones the
+    law is expected to CREATE at his death (create_primary_tier_titles, common/laws/00_succession_laws.txt:68): every
+    unheld de jure title of his tier whose counties his realm holds to the partition creation share
+    (partition_forecast.creation_class, query_dejure_progress), each with its `share_pct`.
+
+    Candidates: the primary title's de jure siblings, and the de jure title of his tier above every title he holds below
+    it (the simulation's and the per-title map's titles, climbed with query_title_hierarchy). (A recorded game, 1091-1109: the
+    candidates were the siblings only, and for a duke only; Matilda was Queen of Sicily, k_sicily is e_byzantium's and
+    k_sardinia e_italy's, and the law created k_sardinia, 5 of its 8 counties in her realm, for her younger son Robert,
+    who left the realm with it while every read said `stays_vassal`.) When those titles do not hold every county of the
+    realm, the census of the realm's counties (realm_county_census) names the rest, and the climb goes on from each of
+    them. (A recorded game, Iziaslav of Ruthenia: the climb from his own titles reached 15 of his 31 counties; the 11
+    counties of k_galicia-volhynia were all his vassals', the title unheld and never checked, and at his death his son
+    Mstislav left the realm as its king.)
+
+    tier_search: what was searched, so a son past the list is never called a vassal on a partial search
+    (partition_forecast.below_tier_fate). `checked`: each title of the tier with counties (a titular title, no de jure
+    county, is left out). `complete` is True when the realm counties under the titles checked add up to the realm's own
+    count (query_realm.realm_total_counties; the de jure titles of one tier partition the map), False when part of the
+    realm lies under a title not reached, None when a read it needs did not answer. `may_be_created`: each unheld title
+    whose share is in the band no death settled (partition_forecast.MAY_LEAVE_BELOW_BAR); `not_expected`: each one at
+    or under the share the law has been seen to leave uncreated, listed with its share (no development read for it).
+    `_title_of` (popped by the caller): {county or lower title id: its title of the tier}."""
     succ, _g = _pf.laws_of(law_names)
     tier = ruler_sect.get("ruler_tier")
     if succ != _pf.CONFEDERATE or not isinstance(tier, int) or tier < _pf.TIER_DUCHY:
-        return None
+        return None, None
     sim = sim_raw if isinstance(sim_raw, dict) else {}
     prim = _as_int(sim.get("primary_title_id"))
-    out = []
+    me = _as_int(ruler_sect.get("id"))
+    out: list = []
+    mine: dict = {}          # title id -> tier: every title the reads say he holds
     for h in sim.get("heirs") or []:
         for t in (h.get("titles") or []) if isinstance(h, dict) else []:
-            if isinstance(t, dict) and t.get("tier") == tier and _as_int(t.get("title_id")) != prim:
-                out.append({"title": t.get("key"), "title_id": _as_int(t.get("title_id")), "held": True})
-    if not prim:
-        return out
-    pt = _char_section(await gw.read("query_title_hierarchy", {"title_id": prim})).get("title") or {}
-    pt = pt if isinstance(pt, dict) else {}
+            tid = _as_int(t.get("title_id")) if isinstance(t, dict) else 0
+            if not tid:
+                continue
+            mine[tid] = _title_row_tier(t)
+            if t.get("tier") == tier and tid != prim and all(o["title_id"] != tid for o in out):
+                out.append({"title": t.get("key"), "title_id": tid, "held": True})
+    for t in map_titles or []:
+        if isinstance(t, dict) and _as_int(t.get("title_id")):
+            mine.setdefault(_as_int(t.get("title_id")), _title_row_tier(t))
+    search: dict = {"tier": tier, "checked": [], "unread": []}
+    if not prim or not me:
+        search.update(complete=None, unread=["the primary title or the ruler was not read"])
+        return out, search
+    # the titles of his tier, {id: {key, holder_id}}, from hierarchy rows; the realm's county count beside them
+    tier_rows: dict = {prim: {"key": None, "holder_id": me}}
+    # realm_row: the caller's query_realm of the ruler, when it read one (never read twice)
+    if realm_row is not None:
+        prow, realm = (await _reads_or_none(gw, [("query_title_hierarchy", {"title_id": prim})]))[0], realm_row
+    else:
+        prow, realm = await _reads_or_none(gw, [("query_title_hierarchy", {"title_id": prim}),
+                                                ("query_realm", {"character_id": me})])
+    pt = prow.get("title") if isinstance((prow or {}).get("title"), dict) else {}
+    tier_rows[prim]["key"] = pt.get("key")
     parent = _as_int(pt.get("de_jure_parent_id"))
-    if not parent or tier != _pf.TIER_DUCHY:
-        return out
-    kt = (await gw.read("query_title_hierarchy", {"title_id": parent}))
-    kt = (kt or {}).get("title") if isinstance(kt, dict) else None
-    me = _as_int(ruler_sect.get("id"))
-    for d in (kt or {}).get("sub_titles") or []:
-        if not isinstance(d, dict) or d.get("tier") != tier or _as_int(d.get("holder_id")) or not me:
-            continue
-        pr = await gw.read("query_dejure_progress", {"character_id": me, "title_id": _as_int(d.get("title_id"))})
-        held, total = (_as_int(pr.get("held")), _as_int(pr.get("total"))) if isinstance(pr, dict) else (0, 0)
-        if held and total and held >= dejure_need(total, tier):
-            out.append({"title": d.get("key"), "title_id": _as_int(d.get("title_id")), "created": True,
-                        "counties": {"in_your_realm": held, "of": total}})
-    return out
+    if parent:
+        krow = (await _reads_or_none(gw, [("query_title_hierarchy", {"title_id": parent})]))[0]
+        kt = krow.get("title") if isinstance((krow or {}).get("title"), dict) else {}
+        for d in kt.get("sub_titles") or []:
+            if isinstance(d, dict) and d.get("tier") == tier and _as_int(d.get("title_id")):
+                tier_rows.setdefault(_as_int(d.get("title_id")),
+                                     {"key": d.get("key"), "holder_id": _as_int(d.get("holder_id"))})
+    rtotal = _as_int((realm or {}).get("realm_total_counties"))
+    if not rtotal or (realm or {}).get("realm_total_counties_unresolved"):
+        search["unread"].append("your realm's county count (query_realm.realm_total_counties)")
+    # every held title below the tier, climbed to its de jure title of the tier
+    up_of: dict = {}
+    seen: set = set(tier_rows)
+    await _climb_to_tier(gw, sorted(t for t, tr in mine.items() if isinstance(tr, int) and _pf.TIER_COUNT <= tr < tier),
+                         tier, tier_rows, up_of, seen, search, TIER_SEARCH_MAX_READS)
+    progress: dict = {}
+    await _tier_progress(gw, me, sorted(tier_rows), progress, tier_rows, search)
+
+    def _inside() -> set:
+        return {c for _h, _t, rows in progress.values() for c in (rows or {})}
+
+    def _covered() -> int:
+        return sum(h for h, t, _r in progress.values() if t)
+
+    census = None
+    if rtotal and _covered() < rtotal:
+        # part of the realm lies under titles not reached: the census names its counties, the climb goes on from them
+        census, why, _n = await realm_county_census(gw, me)
+        if census is None:
+            search["census_unread"] = why
+        else:
+            search["census_counties"] = len(census)
+            rest = sorted(c for c in census if c not in _inside())
+            if rest:
+                await _climb_to_tier(gw, rest, tier, tier_rows, up_of, seen, search, CENSUS_CLIMB_MAX_READS)
+                await _tier_progress(gw, me, sorted(t for t in tier_rows if t not in progress), progress,
+                                     tier_rows, search)
+    # each title of the tier: his realm's counties in it; an unheld one at the bar is created by the law, one under it
+    # may be
+    covered = 0
+    held_tier = {o["title_id"]: o for o in out}
+    unheld: list = []
+    for tid in sorted(progress):
+        held, total, _rows = progress[tid]
+        row = tier_rows[tid]
+        if not total:
+            continue        # a titular title: no de jure county, nothing the law could create or a son take
+        covered += held
+        search["checked"].append({"title": row.get("key"), "title_id": tid, "in_your_realm": held, "of": total})
+        if tid in held_tier:
+            held_tier[tid]["counties"] = {"in_your_realm": held, "of": total}
+        elif tid != prim and not row.get("holder_id") and held:
+            unheld.append(search["checked"][-1])
+    # the partition creation share (partition_forecast.tier_candidates), not a decision's creation bar
+    created, may, unlikely = _pf.tier_candidates(unheld, tier, lambda total: dejure_need(total, tier))
+    out += created
+    search["realm_counties"] = rtotal or None
+    search["realm_counties_covered"] = covered
+    if search["unread"]:
+        search["complete"] = None
+    else:
+        search["complete"] = covered >= rtotal
+        if covered < rtotal:
+            search["not_covered"] = (f"{rtotal - covered} of your realm's {rtotal} counties lie under titles of your "
+                                     "tier this search did not reach" +
+                                     (f" (the census of your realm's counties did not answer: {search['census_unread']})"
+                                      if search.get("census_unread") else ""))
+    if not search["unread"]:
+        search.pop("unread")
+    if may:
+        search["may_be_created"] = may
+    if unlikely:
+        search["not_expected"] = unlikely
+    # {county or lower title: its title of the tier}: the de jure counties each title listed, and every climbed title
+    title_of: dict = {}
+    for tid, (_h, _t, rows) in progress.items():
+        for c in rows or {}:
+            title_of.setdefault(c, tid)
+    for t in up_of:
+        u, hops = t, 0
+        while u in up_of and u not in tier_rows and hops < 8:
+            u, hops = up_of[u], hops + 1
+        if u in tier_rows:
+            title_of.setdefault(t, u)
+    search["_title_of"] = title_of
+    await asyncio.gather(*[_share_land(gw, me, o, progress[o["title_id"]][2], census, read=False)
+                           if o["title_id"] in progress else _share_land(gw, me, o, None, census)
+                           for o in out + may])
+    return out, search
+
+
+#: the most counties whose development is read for one title a younger son takes
+SHARE_DEV_MAX_COUNTIES = 40
+
+
+async def _share_land(gw, me: int, share: dict, rows: Optional[dict] = None, census: Optional[dict] = None,
+                      read: bool = True) -> None:
+    """The land a title of your tier takes out of the realm with a younger son: its counties in your realm (ids) and
+    their development, on share["counties"]. The counties are the search's own verbose read of the title (`rows`,
+    {county_id: in your realm}) where it listed them; the development is the census's where one was taken, else
+    query_development_growth per county. A county whose development did not answer is counted in
+    `development_unread`, never as 0."""
+    land = share.setdefault("counties", {})
+    if rows is None and not read:
+        land["development"] = None
+        land["development_unread"] = "the title's counties were not listed (query_dejure_progress verbose)"
+        return
+    if rows is None:
+        pr = (await _reads_or_none(gw, [("query_dejure_progress", {"character_id": me, "title_id": share["title_id"],
+                                                                   "verbose": 1})]))[0]
+        listed = pr.get("counties") if isinstance((pr or {}).get("counties"), list) else None
+        if listed is None:
+            land["development"] = None
+            land["development_unread"] = "the title's counties were not listed (query_dejure_progress verbose)"
+            return
+        rows = {_as_int(r.get("county_id")): r.get("you_control") is True for r in listed
+                if isinstance(r, dict) and _as_int(r.get("county_id"))}
+    ids = [c for c, mine in rows.items() if mine]
+    land["county_ids"] = ids
+    if census is not None:
+        devs = [census.get(c) for c in ids if isinstance(census.get(c), int)]
+    else:
+        got = await _reads_or_none(gw, [("query_development_growth", {"character_id": me, "title_id": c})
+                                        for c in ids[:SHARE_DEV_MAX_COUNTIES]])
+        devs = [g.get("development") for g in got if isinstance(g, dict) and isinstance(g.get("development"), int)]
+    land["development"] = sum(devs) if devs else None
+    missing = len(ids) - len(devs)
+    if missing:
+        land["development_unread"] = missing
 
 
 def _forecast_public(fc: dict) -> dict:
     """The forecast as a reply shows it: without its inputs, the rule text once."""
-    return {k: v for k, v in fc.items() if k != "_inputs"}
+    return {k: v for k, v in fc.items() if k not in ("_inputs", "_fingerprint")}
+
+
+#: The fields of one younger heir the first page carries (partition_verdict)
+_VERDICT_SON_KEYS = ("id", "name", "line_of", "fate", "takes_title", "may_take", "land")
+
+
+def partition_verdict(fc: dict, as_of: Any = None) -> Optional[dict]:
+    """succession_plan's first-page verdict: per younger heir his fate, the title only when it is the one title and he
+    the one heir who may take it, else the set he may take, and the land floor; the dead children's lines no read
+    places; the realm-level total and its bottom line. The detail (tier_search, tier_titles, the rule) may page.
+    None when the forecast is not a partition or refused."""
+    if not isinstance(fc, dict) or not fc.get("partition") or fc.get("refused"):
+        return None
+    sons = []
+    for s in fc.get("younger_shares") or []:
+        if not isinstance(s, dict):
+            continue
+        row = {k: s[k] for k in _VERDICT_SON_KEYS if k in s}
+        tt = s.get("takes_title")
+        if isinstance(tt, dict):
+            row["takes_title"] = tt.get("title")
+        sons.append(row)
+    out: dict = {"as_of": as_of, "takers": fc.get("takers"), "younger": sons}
+    lines = [{k: ln[k] for k in ("dead_child", "name", "state", "heir_id", "heir_name") if k in ln}
+             for ln in fc.get("dead_child_lines") or [] if isinstance(ln, dict) and ln.get("state") in
+             ("may_take", "unread")]
+    if lines:
+        out["dead_child_lines_unplaced"] = lines
+    leave = fc.get("leaves_on_death")
+    if isinstance(leave, dict):
+        out["leaves_on_death"] = {k: leave[k] for k in ("heirs_leaving", "titles_leaving", "counties", "development",
+                                                        "counties_at_least", "development_at_least") if k in leave}
+        out["bottom_line"] = leave.get("bottom_line")
+    elif fc.get("intact"):
+        out["bottom_line"] = "no land leaves the realm: your primary heir takes it all"
+    ts = fc.get("tier_search") if isinstance(fc.get("tier_search"), dict) else None
+    if ts is not None and ts.get("complete") is not True:
+        out["search_incomplete"] = ts.get("not_covered") or ts.get("census_unread") or "a read the search needs did " \
+                                                                                      "not answer (tier_search.unread)"
+    if isinstance(fc.get("reads"), dict):
+        out["reads"] = fc["reads"]
+    return out
+
+
+async def observe_forecast(gw, chr_sect: dict, law_names: list, sv: dict, sim_raw: Any, map_titles: Any,
+                           realm: Any) -> tuple:
+    """(the forecast observe applies, observe's partition_forecast block or None). observe never searches the realm's
+    titles: it reads the children (the takers) and shows the whole-realm forecast succession_plan last computed for this
+    ruler, realm county count and heirs, with the game date it was computed on (`as_of`, `computed_today`); when there
+    is none, the block says the verdict is unread and names succession_plan."""
+    rc = (realm or {}).get("realm_total_counties") if isinstance(realm, dict) and not \
+        realm.get("realm_total_counties_unresolved") else None
+    fc, _kids = await partition_forecast_for(gw, chr_sect, law_names, sv, sim_raw, map_titles=map_titles, full=False,
+                                             realm_counties=rc)
+    if not (fc.get("partition") or fc.get("refused")):
+        return fc, None
+    succ, _g = _pf.laws_of(law_names)
+    tier = chr_sect.get("ruler_tier")
+    if fc.get("refused") or succ != _pf.CONFEDERATE or not isinstance(tier, int) or tier < _pf.TIER_DUCHY \
+            or not fc.get("younger_shares"):
+        return fc, _forecast_brief(fc)          # nothing a whole-realm search would add
+    hit = cached_forecast(_as_int(chr_sect.get("id")), fc.get("_fingerprint"))
+    if hit is None:
+        brief = _forecast_brief(fc)
+        brief["whole_realm"] = dict(FORECAST_UNREAD)
+        return fc, brief
+    today = (gw.game() or {}).get("date")
+    brief = _forecast_brief(hit["fc"])
+    leave = hit["fc"].get("leaves_on_death") if isinstance(hit["fc"].get("leaves_on_death"), dict) else {}
+    brief["whole_realm"] = {"verdict": "succession_plan's", "as_of": hit["date"],
+                            "computed_today": hit["date"] == today and today is not None,
+                            **({"bottom_line": leave["bottom_line"]} if leave.get("bottom_line") else {}),
+                            **({"note": f"computed on {hit['date']}, not today ({today}): the realm's county count "
+                                        "and your heirs are the same; succession_plan computes it again"}
+                               if hit["date"] != today else {})}
+    return hit["fc"], brief
 
 
 def _forecast_brief(fc: dict) -> dict:
@@ -8754,12 +9255,24 @@ def _forecast_brief(fc: dict) -> dict:
     # no news row named it after the realm met d_ulster's county rule in 1071): what each leaving son takes with him
     lw = [{"id": s["id"], **({"name": s["name"]} if s.get("name") else {}),
            "takes": (s.get("takes_title") or {}).get("title") or s.get("takes") or "unread",
+           **({"may_take": s["may_take"]} if s.get("may_take") else {}),
+           **({"land": s["land"]} if s.get("land") else {}),
            **({"created_by_the_law": True} if (s.get("takes_title") or {}).get("created") else {}),
            **({"counties": (s.get("takes_title") or {}).get("counties")}
               if (s.get("takes_title") or {}).get("counties") else {})}
           for s in fc.get("younger_shares") or [] if s.get("fate") == "leaves_realm"]
     if lw:
         out["leaves_with"] = lw
+    if isinstance(fc.get("leaves_on_death"), dict) and fc["leaves_on_death"].get("bottom_line"):
+        out["bottom_line"] = fc["leaves_on_death"]["bottom_line"]
+    ts = fc.get("tier_search") if isinstance(fc.get("tier_search"), dict) else None
+    if out["may_leave_realm"] and ts and (ts.get("complete") is not True or ts.get("may_be_created")):
+        # the search for titles of your tier the law creates did not cover the realm, or found titles under the
+        # creation bar the law may still create: said, never "stays"
+        out["tier_search"] = {k: ts[k] for k in ("complete", "not_covered", "unread", "realm_counties",
+                                                 "realm_counties_covered") if k in ts}
+        if ts.get("may_be_created"):
+            out["tier_search"]["may_be_created"] = [t.get("title") for t in ts["may_be_created"]]
     return {k: v for k, v in out.items() if v not in ([], None) or k == "intact"}
 
 
@@ -8774,22 +9287,28 @@ def _law_names(laws_raw: Any) -> list:
 #: the lever rows that would keep his share, with the price and the game's own verdict
 PREVENT_SPLIT_WHY = ("he leaves the realm at your death with this land; disinherited, or under vows, he takes no share "
                      "(the forecast after each: levers.take_out_of_split)")
+#: the same rows for a son who MAY leave (the search did not cover the realm, or a title under the creation bar)
+PREVENT_SPLIT_WHY_MAY = ("he may leave the realm at your death with this land (see his `why`); disinherited, or under "
+                         "vows, he takes no share (the forecast after each: levers.take_out_of_split)")
 _PREVENT_KEYS = ("allowed_now", "price", "you_hold", "why_not", "to_allow", "call")
 
 
 def prevent_split_rows(fc: dict, rows: Optional[dict]) -> list:
     """For each younger son the forecast has leave the realm with land: what he takes and the disinherit and vows rows
-    of take_out_of_split (price, allowed now, why not, call); [] when none leaves."""
+    of take_out_of_split (price, allowed now, why not, call), and the same for each son who may leave; [] when none
+    leaves or may."""
     if not isinstance(rows, dict):
         return []
     by = {k: {r.get("son_id"): r for r in rows.get(k) or [] if isinstance(r, dict)} for k in ("disinherit", "vows")}
     out = []
     for s in (fc or {}).get("younger_shares") or []:
-        if not isinstance(s, dict) or s.get("fate") != "leaves_realm":
+        if not isinstance(s, dict) or s.get("fate") not in ("leaves_realm", "may_leave_realm"):
             continue
         tt = s.get("takes_title") if isinstance(s.get("takes_title"), dict) else {}
-        row = {"son_id": s.get("id"), "name": s.get("name"),
-               "takes": tt.get("title") or s.get("takes"), "why": PREVENT_SPLIT_WHY}
+        row = {"son_id": s.get("id"), "name": s.get("name"), "fate": s.get("fate"),
+               "takes": tt.get("title") or s.get("takes"),
+               **({"may_take": s["may_take"]} if s.get("may_take") else {}),
+               "why": PREVENT_SPLIT_WHY if s.get("fate") == "leaves_realm" else PREVENT_SPLIT_WHY_MAY}
         for k in ("disinherit", "vows"):
             r = by[k].get(s.get("id"))
             if r is not None:
@@ -8798,33 +9317,41 @@ def prevent_split_rows(fc: dict, rows: Optional[dict]) -> list:
     return out
 
 
+async def _read_all(gw, reqs: list) -> list:
+    """Each read's raw reply in order: one gw.read_many where the gateway has it, else one by one."""
+    many = getattr(gw, "read_many", None)
+    if many is not None:
+        got = await many(list(reqs))
+        if isinstance(got, list) and len(got) == len(reqs):
+            return got
+    return [await gw.read(a, p) for a, p in reqs]
+
+
 async def succession_plan_impl(gw, character_id: int = 0) -> dict[str, Any]:
     actor, err = await _resolve_actor(gw, character_id, "succession_plan")
     if err:
         return err
 
-    sim = await gw.read("query_succession_simulation", {"character_id": character_id})
+    # The first reads in one batch (one flush serves them all where the gateway batches)
+    sim, succ, wars, sp_raw, chr_, laws_raw = await _read_all(gw, [
+        (a, {"character_id": character_id}) for a in ("query_succession_simulation", "query_succession",
+                                                       "get_active_wars", "query_title_succession_map",
+                                                       "query_character", "query_realm_laws")])
     sim = sim if isinstance(sim, dict) else {}
-    succ = await gw.read("query_succession", {"character_id": character_id})
     succ = succ if isinstance(succ, dict) else {}
-    wars = await gw.read("get_active_wars", {"character_id": character_id})
     at_war = bool((wars or {}).get("wars")) if isinstance(wars, dict) else False
 
     # The per-title map: which heir gets which title under which law,
     # and the heirs when the simulation names none. The verdict is
     # succession_verdict's, the one definition observe and the live-state hook share.
-    sp_raw = await gw.read("query_title_succession_map", {"character_id": character_id})
     msum = succession_verdict.map_summary(sp_raw if isinstance(sp_raw, dict) else {})
     sv = succession_verdict.verdict(sim, succ, msum)
     heirs, primary = sv["heirs"], sv["primary"]
 
-    age = None
-    chr_ = await gw.read("query_character", {"character_id": character_id})
     age = _f(_char_section(chr_).get("age"))
     # Patch C: the estimate from his health (ruler_death.py), the age heuristic beside it
     eta, eta_basis, death_est = _rd.eta_years(age, _char_section(chr_).get("health"))
     # Patch A: who takes land under partition, from his children and laws (not the title's line)
-    laws_raw = await gw.read("query_realm_laws", {"character_id": character_id})
     fc, fc_kids = await partition_forecast_for(gw, _char_section(chr_), _law_names(laws_raw), sv, sim,
                                                map_titles=msum.get("titles"))
     sv = _pf.apply(sv, fc)
@@ -8833,6 +9360,7 @@ async def succession_plan_impl(gw, character_id: int = 0) -> dict[str, Any]:
     # Whose dynasty inherits, first in the reply (page one)
     risk = await line_risk_for(gw, dict(_char_section(chr_), id=character_id or _as_int(actor.get("id"))),
                                sv["primary"])
+    pv = partition_verdict(fc, (gw.game() or {}).get("date"))
 
     result = {
         **({"dynasty_warning": risk["warning"]} if (risk or {}).get("warning") else {}),
@@ -8863,6 +9391,8 @@ async def succession_plan_impl(gw, character_id: int = 0) -> dict[str, Any]:
         **({"succession_eta_basis": eta_basis} if eta is not None else {}),
         **({"death_estimate": death_est} if death_est else {}),
         **({"breaker_simulation": sv["breaker_simulation"]} if sv.get("breaker_simulation") else {}),
+        # each younger heir's verdict and the realm's bottom line on the first page; the detail below may page
+        **({"partition_verdict": pv} if pv else {}),
         "partition_forecast": _forecast_public(fc),
         "at_war": at_war,
         # The per-title map: each title with its projected heir, and which
@@ -8902,7 +9432,7 @@ async def succession_plan_impl(gw, character_id: int = 0) -> dict[str, Any]:
         _heirs_of = {_as_int(t.get("projected_heir_id")) for t in msum.get("titles") or [] if isinstance(t, dict)}
         # a younger share under partition is a share of the titles: he is heir of at least one
         _heirs_of |= {_as_int(x.get("id")) for x in fc.get("younger_shares") or []
-                      if x.get("takes") or x.get("fate") in ("leaves_realm", "stays_vassal")}
+                      if x.get("takes") or x.get("fate") in ("leaves_realm", "may_leave_realm", "stays_vassal")}
         rows = _pf.lever_rows(fc, fc.get("_inputs") or {}, ruler=_ruler, dynasty=_dyn, children=fc_kids,
                               checks=_checks, title_heirs=_heirs_of)
         if rows:
@@ -11512,6 +12042,15 @@ async def goal_death_forecast(gw, me: int, row: dict) -> Optional[dict]:
         if not isinstance(s, dict) or s.get("fate") != "leaves_realm":
             continue
         tt = s.get("takes_title") if isinstance(s.get("takes_title"), dict) else {}
+        if not tt and s.get("may_take"):
+            # which title of the tier is his is not read: the ones of the goal's chain he may take
+            mine = [k for k in s["may_take"] if k and await in_goal(str(k), None)]
+            if mine:
+                leaves.append({"to": s.get("id"), **({"name": s["name"]} if s.get("name") else {}),
+                               "takes": None, "may_take": mine, **({"land": s["land"]} if s.get("land") else {})})
+            if len(leaves) >= AT_DEATH_MAX:
+                break
+            continue
         tid = tt.get("title_id") or next((t for t in s.get("takes") or [] if keys.get(t)), None)
         title = tt.get("title") or keys.get(tid)
         if not title or not await in_goal(str(title), tid):
@@ -15943,7 +16482,7 @@ async def _inspect_impl(gw, subject: str, character_id: int = 0, target_id: int 
 _EXPERIMENTAL_FLAGS: dict[str, dict[str, str]] = {
     "off_goal_veto": {
         "setter": "set_offgoal_veto",
-        "spec": "re_offgoal_veto_FINAL.md",
+        "spec": "docs/research.md",
         "summary": "off-goal war veto: AI-chosen wars are suppressed for every controlled character (steered bypass=1 unaffected). Armed only by session(action=\"set_experimental\", flag=\"off_goal_veto\", enabled=true).",
     },
     # REMOVED: force_offensive_stance. The engine's own

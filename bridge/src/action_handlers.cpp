@@ -32,6 +32,7 @@
 #include "windows/ck3_offsets_win.h"   // CAddLawCommand's second vtable
 #endif
 #include <dirent.h>
+#include <cinttypes>
 #include <map>
 #include <mutex>
 #include <sys/stat.h>
@@ -149,8 +150,8 @@ bool do_queue_intent(const char* params_json, std::string* response_out) {
     // Generate a unique request_id for tracking this intent
     uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
     char req_id_buf[64];
-    snprintf(req_id_buf, sizeof(req_id_buf), "qi_%u_%lu_%u",
-             actor_id & 0xFFFFFF, (unsigned long)current_tick,
+    snprintf(req_id_buf, sizeof(req_id_buf), "qi_%u_%" PRIu64 "_%u",
+             actor_id & 0xFFFFFF, (uint64_t)current_tick,
              generate_rng() & 0xFFFF);
     std::string request_id(req_id_buf);
 
@@ -584,8 +585,8 @@ bool do_send_interaction(const char* params_json, std::string* response_out) {
     // Generate a unique request_id for tracking this intent
     uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
     char req_id_buf[64];
-    snprintf(req_id_buf, sizeof(req_id_buf), "si_%u_%lu_%u",
-             actor_id & 0xFFFFFF, (unsigned long)current_tick,
+    snprintf(req_id_buf, sizeof(req_id_buf), "si_%u_%" PRIu64 "_%u",
+             actor_id & 0xFFFFFF, (uint64_t)current_tick,
              generate_rng() & 0xFFFF);
     std::string request_id(req_id_buf);
 
@@ -732,7 +733,7 @@ bool do_query_interaction_check(const char* params_json, std::string* response_o
     const uint32_t actor_id = static_cast<uint32_t>(actor_raw) & 0xFFFFFF;
     const uint64_t tick = g_tick_id.load(std::memory_order_relaxed);
     char rid[64];
-    snprintf(rid, sizeof rid, "ci_%u_%lu_%u", actor_id, (unsigned long)tick, generate_rng() & 0xFFFF);
+    snprintf(rid, sizeof rid, "ci_%u_%" PRIu64 "_%u", actor_id, (uint64_t)tick, generate_rng() & 0xFFFF);
     Intent intent = {};
     intent.type = IntentType::INTERACTION;
     intent.actor_id = actor_id;
@@ -917,11 +918,11 @@ bool do_send_decision(const char* params_json, std::string* response_out) {
                                                              : "controller_character_ptr");
             if (g_logfile) fprintf(g_logfile,
                 "[CK3-Bridge] send_decision '%s': REFUSING — %s is null "
-                "(core=0x%lx ctrl=0x%lx bound=0x%lx). AI_DECISION_EVALUATION "
+                "(core=0x%" PRIxPTR " ctrl=0x%" PRIxPTR " bound=0x%" PRIxPTR "). AI_DECISION_EVALUATION "
                 "would read controller+0x18 and hand it to GetPrestige "
                 "unchecked.\n",
-                type, which, (unsigned long)core, (unsigned long)ctrl,
-                (unsigned long)bound);
+                type, which, (uintptr_t)core, (uintptr_t)ctrl,
+                (uintptr_t)bound);
             if (response_out) {
                 ResponseBuilder r;
                 r.begin_object();
@@ -1151,8 +1152,8 @@ bool do_set_lifestyle_focus(const char* params_json, std::string* response_out) 
     uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::FOCUS_DB);
     uintptr_t entries = db ? safe_read<uintptr_t>(db + ck3::game_db::ENTRIES_ARRAY) : 0;
     uint32_t count = db ? safe_read<uint32_t>(db + ck3::game_db::LIVE_COUNT) : 0;
-    ADLOG("set_lifestyle_focus: FOCUS_DB db=%lx entries=%lx count=%u\n",
-          (unsigned long)db, (unsigned long)entries, count);
+    ADLOG("set_lifestyle_focus: FOCUS_DB db=%" PRIxPTR " entries=%" PRIxPTR " count=%u\n",
+          (uintptr_t)db, (uintptr_t)entries, count);
     if (!entries || !is_mapped(entries) || count == 0 || count > 5000) {
         if (response_out) *response_out = R"({"success":false,"action":"set_lifestyle_focus","reason":"focus_db_unavailable"})";
         return false;
@@ -1163,7 +1164,7 @@ bool do_set_lifestyle_focus(const char* params_json, std::string* response_out) 
         if (!f || !is_mapped(f)) continue;
         if (ad_read_std_string(f + ck3::db_object::NAME_KEY) == want) { focus_obj = f; break; }
     }
-    ADLOG("set_lifestyle_focus: scan done, focus_obj=%lx\n", (unsigned long)focus_obj);
+    ADLOG("set_lifestyle_focus: scan done, focus_obj=%" PRIxPTR "\n", (uintptr_t)focus_obj);
     if (!focus_obj) {
         if (response_out) {
             ResponseBuilder r; r.begin_object();
@@ -1585,8 +1586,8 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
     }
     uintptr_t table = safe_read<uintptr_t>(inst + CTT_TABLE_PTR);
     uint32_t mask = safe_read<uint32_t>(inst + CTT_MASK);
-    ADLOG("set_council_task: task_db inst=%lx table=%lx mask=%u\n",
-          (unsigned long)inst, (unsigned long)table, mask);
+    ADLOG("set_council_task: task_db inst=%" PRIxPTR " table=%" PRIxPTR " mask=%u\n",
+          (uintptr_t)inst, (uintptr_t)table, mask);
     if (!table || !is_mapped(table) || mask == 0 || mask > 0xffff) {
         if (response_out) *response_out = R"({"success":false,"action":"set_council_task","reason":"task_db_malformed"})";
         return false;
@@ -1601,7 +1602,7 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
     const bridge::council_task_family::Pick task_pick =
         bridge::council_task_family::resolve(task_rows, want, want_seat);
     uintptr_t tasktype = task_pick.asked ? task_pick.asked->obj : 0;
-    ADLOG("set_council_task: scan done, tasktype=%lx family=%zu\n", (unsigned long)tasktype,
+    ADLOG("set_council_task: scan done, tasktype=%" PRIxPTR " family=%zu\n", (uintptr_t)tasktype,
           task_pick.family.size());
     if (!tasktype) {
         if (response_out) {
@@ -1738,8 +1739,8 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
     // find_council_position (above; shared with the script path's pin read-back).
     uintptr_t council = 0;
     const uintptr_t position = find_council_position(actor, postype_ref, &council);
-    ADLOG("set_council_task: council=%lx posref=%lx position=%lx\n",
-          (unsigned long)council, (unsigned long)postype_ref, (unsigned long)position);
+    ADLOG("set_council_task: council=%" PRIxPTR " posref=%" PRIxPTR " position=%" PRIxPTR "\n",
+          (uintptr_t)council, (uintptr_t)postype_ref, (uintptr_t)position);
     if (!position) {
         if (response_out) {
             ResponseBuilder r; r.begin_object();
@@ -3177,8 +3178,8 @@ bool do_declare_war(const char* params_json, std::string* response_out) {
     // Generate unique request_id
     uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
     char req_id_buf[64];
-    snprintf(req_id_buf, sizeof(req_id_buf), "dw_%u_%lu_%u",
-             actor_id & 0xFFFFFF, (unsigned long)current_tick,
+    snprintf(req_id_buf, sizeof(req_id_buf), "dw_%u_%" PRIu64 "_%u",
+             actor_id & 0xFFFFFF, (uint64_t)current_tick,
              generate_rng() & 0xFFFF);
 
     // Checked BEFORE the dispatch: a war count that read 0 because the read
@@ -5837,8 +5838,8 @@ bool do_call_war_create_core(const char* params_json, std::string* response_out,
     // Build and queue the intent.
     uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
     char req_id_buf[64];
-    snprintf(req_id_buf, sizeof(req_id_buf), "wcc_%u_%lu_%u",
-             actor_id, (unsigned long)current_tick, generate_rng() & 0xFFFF);
+    snprintf(req_id_buf, sizeof(req_id_buf), "wcc_%u_%" PRIu64 "_%u",
+             actor_id, (uint64_t)current_tick, generate_rng() & 0xFFFF);
     std::string request_id(req_id_buf);
 
     Intent intent = {};
@@ -6022,8 +6023,8 @@ bool do_create_title(const char* params_json, std::string* response_out) {
     if (safe_read_had_fault()) return answer_memory_access_fault("create_title", response_out);
     uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
     char req_id_buf[64];
-    snprintf(req_id_buf, sizeof(req_id_buf), "crtitle_%u_%lu_%u",
-             actor_id, (unsigned long)current_tick, generate_rng() & 0xFFFF);
+    snprintf(req_id_buf, sizeof(req_id_buf), "crtitle_%u_%" PRIu64 "_%u",
+             actor_id, (uint64_t)current_tick, generate_rng() & 0xFFFF);
     std::string request_id(req_id_buf);
 
     Intent intent = {};
@@ -6390,8 +6391,8 @@ bool do_dispatch_scheme_intent(const char* params_json, std::string* response_ou
         if (safe_read_had_fault()) return answer_memory_access_fault("scheme_action", response_out);
         uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
         char req_id_buf[64];
-        snprintf(req_id_buf, sizeof(req_id_buf), "schc_%u_%lu_%u",
-                 actor_id, (unsigned long)current_tick, generate_rng() & 0xFFFF);
+        snprintf(req_id_buf, sizeof(req_id_buf), "schc_%u_%" PRIu64 "_%u",
+                 actor_id, (uint64_t)current_tick, generate_rng() & 0xFFFF);
         std::string request_id(req_id_buf);
         Intent intent = {};
         intent.type = IntentType::SCHEME;
@@ -6444,8 +6445,8 @@ bool do_dispatch_scheme_intent(const char* params_json, std::string* response_ou
         if (safe_read_had_fault()) return answer_memory_access_fault("scheme_action", response_out);
         uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
         char req_id_buf[64];
-        snprintf(req_id_buf, sizeof(req_id_buf), "schx_%u_%lu_%u",
-                 actor_id, (unsigned long)current_tick, generate_rng() & 0xFFFF);
+        snprintf(req_id_buf, sizeof(req_id_buf), "schx_%u_%" PRIu64 "_%u",
+                 actor_id, (uint64_t)current_tick, generate_rng() & 0xFFFF);
         std::string request_id(req_id_buf);
 
         Intent intent = {};
@@ -6499,8 +6500,8 @@ bool do_dispatch_scheme_intent(const char* params_json, std::string* response_ou
     if (safe_read_had_fault()) return answer_memory_access_fault("scheme_action", response_out);
     uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
     char req_id_buf[64];
-    snprintf(req_id_buf, sizeof(req_id_buf), "sch_%u_%lu_%u",
-             actor_id, (unsigned long)current_tick, generate_rng() & 0xFFFF);
+    snprintf(req_id_buf, sizeof(req_id_buf), "sch_%u_%" PRIu64 "_%u",
+             actor_id, (uint64_t)current_tick, generate_rng() & 0xFFFF);
     std::string request_id(req_id_buf);
 
     Intent intent = {};
@@ -7291,9 +7292,9 @@ static bool maa_origin_dispatch(const char* params_json, std::string* response_o
     else         unstation_leaf(cmd); // reads cmd+0x20 regiment only
 
     uint64_t _o_after = (_diag_reg && is_mapped(_diag_reg)) ? safe_read<uint64_t>(_diag_reg + 0x118) : 0;
-    ADLOG("%s: regid=0x%x diag_reg=0x%lx origin+0x118 %lx -> %lx (%s)\n",
-          action_label, regiment_id, (unsigned long)_diag_reg,
-          (unsigned long)_o_before, (unsigned long)_o_after,
+    ADLOG("%s: regid=0x%x diag_reg=0x%" PRIxPTR " origin+0x118 %" PRIxPTR " -> %" PRIxPTR " (%s)\n",
+          action_label, regiment_id, (uintptr_t)_diag_reg,
+          (uintptr_t)_o_before, (uintptr_t)_o_after,
           _o_before != _o_after ? "CHANGED" : "unchanged");
 
     if (rng_armed) restore_fake_random_scope(saved_rng);
@@ -7559,7 +7560,6 @@ bool do_hire_mercenary(const char* params_json, std::string* response_out) {
 // requested CFaithDoctrine* by name-scan of FAITH_DOCTRINE_DB, then calls the
 // native FAITH_ADD_DOCTRINE(faith, &doctrine) mutator (validated + group-limit
 // checked). Plain mutator → NO RNG scope, watchdog+sigsetjmp only.
-// (Ported from worktree-agent-a229c89ab82637c48; re_faith_reform_doctrine.md.)
 // ===========================================================================
 bool do_set_doctrine(const char* params_json, std::string* response_out) {
     FaultScope fault_scope("set_doctrine", response_out);   // A fault after the commit marks the reply degraded
@@ -8952,8 +8952,8 @@ bool do_set_title_law(const char* params_json, std::string* response_out) {
     // pass; the law itself reads back from query_title_succession.title_laws.
     static std::atomic<uint32_t> s_title_law_seq{0};
     char rid_buf[64];
-    snprintf(rid_buf, sizeof(rid_buf), "stlaw_%u_%lu_%u", full_aid & 0xFFFFFF,
-             (unsigned long)g_tick_id.load(std::memory_order_relaxed),
+    snprintf(rid_buf, sizeof(rid_buf), "stlaw_%u_%" PRIu64 "_%u", full_aid & 0xFFFFFF,
+             (uint64_t)g_tick_id.load(std::memory_order_relaxed),
              s_title_law_seq.fetch_add(1, std::memory_order_relaxed));
     const std::string request_id(rid_buf);
     {

@@ -9,6 +9,7 @@
 #include "scope_slot_policy.h"
 
 #include <atomic>
+#include <cinttypes>
 #include <thread>
 #include "init_order.h"   // CK3_EARLY_INIT
 #include "ck3_compiler.h" // slot_load_acquire / slot_cas_acq_rel (cl.exe has no __atomic_*)
@@ -552,8 +553,8 @@ bool execute_war_intent(Intent* intent) {
           intent->interaction_hash, intent->interaction_name.c_str());
     IQLOG("  secondary_actor_id=0x%08x secondary_recipient_id=0x%08x\n",
           intent->secondary_actor_id, intent->secondary_recipient_id);
-    IQLOG("  force_bypass=%d queued_tick=%lu ttl_ticks=%u request_id='%s'\n",
-          intent->force_bypass, (unsigned long)intent->queued_tick,
+    IQLOG("  force_bypass=%d queued_tick=%" PRIu64 " ttl_ticks=%u request_id='%s'\n",
+          intent->force_bypass, (uint64_t)intent->queued_tick,
           intent->ttl_ticks, intent->request_id.c_str());
 
     void* actor = lookup_character(intent->actor_id);
@@ -733,8 +734,8 @@ bool execute_war_intent(Intent* intent) {
         }
 
         // Step 1: Get war data struct (just a pointer offset accessor)
-        IQLOG("  [STEP 1] calling war_target_eval(ai_ctrl=%p) @ 0x%lx\n",
-              ai_ctrl, (unsigned long)ck3::funcs::AI_WAR_TARGET_EVAL);
+        IQLOG("  [STEP 1] calling war_target_eval(ai_ctrl=%p) @ 0x%" PRIxPTR "\n",
+              ai_ctrl, (uintptr_t)ck3::funcs::AI_WAR_TARGET_EVAL);
         void* war_data = war_target_eval(ai_ctrl);
         IQLOG("  [STEP 1] war_target_eval returned war_data=%p\n", war_data);
 
@@ -742,8 +743,8 @@ bool execute_war_intent(Intent* intent) {
         // param_2 is the war evaluation data struct (NOT an exclusion list).
         // The AI.declare_war console command passes war_data here.
         // Previous bug: passed nullptr/zeroed buffer → target selector found 0 candidates.
-        IQLOG("  [STEP 2] calling war_declare_exec(ai_ctrl=%p, war_data=%p) @ 0x%lx\n",
-              ai_ctrl, war_data, (unsigned long)ck3::funcs::AI_WAR_DECLARE_EXEC);
+        IQLOG("  [STEP 2] calling war_declare_exec(ai_ctrl=%p, war_data=%p) @ 0x%" PRIxPTR "\n",
+              ai_ctrl, war_data, (uintptr_t)ck3::funcs::AI_WAR_DECLARE_EXEC);
         war_declare_exec(ai_ctrl, war_data);
         IQLOG("  [STEP 2] war_declare_exec completed\n");
 
@@ -776,8 +777,8 @@ bool execute_war_intent(Intent* intent) {
                       "(target=%u count=%d)\n",
                       was, canonical, intent->target_id & 0xFFFFFF, cnt);
             } else {
-                IQLOG("  PATH_C: skipped (cnt=%d entries=0x%lx canonical=0x%08x)\n",
-                      cnt, (unsigned long)entries, canonical);
+                IQLOG("  PATH_C: skipped (cnt=%d entries=0x%" PRIxPTR " canonical=0x%08x)\n",
+                      cnt, (uintptr_t)entries, canonical);
             }
         }
 
@@ -831,14 +832,14 @@ bool execute_war_intent(Intent* intent) {
                     /*titles_count=*/  1,
                     /*claimant_handle=*/ claimant_handle);
                 armed_override = true;
-                IQLOG("  [STEP 3] Path B' override armed: cb_ref=0x%lx (cb_index=%d) "
-                      "target_ref=0x%lx title=%u claimant=0x%08x\n",
-                      (unsigned long)cb_ref, intent->cb_index, (unsigned long)tgt,
+                IQLOG("  [STEP 3] Path B' override armed: cb_ref=0x%" PRIxPTR " (cb_index=%d) "
+                      "target_ref=0x%" PRIxPTR " title=%u claimant=0x%08x\n",
+                      (uintptr_t)cb_ref, intent->cb_index, (uintptr_t)tgt,
                       ov_title_buf[0], claimant_handle);
             } else {
                 IQLOG("  [STEP 3] Path B' override NOT armed: cb_ref unresolved "
-                      "(cb_index=%d cb_cnt=%d cb_arr=0x%lx)\n",
-                      intent->cb_index, cb_cnt, (unsigned long)cb_arr);
+                      "(cb_index=%d cb_cnt=%d cb_arr=0x%" PRIxPTR ")\n",
+                      intent->cb_index, cb_cnt, (uintptr_t)cb_arr);
             }
         } else {
             IQLOG("  [STEP 3] Path B' override NOT armed: missing explicit triple "
@@ -850,9 +851,9 @@ bool execute_war_intent(Intent* intent) {
         // force=1 bypasses pacing/probability but NOT eligibility, candidates, or CB selection.
         // Gate the AI_CB_SELECTOR observer hook to capture the S1 verdict of the
         // selection performed inside war_post_decl (it replaces the replay).
-        IQLOG("  [STEP 3] calling war_post_decl(ai_ctrl=%p, rng_seed=%u, force=1) armed_override=%d @ 0x%lx\n",
+        IQLOG("  [STEP 3] calling war_post_decl(ai_ctrl=%p, rng_seed=%u, force=1) armed_override=%d @ 0x%" PRIxPTR "\n",
               ai_ctrl, rng_seed, armed_override ? 1 : 0,
-              (unsigned long)ck3::funcs::AI_WAR_POST_DECL);
+              (uintptr_t)ck3::funcs::AI_WAR_POST_DECL);
         g_in_bridge_war_intent = true;
         {
             // war_post_decl posts declare_war_interaction with flags 7 from inside the game
@@ -885,11 +886,11 @@ bool execute_war_intent(Intent* intent) {
             if (capture_cb_verdict_get(&cb_ref, &cb_titles, &target_ref,
                                        &cb_score, &cb_extra_roll,
                                        &cb_sentinel, &cb_verdict)) {
-                IQLOG("  [STEP 3] AI_CB_SELECTOR verdict: cb_ref=0x%lx "
-                      "titles=0x%lx target=0x%lx sentinel=0x%08x score=%d "
+                IQLOG("  [STEP 3] AI_CB_SELECTOR verdict: cb_ref=0x%" PRIxPTR " "
+                      "titles=0x%" PRIxPTR " target=0x%" PRIxPTR " sentinel=0x%08x score=%d "
                       "extra_roll=%u → %s\n",
-                      (unsigned long)cb_ref, (unsigned long)cb_titles,
-                      (unsigned long)target_ref, cb_sentinel, cb_score,
+                      (uintptr_t)cb_ref, (uintptr_t)cb_titles,
+                      (uintptr_t)target_ref, cb_sentinel, cb_score,
                       cb_extra_roll, cb_verdict ? cb_verdict : "(null)");
             } else {
                 IQLOG("  [STEP 3] AI_CB_SELECTOR did not fire — selection bypassed or hook missed\n");
@@ -916,13 +917,13 @@ bool execute_war_intent(Intent* intent) {
             uintptr_t wd_ptr0 = read<uintptr_t>(wd + 0x00);
             uintptr_t wd_ptr8 = read<uintptr_t>(wd + 0x08);
             uintptr_t wd_ptr10 = read<uintptr_t>(wd + 0x10);
-            IQLOG("  war_data dump: +0x00=0x%lx +0x08=0x%lx +0x10=0x%lx\n",
-                  (unsigned long)wd_ptr0, (unsigned long)wd_ptr8, (unsigned long)wd_ptr10);
+            IQLOG("  war_data dump: +0x00=0x%" PRIxPTR " +0x08=0x%" PRIxPTR " +0x10=0x%" PRIxPTR "\n",
+                  (uintptr_t)wd_ptr0, (uintptr_t)wd_ptr8, (uintptr_t)wd_ptr10);
             // Front buffer: ptr at +0x98, count at +0x98+0x0C
             uintptr_t front_buf_ptr = read<uintptr_t>(wd + ck3::funcs::WAR_DATA_FRONT_BUF);
             int32_t front_buf_count = read<int32_t>(wd + ck3::funcs::WAR_DATA_FRONT_BUF + ck3::funcs::FRONT_BUF_COUNT);
-            IQLOG("  war_data front_buf: ptr=0x%lx count=%d\n",
-                  (unsigned long)front_buf_ptr, front_buf_count);
+            IQLOG("  war_data front_buf: ptr=0x%" PRIxPTR " count=%d\n",
+                  (uintptr_t)front_buf_ptr, front_buf_count);
         }
         // Log the intent's own title_id and cb_index for cross-reference
         IQLOG("  intent params: title_id=%d cb_index=%d claimant_id=%u\n",
@@ -1363,8 +1364,8 @@ bool execute_war_create_core_intent(Intent* intent) {
         }
     }
     if (!cb_type_ptr) return reject("cb_type_not_found");
-    IQLOG("WAR_CREATE_CORE_DIRECT step=2 cb resolved: cb_type_ptr=0x%lx name='%s'\n",
-          (unsigned long)cb_type_ptr, resolved_cb_name);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=2 cb resolved: cb_type_ptr=0x%" PRIxPTR " name='%s'\n",
+          (uintptr_t)cb_type_ptr, resolved_cb_name);
 
     // 2b) Title-required pre-guard. Read the CB's TARGET_MODE (cb+0x738):
     //   0 = none (subjugation/vassalization/tributary — no title)
@@ -1921,8 +1922,8 @@ bool execute_war_create_core_intent(Intent* intent) {
     // Emit immediately after the bare safe_read+is_mapped pair so a
     // wedge on the engine call is distinguishable from a wedge on the bare
     // reads (which use process_vm_readv and shouldn't hang, but proving it).
-    IQLOG("WAR_CREATE_CORE_DIRECT step=4 root_slot read: root_slot=0x%lx\n",
-          (unsigned long)root_slot);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=4 root_slot read: root_slot=0x%" PRIxPTR "\n",
+          (uintptr_t)root_slot);
     if (!root_slot || !is_mapped(root_slot)) return reject("game_state_root_unmapped");
 
     using GsResolveFn = uintptr_t (*)(uintptr_t);
@@ -1943,16 +1944,16 @@ bool execute_war_create_core_intent(Intent* intent) {
         // was entered and the recovery point is armed. A wedge between this
         // checkpoint and the next ("gs_resolve done") localizes the hang to
         // the engine call itself (and the watchdog timeout should follow).
-        IQLOG("WAR_CREATE_CORE_DIRECT step=4 gs_resolve calling engine: fn=0x%lx root_slot=0x%lx\n",
-              (unsigned long)bridge::game_fn(ck3::funcs::GAME_STATE_FROM_ROOT),
-              (unsigned long)root_slot);
+        IQLOG("WAR_CREATE_CORE_DIRECT step=4 gs_resolve calling engine: fn=0x%" PRIxPTR " root_slot=0x%" PRIxPTR "\n",
+              (uintptr_t)bridge::game_fn(ck3::funcs::GAME_STATE_FROM_ROOT),
+              (uintptr_t)root_slot);
         try { game_state = gs_resolve(root_slot); }
         catch (...) { g_in_protected_region = false; watchdog_disarm(); return reject("game_state_resolve_exception"); }
         g_in_protected_region = false; watchdog_disarm();
     }
     if (!game_state || !is_mapped(game_state)) return reject("game_state_invalid");
-    IQLOG("WAR_CREATE_CORE_DIRECT step=4 gs_resolve done: game_state=0x%lx\n",
-          (unsigned long)game_state);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=4 gs_resolve done: game_state=0x%" PRIxPTR "\n",
+          (uintptr_t)game_state);
 
     uintptr_t current_date_ptr = root_slot + 8;
 
@@ -1962,8 +1963,8 @@ bool execute_war_create_core_intent(Intent* intent) {
     uintptr_t war_db = safe_read<uintptr_t>(g_base_addr + ck3::globals::WAR_DB);
     // Emit immediately after the bare safe_read so a wedge here is
     // distinguishable from a wedge inside the hash-map walk below.
-    IQLOG("WAR_CREATE_CORE_DIRECT step=5 war_db read: war_db=0x%lx\n",
-          (unsigned long)war_db);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=5 war_db read: war_db=0x%" PRIxPTR "\n",
+          (uintptr_t)war_db);
     if (war_db && is_mapped(war_db)) {
         watchdog_arm(2);
         g_in_protected_region = true;
@@ -2027,8 +2028,8 @@ bool execute_war_create_core_intent(Intent* intent) {
     const uint32_t atk_full = char_get_id(attacker);
     const uint32_t def_full = char_get_id(defender);
     const uint32_t claimant_full = engine_char_id(claimant);
-    IQLOG("WAR_CREATE_CORE_DIRECT step=7 calling WAR_CREATE_CORE: gs=0x%lx atk=0x%x def=0x%x claimant=0x%x cb=0x%lx\n",
-          (unsigned long)game_state, atk_full, def_full, claimant_full, (unsigned long)cb_type_ptr);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=7 calling WAR_CREATE_CORE: gs=0x%" PRIxPTR " atk=0x%x def=0x%x claimant=0x%x cb=0x%" PRIxPTR "\n",
+          (uintptr_t)game_state, atk_full, def_full, claimant_full, (uintptr_t)cb_type_ptr);
     using WarCreateFn = uintptr_t (*)(uintptr_t game_state,
                                        uint32_t atk, uint32_t def,
                                        uint32_t claimant,
@@ -2080,8 +2081,8 @@ bool execute_war_create_core_intent(Intent* intent) {
     volatile uint64_t saved_rng_scope = saved_rng_local;
     volatile bool rng_scope_set = rng_armed_now;
     volatile bool rng_scope_null_only = rng_null_only;
-    IQLOG("WAR_CREATE_CORE_DIRECT step=7 random-scope armed (CAS): saved=0x%lx null_only=%d fake=%p\n",
-          (unsigned long)saved_rng_scope, rng_null_only ? 1 : 0, (void*)g_fake_scope);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=7 random-scope armed (CAS): saved=0x%" PRIxPTR " null_only=%d fake=%p\n",
+          (uintptr_t)saved_rng_scope, rng_null_only ? 1 : 0, (void*)g_fake_scope);
 
     // Tighten watchdog from 8s → 4s so the engine call surfaces
     // its result within the IPC handler's 5s poll window (do_call_war_create_core
@@ -2103,12 +2104,12 @@ bool execute_war_create_core_intent(Intent* intent) {
             // engine call returns. A wedge between this line and step=7 returned
             // means the engine call itself is the wedge point, and the watchdog
             // must convert it into a timeout reject within 4s.
-            IQLOG("WAR_CREATE_CORE_DIRECT step=7 PRE_WCC_CALL: fn=0x%lx gs=0x%lx atk=0x%x def=0x%x clmt=0x%x cb=0x%lx params=%p date=0x%lx opt_titles=%p\n",
-                  (unsigned long)(bridge::game_fn(ck3::funcs::WAR_CREATE_CORE)),
-                  (unsigned long)game_state, atk_full, def_full, claimant_full,
-                  (unsigned long)cb_type_ptr,
+            IQLOG("WAR_CREATE_CORE_DIRECT step=7 PRE_WCC_CALL: fn=0x%" PRIxPTR " gs=0x%" PRIxPTR " atk=0x%x def=0x%x clmt=0x%x cb=0x%" PRIxPTR " params=%p date=0x%" PRIxPTR " opt_titles=%p\n",
+                  (uintptr_t)(bridge::game_fn(ck3::funcs::WAR_CREATE_CORE)),
+                  (uintptr_t)game_state, atk_full, def_full, claimant_full,
+                  (uintptr_t)cb_type_ptr,
                   (void*)cb_params_buf,
-                  (unsigned long)current_date_ptr,
+                  (uintptr_t)current_date_ptr,
                   opt_titles_arg);
             try {
                 // param_8 = opt_titles_vec (non-NULL): supplies the title list
@@ -2147,8 +2148,8 @@ bool execute_war_create_core_intent(Intent* intent) {
             } else {
                 try { name_gen(returned_war, game_state); } catch (...) {}
                 g_in_protected_region = false; watchdog_disarm();
-                IQLOG("WAR_CREATE_CORE_DIRECT step=7b name-gen done (war=0x%lx)\n",
-                      (unsigned long)returned_war);
+                IQLOG("WAR_CREATE_CORE_DIRECT step=7b name-gen done (war=0x%" PRIxPTR ")\n",
+                      (uintptr_t)returned_war);
             }
         }
     }
@@ -2158,8 +2159,8 @@ bool execute_war_create_core_intent(Intent* intent) {
         if (rng_scope_null_only) wcc_restore_latched_from_null();
         else                     restore_fake_random_scope(saved_rng_scope);
     }
-    IQLOG("WAR_CREATE_CORE_DIRECT step=7 returned: crashed=%d war_ptr=0x%lx\n",
-          crashed ? 1 : 0, (unsigned long)returned_war);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=7 returned: crashed=%d war_ptr=0x%" PRIxPTR "\n",
+          crashed ? 1 : 0, (uintptr_t)returned_war);
 
     if (crashed) {
         intent->rejected = true;
@@ -2639,8 +2640,8 @@ bool execute_scheme_intent(Intent* intent) {
                          : "scheme_not_owned_after_call");
     }
     IQLOG("scheme intent result: ok=%d null=%d scheme_id=%u confirmed=%u existing=%u "
-          "ret=0x%lx null_obj=0x%lx\n", ok ? 1 : 0, is_null ? 1 : 0, scheme_id, confirmed,
-          existing, (unsigned long)sp, (unsigned long)null_scheme);
+          "ret=0x%" PRIxPTR " null_obj=0x%" PRIxPTR "\n", ok ? 1 : 0, is_null ? 1 : 0, scheme_id, confirmed,
+          existing, (uintptr_t)sp, (uintptr_t)null_scheme);
     return ok;
 }
 

@@ -37,6 +37,7 @@
 #include "maa_currency.h"        // A tribal ruler buys men-at-arms with prestige
 
 #include <cmath>
+#include <cinttypes>
 #include <thread>
 #include <chrono>
 #include <unordered_set>
@@ -6060,7 +6061,7 @@ static uintptr_t find_council_type_obj(uintptr_t council_instance, uint32_t rule
 static uintptr_t scan_council_type_db_for_ruler(uint32_t ruler_id) {
     uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::COUNCIL_TYPE_DB);
     if (!db) {
-        if (g_logfile) { fprintf(g_logfile, "[CK3-Bridge] council_scan: DB ptr is null (global=0x%lx)\n", (unsigned long)ck3::globals::COUNCIL_TYPE_DB); fflush(g_logfile); }
+        if (g_logfile) { fprintf(g_logfile, "[CK3-Bridge] council_scan: DB ptr is null (global=0x%" PRIxPTR ")\n", (uintptr_t)ck3::globals::COUNCIL_TYPE_DB); fflush(g_logfile); }
         return 0;
     }
     uintptr_t table = safe_read<uintptr_t>(db + ck3::hash_map::TABLE_PTR);
@@ -10119,9 +10120,9 @@ bool do_query_valid_cbs(const char* params_json, std::string* out) {
     g_cb_query.state.store(1, std::memory_order_release);
     service_slots_if_game_thread();
 
-    ADLOG("query_valid_cbs: deferred query submitted: actor=%d target=%d submit_tick=%lu\n",
+    ADLOG("query_valid_cbs: deferred query submitted: actor=%d target=%d submit_tick=%" PRIu64 "\n",
           actor_id, target_id,
-          (unsigned long)g_cb_query.submit_tick.load(std::memory_order_relaxed));
+          (uint64_t)g_cb_query.submit_tick.load(std::memory_order_relaxed));
 
     // Wait for the drain to process it (up to ~3 seconds, polling every 50ms;
     // on the game thread it was processed at submit).
@@ -10192,11 +10193,11 @@ bool do_query_valid_cbs(const char* params_json, std::string* out) {
         classification = "unknown";
     }
 
-    ADLOG("query_valid_cbs: TIMEOUT final_state=%d classification=%s elapsed_ms=%lu "
-          "service_latency_ms=%lu service_duration_ms=%lu ticks_observed=%lu\n",
+    ADLOG("query_valid_cbs: TIMEOUT final_state=%d classification=%s elapsed_ms=%" PRIu64 " "
+          "service_latency_ms=%" PRIu64 " service_duration_ms=%" PRIu64 " ticks_observed=%" PRIu64 "\n",
           final_state, classification,
-          (unsigned long)elapsed_ms, (unsigned long)service_latency_ms,
-          (unsigned long)service_duration_ms, (unsigned long)ticks_observed);
+          (uint64_t)elapsed_ms, (uint64_t)service_latency_ms,
+          (uint64_t)service_duration_ms, (uint64_t)ticks_observed);
 
     ResponseBuilder r;
     r.begin_object();
@@ -14546,7 +14547,7 @@ bool do_query_cb_options(const char* params_json, std::string* out) {
     uintptr_t option_array_ptr = safe_read<uintptr_t>(idef + ck3::interaction_def::OPTION_ARRAY_PTR);
     int32_t option_count = safe_read<int32_t>(idef + ck3::interaction_def::OPTION_COUNT);
 
-    ADLOG("query_cb_options: idef=0x%lx option_array=0x%lx option_count=%d\n",
+    ADLOG("query_cb_options: idef=0x%" PRIxPTR " option_array=0x%" PRIxPTR " option_count=%d\n",
           idef, option_array_ptr, option_count);
 
     if (!option_array_ptr || !is_mapped(option_array_ptr) ||
@@ -14654,7 +14655,7 @@ bool do_query_cb_options(const char* params_json, std::string* out) {
     int32_t sel_count = safe_read<int32_t>(
         reinterpret_cast<uintptr_t>(cmd_buf) + ck3::interaction_ctx::OPTION_SELECTION_COUNT);
 
-    ADLOG("query_cb_options: selections_ptr=0x%lx sel_count=%d populated=%d\n",
+    ADLOG("query_cb_options: selections_ptr=0x%" PRIxPTR " sel_count=%d populated=%d\n",
           selections_ptr, sel_count, populated);
 
     // --- Build response ---
@@ -15152,7 +15153,7 @@ bool do_query_trait_db(const char* /*params_json*/, std::string* out) {
     int32_t max_id = safe_read<int32_t>(tdb + ck3::trait_db::ARRAY_COUNT);
     uintptr_t trait_table = safe_read<uintptr_t>(tdb + ck3::trait_db::ARRAY_PTR);
     if (!trait_table || max_id <= 0 || max_id > 1000) {
-        if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] query_trait_db: invalid table ptr=%lx count=%d\n",
+        if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] query_trait_db: invalid table ptr=%" PRIxPTR " count=%d\n",
                 trait_table, max_id);
         return false;
     }

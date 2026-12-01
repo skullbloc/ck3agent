@@ -24,6 +24,7 @@
 #include "ck3_offsets.h"
 
 #include <iterator>
+#include <cinttypes>
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -105,7 +106,7 @@ static uintptr_t resolve_pending_manager_singleton() {
     while (fgets(line, sizeof(line), f)) {
         uintptr_t start, end;
         char perms[8] = {};
-        int n = sscanf(line, "%lx-%lx %7s", &start, &end, perms);
+        int n = sscanf(line, "%" SCNxPTR "-%" SCNxPTR " %7s", &start, &end, perms);
         if (n < 3) continue;
         if (perms[0] != 'r' || perms[1] != 'w') continue;
 
@@ -163,11 +164,11 @@ static uintptr_t resolve_pending_manager_singleton() {
                             stats.rejected_bad_dbref++;
                         } else {
                             found = candidate;
-                            ADLOG("phase3_probes: resolved pending_mgr singleton at 0x%lx "
-                                  "(region %lx-%lx, scanned %lu regions / %lu MB)\n",
+                            ADLOG("phase3_probes: resolved pending_mgr singleton at 0x%" PRIxPTR " "
+                                  "(region %" PRIxPTR "-%" PRIxPTR ", scanned %" PRIu64 " regions / %" PRIu64 " MB)\n",
                                   candidate, start, end,
-                                  (unsigned long)stats.regions_scanned,
-                                  (unsigned long)(stats.bytes_scanned / (1024 * 1024)));
+                                  (uint64_t)stats.regions_scanned,
+                                  (uint64_t)(stats.bytes_scanned / (1024 * 1024)));
                             break;
                         }
                     }

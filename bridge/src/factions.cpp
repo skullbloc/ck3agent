@@ -54,6 +54,7 @@ static_assert(bridge::faction_demand::kChildCount == ck3::event_sys::OPTION_NAME
               "faction_demand.h kChildCount must equal event_sys::OPTION_NAME_CHILD_COUNT");
 
 #include <atomic>
+#include <cinttypes>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -781,7 +782,7 @@ bool do_dispatch_faction_intent(const char* params_json, std::string* response_o
 
     uint64_t tick = g_tick_id.load(std::memory_order_relaxed);
     char rid[64];
-    snprintf(rid, sizeof rid, "fac_%u_%lu_%u", actor_id, (unsigned long)tick, generate_rng() & 0xFFFF);
+    snprintf(rid, sizeof rid, "fac_%u_%" PRIu64 "_%u", actor_id, (uint64_t)tick, generate_rng() & 0xFFFF);
 
     Intent intent = {};
     intent.type = IntentType::FACTION;
@@ -1036,9 +1037,9 @@ void init_faction_demand_hook() {
     uintptr_t target = game_fn(ck3::event_sys::AI_PICK_EVENT_OPTION);
     g_orig_ai_pick = install_hook(target, reinterpret_cast<void*>(on_ai_pick_event_option));
     if (g_orig_ai_pick)
-        ADLOG("faction_demand_hook: installed at 0x%lx (records the demand letters of controlled characters)\n", target);
+        ADLOG("faction_demand_hook: installed at 0x%" PRIxPTR " (records the demand letters of controlled characters)\n", target);
     else
-        ADLOG("faction_demand_hook: FAILED to install at 0x%lx (set_faction_demand_response refuses)\n", target);
+        ADLOG("faction_demand_hook: FAILED to install at 0x%" PRIxPTR " (set_faction_demand_response refuses)\n", target);
 }
 
 // Once per daily tick on the game thread: the controlled characters the hook records for.

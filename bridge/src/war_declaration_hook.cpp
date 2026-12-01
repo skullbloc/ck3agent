@@ -17,6 +17,7 @@
 #include "war_side.h"      // a war's participant ids: the one reader of that layout
 
 #include <shared_mutex>
+#include <cinttypes>
 #include <deque>
 #include <unordered_set>
 #include <chrono>
@@ -225,7 +226,7 @@ void check_war_db_tick() {
         for (int i = 0; i < scan.new_war_count; i++) {
             g_known_war_ids.insert(scan.new_wars[i].war_id);
         }
-        ADLOG("war_monitor: initialized with %d active wars at tick=%lu\n",
+        ADLOG("war_monitor: initialized with %d active wars at tick=%" PRIu64 "\n",
               scan.active_count, tick);
         return;
     }
@@ -237,7 +238,7 @@ void check_war_db_tick() {
     }
 
     // New wars detected — read and log them
-    ADLOG("war_monitor: count change %d → %d (+%d new) at tick=%lu\n",
+    ADLOG("war_monitor: count change %d → %d (+%d new) at tick=%" PRIu64 "\n",
           g_last_active_count, scan.active_count, scan.new_war_count, tick);
 
     for (int i = 0; i < scan.new_war_count; i++) {
@@ -259,7 +260,7 @@ void check_war_db_tick() {
         // Log
         ADLOG("WAR DETECTED: war_id=%u attacker=%u(%s) defender=%u(%s) "
               "cb=%s(idx=%u) claimant=%u titles=%d name=\"%s\" "
-              "atk_participants=%d def_participants=%d tick=%lu\n",
+              "atk_participants=%d def_participants=%d tick=%" PRIu64 "\n",
               rec.war_id, rec.attacker_id, rec.attacker_name,
               rec.defender_id, rec.defender_name,
               rec.cb_type_name, rec.cb_type_index,
@@ -290,9 +291,9 @@ void init_war_declaration_hook() {
     // Just log that the monitor is ready. Actual initialization happens
     // on the first call to check_war_db_tick().
     ADLOG("war_monitor: WAR_DB count-change monitor ready "
-          "(WAR_DB=0x%lx, base=0x%lx)\n",
-          (unsigned long)ck3::globals::WAR_DB,
-          (unsigned long)g_base_addr);
+          "(WAR_DB=0x%" PRIxPTR ", base=0x%" PRIxPTR ")\n",
+          (uintptr_t)ck3::globals::WAR_DB,
+          (uintptr_t)g_base_addr);
 }
 
 // =============================================================================

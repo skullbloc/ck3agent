@@ -8,7 +8,7 @@ until the human stops you.
 
 | Tool | Kind | Use |
 |------|------|-----|
-| `observe` | read | once per cycle, first: standing, wars, factions, succession verdict, the personality axes, what changed. `depth="full"` adds the AI's evaluations; `depth="news"` answers only what changed since the last news read |
+| `observe` | read | once per cycle, first: standing, wars, factions, the succession verdict (under partition, the forecast `succession_plan` last computed, with its date), the personality axes, what changed. `depth="full"` adds the AI's evaluations; `depth="news"` answers only what changed since the last news read |
 | `inspect` | read | one subject in depth: `wars`, `war_score`, `succession`, `council`, `claims`, `factions`, `vassals`, `laws`, `schemes`, `pending`, ... |
 | `query` | read | one `domain` or up to 5 `domains`: `realm`, `faction_threat`, `neighbors`, `event_log`, `characters`, ... |
 | `discover` | read | validate before acting: `interactions`, `decisions`, `acceptance`, `valid_cbs_strict`, `targets`, ... |
@@ -138,8 +138,9 @@ across the game).
 - Survive first. High stress, a faction above 80 % of your power, and no heir are emergencies; expansion waits.
 - Partition follows the number of eligible heirs, not realm size.
   `succession_plan` is the verdict (`outcome`: intact, splits with the `breaker`, or
-  undetermined; `passes_intact` true/false/null); `observe` states the same one. It
-  checks every kingdom and empire you hold (`crown_titles`), and covers only the titles
+  undetermined; `passes_intact` true/false/null; `partition_verdict` on page one).
+  Under partition, `observe` shows the whole-realm forecast `succession_plan` last
+  computed, with its date, or says it is unread: call `succession_plan` for a current one. It checks every kingdom and empire you hold (`crown_titles`), and covers only the titles
   held when it was read (`scope`): read it again after you create or gain a title.
 - A bold posture does not make the AI declare the war you want. Take it from
   `plan_war` and call `declare_war`.

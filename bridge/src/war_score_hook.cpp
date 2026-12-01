@@ -22,6 +22,7 @@
 #include "world_epoch.h"
 
 #include <shared_mutex>
+#include <cinttypes>
 #include <unordered_map>
 
 namespace bridge {
@@ -661,10 +662,10 @@ void init_war_score_hook() {
     g_orig_war_score_update = install_hook(target, reinterpret_cast<void*>(on_war_score_update));
 
     if (g_orig_war_score_update) {
-        ADLOG("war_score_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("war_score_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_war_score_update);
     } else {
-        ADLOG("war_score_hook: FAILED to install at 0x%lx\n", target);
+        ADLOG("war_score_hook: FAILED to install at 0x%" PRIxPTR "\n", target);
     }
 }
 

@@ -48,6 +48,9 @@ LOG_ONLY_HELPERS = {
 PTR_ARG = re.compile(r"reinterpret_cast<\s*(?:uintptr_t|unsigned long|uint64_t)\s*>|"
                      r"\b\w*(?:ptr|addr)\w*\b|\b(?:mgr|lobby|idef|entry|tpl|g_base\w*)\b")
 HEX_CONV = re.compile(r"%#?0?\d*(?:l|ll|j|z)?[xX]")
+# A hex conversion spelled with <cinttypes> (the Windows-portable form): the
+# literal ends in "%" and the macro follows it, so the literal alone shows no "x".
+HEX_MACRO_AFTER = re.compile(r"\s*(?:PRI|SCN)[xX]\w*\b")
 
 
 def strip_comments(src: str) -> str:
@@ -113,6 +116,10 @@ def call_text(text: str, open_paren: int) -> str:
 
 def scan(rel: str, src: str) -> list[str]:
     text = drop_debug_blocks(strip_comments(src))
+    # Parens are matched with every literal's contents blanked (same length): a
+    # "(" inside a format string is not a call, and a format split around a
+    # <cinttypes> macro puts its later pieces after one.
+    code = cpp_strip.strip(text)
     bad = []
 
     def line(p: int) -> int:
@@ -124,17 +131,17 @@ def scan(rel: str, src: str) -> list[str]:
     for m in re.finditer(r"\.value_(?:u?int\w*|hex|double)\(\s*(?:\([^()]*\)\s*)?"
                          r"(reinterpret_cast<[^>]*>|[\w.>-]*(?:ptr|addr)\w*\s*\))", text):
         bad.append(f"{rel}:{line(m.start())}: R4 a pointer-named value emitted as a number")
-    for start, _end, body, kind in literals(text):
+    for start, end, body, kind in literals(text):
         raw = kind == "raw_string"
         keys = re.findall(r'"([A-Za-z_]\w*)"\s*:' if raw else r'\\"([A-Za-z_][\w]*)\\"\s*:', body)
         for k in keys:
             if ADDR_KEY.search(k) and not k.endswith("rva"):
                 bad.append(f"{rel}:{line(start)}: R1 raw reply key \"{k}\" names an address")
         has_p = "%p" in body
-        has_hex = bool(HEX_CONV.search(body))
+        has_hex = bool(HEX_CONV.search(body)) or bool(HEX_MACRO_AFTER.match(text, end))
         if not (has_p or has_hex):
             continue
-        name, op = enclosing_call(text, start)
+        name, op = enclosing_call(code, start)
         if LOGGER.match(name or ""):
             continue
         if has_p:
@@ -181,6 +188,7 @@ SELFTEST_BAD = {
     "%p in snprintf": 'snprintf(buf, sizeof buf, "template=%p", tpl);',
     "hex of ptr": 'snprintf(h, sizeof h, "0x%lx", reinterpret_cast<uintptr_t>(lobby));',
     "hex of mgr": 'snprintf(h, sizeof h, "0x%lx", mgr);',
+    "hex of mgr via PRIxPTR": 'snprintf(h, sizeof h, "0x%" PRIxPTR, mgr);',
     "number of ptr": 'r.key("x"); r.value_uint(reinterpret_cast<uintptr_t>(obj));',
     "raw string key": 'snprintf(b, sizeof b, R"({"error":"x","option_array_ptr":"%d"})", n);',
     # The scan stays in phase across a raw string holding a quote, and across a
@@ -198,6 +206,8 @@ SELFTEST_GOOD = {
     "log %p": 'fprintf(g_logfile, "x=%p\\n", p);',
     "macro log": 'ADLOG("obj=%p tier=%d\\n", (void*)o, t);',
     "offset hex": 'snprintf(off, sizeof off, "0x%04x", s.offset);',
+    "PRIxPTR in a log": 'ADLOG("mgr=0x%" PRIxPTR "\\n", mgr);',
+    "split log with a paren": 'ADLOG("f(m=0x%" PRIxPTR ", c=%p)\\n", m, c);',
     "rva key": 'r.key("vtable_rva"); r.value_string(h);',
     "debug gated": '#ifdef CK3_BRIDGE_DEBUG_VERBS\nr.key("war_ptr");\n#endif',
     "comment": '// r.key("entry_ptr");',

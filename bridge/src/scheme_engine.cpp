@@ -270,7 +270,7 @@ namespace {
 // 9238, 10 refused targets) held an empty text (+0x10), an empty loc key (+0x30)
 // and no lines object (+0x08) for every failing statement, and every leaf entry
 // was empty as well: the game renders a trigger's words later, from the trigger
-// itself, not into the description (evidence/l14/s4). So the sink answers false
+// itself, not into the description. So the sink answers false
 // (no description is built) and a trigger row says the game gives no detail. The
 // script place (block, trigger, file, line) is not reported: no player reads a
 // script file.

@@ -22,6 +22,7 @@
 #include "world_epoch.h"
 
 #include <chrono>
+#include <cinttypes>
 
 namespace bridge {
 
@@ -162,10 +163,10 @@ void init_war_history_hook() {
     uintptr_t target = bridge::game_fn(ck3::funcs::WAR_END_CORE);
     g_orig_war_end = install_hook(target, reinterpret_cast<void*>(on_war_end));
     if (g_orig_war_end) {
-        ADLOG("war_history_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("war_history_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_war_end);
     } else {
-        ADLOG("war_history_hook: FAILED to install at 0x%lx\n", target);
+        ADLOG("war_history_hook: FAILED to install at 0x%" PRIxPTR "\n", target);
     }
 }
 

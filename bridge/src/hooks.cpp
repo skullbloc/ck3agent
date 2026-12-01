@@ -11,6 +11,7 @@
 #include "ck3_compiler.h"   // CK3_PRINTF_FMT (cl.exe has no __attribute__)
 
 #include <cerrno>
+#include <cinttypes>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -172,7 +173,7 @@ static uint8_t* alloc_rwx_near(uintptr_t target, size_t size) {
     }
 
     // Fallback: let the OS pick (RIP-relative fixups may fail for distant targets)
-    hlog("[CK3-Bridge] WARNING: Could not allocate trampoline pool near 0x%lx, using fallback\n",
+    hlog("[CK3-Bridge] WARNING: Could not allocate trampoline pool near 0x%" PRIxPTR ", using fallback\n",
             target);
     void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC,
                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -189,7 +190,7 @@ uint8_t* alloc_trampoline_slot() {
         // Fill with INT3 for safety
         memset(g_trampoline_pool, 0xCC, POOL_SIZE);
         g_trampoline_next_slot = 0;
-        hlog("[CK3-Bridge] Trampoline pool at %p (base 0x%lx, delta %ld)\n",
+        hlog("[CK3-Bridge] Trampoline pool at %p (base 0x%" PRIxPTR ", delta %ld)\n",
                 g_trampoline_pool, g_base_addr,
                 (long)(reinterpret_cast<intptr_t>(g_trampoline_pool) - (intptr_t)g_base_addr));
     }
@@ -312,7 +313,7 @@ void* install_hook(uintptr_t target_addr, void* hook_fn) {
     size_t endbr64_skip = 0;
     if (code[0] == 0xF3 && code[1] == 0x0F && code[2] == 0x1E && code[3] == 0xFA) {
         endbr64_skip = 4;
-        hlog("[CK3-Bridge] ENDBR64 detected at 0x%lx, skipping 4 bytes for instruction stealing\n",
+        hlog("[CK3-Bridge] ENDBR64 detected at 0x%" PRIxPTR ", skipping 4 bytes for instruction stealing\n",
                 target_addr);
     }
 
@@ -339,7 +340,7 @@ void* install_hook(uintptr_t target_addr, void* hook_fn) {
 
     while (steal_total < steal_needed) {
         if (insn_count >= 16) {
-            hlog("[CK3-Bridge] ERROR: Too many instructions in prologue at 0x%lx\n",
+            hlog("[CK3-Bridge] ERROR: Too many instructions in prologue at 0x%" PRIxPTR "\n",
                     target_addr);
             return nullptr;
         }
@@ -347,7 +348,7 @@ void* install_hook(uintptr_t target_addr, void* hook_fn) {
         InsnInfo info = decode_insn(steal_code + steal_total);
 
         if (info.length == 0) {
-            hlog("[CK3-Bridge] ERROR: Unrecognized instruction at 0x%lx + %zu "
+            hlog("[CK3-Bridge] ERROR: Unrecognized instruction at 0x%" PRIxPTR " + %zu "
                     "(byte: 0x%02x). Refusing to hook.\n",
                     steal_addr, steal_total, steal_code[steal_total]);
             return nullptr;
@@ -360,7 +361,7 @@ void* install_hook(uintptr_t target_addr, void* hook_fn) {
         steal_total += info.length;
 
         if (steal_total > MAX_STOLEN_BYTES) {
-            hlog("[CK3-Bridge] ERROR: Prologue at 0x%lx requires copying %zu bytes "
+            hlog("[CK3-Bridge] ERROR: Prologue at 0x%" PRIxPTR " requires copying %zu bytes "
                     "(max %zu). Refusing to hook.\n",
                     target_addr, steal_total, MAX_STOLEN_BYTES);
             return nullptr;
@@ -371,7 +372,7 @@ void* install_hook(uintptr_t target_addr, void* hook_fn) {
     size_t total = endbr64_skip + steal_total;
 
     // Log what we're doing
-    hlog("[CK3-Bridge] Hooking 0x%lx: overwriting %zu bytes (%zu ENDBR64 + %zu stolen in %zu instructions)\n",
+    hlog("[CK3-Bridge] Hooking 0x%" PRIxPTR ": overwriting %zu bytes (%zu ENDBR64 + %zu stolen in %zu instructions)\n",
             target_addr, total, endbr64_skip, steal_total, insn_count);
 
     // Hex dump of stolen prologue for debugging
@@ -458,16 +459,16 @@ void* install_hook(uintptr_t target_addr, void* hook_fn) {
                 uintptr_t new_insn_end = reinterpret_cast<uintptr_t>(trampoline) + tramp_offset + new_insn_len;
                 int64_t new_disp64 = (int64_t)abs_target - (int64_t)new_insn_end;
                 if (new_disp64 < INT32_MIN || new_disp64 > INT32_MAX) {
-                    hlog("[CK3-Bridge] ERROR: Jcc rel8->rel32 expansion at 0x%lx + %zu: "
-                            "displacement 0x%lx out of int32 range\n",
-                            target_addr, si.src_offset, (unsigned long)new_disp64);
+                    hlog("[CK3-Bridge] ERROR: Jcc rel8->rel32 expansion at 0x%" PRIxPTR " + %zu: "
+                            "displacement 0x%" PRIxPTR " out of int32 range\n",
+                            target_addr, si.src_offset, (uintptr_t)new_disp64);
                     return nullptr;
                 }
                 int32_t new_disp = static_cast<int32_t>(new_disp64);
                 memcpy(trampoline + wo + 2, &new_disp, 4);
                 tramp_offset += new_insn_len;
-                hlog("[CK3-Bridge]   Relocated Jcc rel8 -> Jcc rel32 at +%zu (target 0x%lx)\n",
-                        si.src_offset, (unsigned long)abs_target);
+                hlog("[CK3-Bridge]   Relocated Jcc rel8 -> Jcc rel32 at +%zu (target 0x%" PRIxPTR ")\n",
+                        si.src_offset, (uintptr_t)abs_target);
 
             } else if (opcode_byte == 0xEB) {
                 // Short JMP rel8 -> JMP rel32 (0xE9 XX XX XX XX)
@@ -548,18 +549,18 @@ void* install_hook(uintptr_t target_addr, void* hook_fn) {
                 int64_t new_disp64 = (int64_t)abs_target - (int64_t)new_insn_end;
 
                 if (new_disp64 < INT32_MIN || new_disp64 > INT32_MAX) {
-                    hlog("[CK3-Bridge] ERROR: RIP-relative fixup at 0x%lx + %zu: "
-                            "new displacement 0x%lx exceeds int32 range\n",
-                            target_addr, si.src_offset, (unsigned long)new_disp64);
+                    hlog("[CK3-Bridge] ERROR: RIP-relative fixup at 0x%" PRIxPTR " + %zu: "
+                            "new displacement 0x%" PRIxPTR " exceeds int32 range\n",
+                            target_addr, si.src_offset, (uintptr_t)new_disp64);
                     return nullptr;
                 }
 
                 int32_t new_disp = static_cast<int32_t>(new_disp64);
                 memcpy(trampoline + tramp_offset + si.info.rip_disp_offset, &new_disp, 4);
 
-                hlog("[CK3-Bridge]   Relocated RIP-relative at +%zu (disp 0x%x -> 0x%x, target 0x%lx)\n",
+                hlog("[CK3-Bridge]   Relocated RIP-relative at +%zu (disp 0x%x -> 0x%x, target 0x%" PRIxPTR ")\n",
                         si.src_offset, (unsigned)orig_disp, (unsigned)new_disp,
-                        (unsigned long)abs_target);
+                        (uintptr_t)abs_target);
             }
 
             tramp_offset += si.info.length;

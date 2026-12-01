@@ -160,7 +160,7 @@ Sections:
 
 Used by the research tree's dump-driven CLI (which adds the
 core-dump sections) and ck3agent/server/test_inline_safety_static.py (the
-`mise run test` gate). Ships in the public export: no host path here.
+test suite). Ships in the public export: no host path here.
 """
 from __future__ import annotations
 

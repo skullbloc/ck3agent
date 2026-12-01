@@ -14,6 +14,7 @@
 // and is NOT changed here; flagged, not fixed. No allocation,
 // no locks, caller-owned buffer.
 #include <cstdio>
+#include <cinttypes>
 #include <cstddef>
 #include <cstdint>
 #include <ucontext.h>
@@ -32,13 +33,13 @@ inline const char* format_fault_site(char* buf, size_t n,
                                      const void* rip, uintptr_t base) {
     if (rip != nullptr && base != 0) {
         const uintptr_t off = reinterpret_cast<uintptr_t>(rip) - base;
-        snprintf(buf, n, "rip=%p rip_off=0x%lx Ghidra ~0x%lx base=0x%lx",
-                 rip, (unsigned long)off,
-                 (unsigned long)(off + kGhidraImageBias), (unsigned long)base);
+        snprintf(buf, n, "rip=%p rip_off=0x%" PRIxPTR " Ghidra ~0x%" PRIxPTR " base=0x%" PRIxPTR,
+                 rip, (uintptr_t)off,
+                 (uintptr_t)(off + kGhidraImageBias), (uintptr_t)base);
     } else {
         snprintf(buf, n,
-                 "rip=%p rip_off=UNRESOLVED Ghidra=UNRESOLVED base=0x%lx (%s)",
-                 rip, (unsigned long)base,
+                 "rip=%p rip_off=UNRESOLVED Ghidra=UNRESOLVED base=0x%" PRIxPTR " (%s)",
+                 rip, (uintptr_t)base,
                  rip == nullptr ? "no ucontext" : "base address unknown");
     }
     return buf;
@@ -122,35 +123,35 @@ inline const char* format_frame_word(char* buf, size_t n, uintptr_t rsp,
                                      bool (*probe)(uintptr_t, void*, size_t),
                                      uintptr_t base, uintptr_t image_end) {
     if (!rsp || !probe) {
-        snprintf(buf, n, "rsp=0x%lx [rsp]=UNREADABLE (no rsp or no probe)",
-                 (unsigned long)rsp);
+        snprintf(buf, n, "rsp=0x%" PRIxPTR " [rsp]=UNREADABLE (no rsp or no probe)",
+                 (uintptr_t)rsp);
         return buf;
     }
     uintptr_t word = 0;
     if (!probe(rsp, &word, sizeof word)) {
-        snprintf(buf, n, "rsp=0x%lx [rsp]=UNREADABLE (probe refused)",
-                 (unsigned long)rsp);
+        snprintf(buf, n, "rsp=0x%" PRIxPTR " [rsp]=UNREADABLE (probe refused)",
+                 (uintptr_t)rsp);
         return buf;
     }
     bool assumed = false;
     if (fault_word_in_image(word, base, image_end, &assumed)) {
         snprintf(buf, n,
-                 "rsp=0x%lx [rsp]=0x%lx [rsp]_off=0x%lx Ghidra ~0x%lx "
+                 "rsp=0x%" PRIxPTR " [rsp]=0x%" PRIxPTR " [rsp]_off=0x%" PRIxPTR " Ghidra ~0x%" PRIxPTR " "
                  "(AT A FUNCTION ENTRY THIS IS THE RETURN ADDRESS; elsewhere a "
                  "frame word)%s",
-                 (unsigned long)rsp, (unsigned long)word,
-                 (unsigned long)(word - base),
-                 (unsigned long)(word - base + kGhidraImageBias),
+                 (uintptr_t)rsp, (uintptr_t)word,
+                 (uintptr_t)(word - base),
+                 (uintptr_t)(word - base + kGhidraImageBias),
                  assumed ? " (extent assumed)" : "");
     } else {
         // The rule, BOTH ends: a value below the base or beyond the image
         // end is not an offset into it, so the subtraction is refused rather
         // than rendered.
         snprintf(buf, n,
-                 "rsp=0x%lx [rsp]=0x%lx [rsp]_off=UNRESOLVED (outside the image "
-                 "at base=0x%lx end=0x%lx%s)",
-                 (unsigned long)rsp, (unsigned long)word, (unsigned long)base,
-                 (unsigned long)(image_end > base ? image_end : base + kAssumedImageSpan),
+                 "rsp=0x%" PRIxPTR " [rsp]=0x%" PRIxPTR " [rsp]_off=UNRESOLVED (outside the image "
+                 "at base=0x%" PRIxPTR " end=0x%" PRIxPTR "%s)",
+                 (uintptr_t)rsp, (uintptr_t)word, (uintptr_t)base,
+                 (uintptr_t)(image_end > base ? image_end : base + kAssumedImageSpan),
                  assumed ? ", extent assumed" : "");
     }
     return buf;
@@ -203,10 +204,10 @@ inline const char* format_stack_ladder(char* buf, size_t n, uintptr_t rsp,
     }
     bool assumed_hdr = false;
     fault_word_in_image(base, base, image_end, &assumed_hdr);
-    put("ladder(rsp=0x%lx, %u words, image [0x%lx,0x%lx)%s; in-image words are "
+    put("ladder(rsp=0x%" PRIxPTR ", %u words, image [0x%" PRIxPTR ",0x%" PRIxPTR ")%s; in-image words are "
         "RETURN-ADDRESS CANDIDATES):",
-        (unsigned long)rsp, (unsigned)kStackLadderWords, (unsigned long)base,
-        (unsigned long)(image_end > base ? image_end : base + kAssumedImageSpan),
+        (uintptr_t)rsp, (unsigned)kStackLadderWords, (uintptr_t)base,
+        (uintptr_t)(image_end > base ? image_end : base + kAssumedImageSpan),
         assumed_hdr ? " (extent assumed)" : "");
     for (size_t k = 0; k < kStackLadderWords; ++k) {
         const uintptr_t addr = rsp + k * sizeof(uintptr_t);
@@ -216,13 +217,13 @@ inline const char* format_stack_ladder(char* buf, size_t n, uintptr_t rsp,
             continue;                         // the NEXT slot is still probed
         }
         if (fault_word_in_image(word, base, image_end, nullptr)) {
-            put(" [rsp+0x%02lx]=0x%lx off=0x%lx ~0x%lx",
-                (unsigned long)(k * sizeof(uintptr_t)), (unsigned long)word,
-                (unsigned long)(word - base),
-                (unsigned long)(word - base + kGhidraImageBias));
+            put(" [rsp+0x%02lx]=0x%" PRIxPTR " off=0x%" PRIxPTR " ~0x%" PRIxPTR,
+                (unsigned long)(k * sizeof(uintptr_t)), (uintptr_t)word,
+                (uintptr_t)(word - base),
+                (uintptr_t)(word - base + kGhidraImageBias));
         } else {
-            put(" [rsp+0x%02lx]=0x%lx off=UNRESOLVED",
-                (unsigned long)(k * sizeof(uintptr_t)), (unsigned long)word);
+            put(" [rsp+0x%02lx]=0x%" PRIxPTR " off=UNRESOLVED",
+                (unsigned long)(k * sizeof(uintptr_t)), (uintptr_t)word);
         }
     }
     return buf;

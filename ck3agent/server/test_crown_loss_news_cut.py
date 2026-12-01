@@ -41,9 +41,9 @@ def _base(module: str):
                        capture_output=True, text=True)
     if r.returncode != 0:
         pytest.skip("the base commit is not in this clone")
-    p = Path(os.environ.get("TMPDIR", "/tmp")) / f"{module}_tk41base_{os.getpid()}.py"
+    p = Path(os.environ.get("TMPDIR", "/tmp")) / f"{module}_base_{os.getpid()}.py"
     p.write_text(r.stdout)
-    spec = importlib.util.spec_from_file_location(f"{module}_tk41base", p)
+    spec = importlib.util.spec_from_file_location(f"{module}_base", p)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     p.unlink()
