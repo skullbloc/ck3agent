@@ -29,6 +29,7 @@
 #include "init_order.h"   // CK3_EARLY_INIT
 
 #include <algorithm>
+#include <cinttypes>
 #include <atomic>
 #include <mutex>
 #include <shared_mutex>
@@ -127,10 +128,10 @@ void init_council_suppress_hook() {
     uintptr_t target = bridge::game_fn(ck3::funcs::AI_COUNCIL_TASK_SELECT_FOR_POSITION);
     g_orig_council_select = install_hook(target, reinterpret_cast<void*>(on_council_select));
     if (g_orig_council_select) {
-        ADLOG("council_pin_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("council_pin_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_council_select);
     } else {
-        ADLOG("council_pin_hook: FAILED to install at 0x%lx "
+        ADLOG("council_pin_hook: FAILED to install at 0x%" PRIxPTR " "
               "(no seat's council task is held; native behaviour unchanged)\n", target);
     }
 }

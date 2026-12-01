@@ -43,3 +43,17 @@ def _zero_drain_schedule(request, monkeypatch):
                         tuple(0.0 for _ in redesign.DRAIN_SCHEDULE_S))
     monkeypatch.setattr(redesign, "WORLD_POLL_INTERVAL_S", 0.0)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _fresh_forecast_cache():
+    """Each test starts with no whole-realm partition forecast kept (redesign._FORECAST_CACHE): a kept forecast of
+    another test's realm with the same ruler, date and heirs would stand in for this test's reads."""
+    try:
+        import redesign
+    except Exception:                       # noqa: BLE001
+        yield
+        return
+    redesign._FORECAST_CACHE.clear()
+    yield
+    redesign._FORECAST_CACHE.clear()

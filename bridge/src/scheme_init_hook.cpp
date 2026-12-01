@@ -15,6 +15,7 @@
 #include "name_tables.h"   // recorded_or_cached_name
 
 #include <shared_mutex>
+#include <cinttypes>
 #include <deque>
 #include <map>
 #include <chrono>
@@ -244,11 +245,11 @@ static void* on_create_active_scheme(void* scheme_mgr, void* scheme_type,
                     // Logged on the first sighting of a type and whenever the
                     // contract/artifact case flips: the live witness for the
                     // finding's claim that engine murders pass the null objects.
-                    if (changed) ADLOG("scheme_init_hook: arg template type=%s p5=0x%lx "
-                          "p6=0x%lx null_contract=0x%lx null_artifact=0x%lx null_args=%d "
+                    if (changed) ADLOG("scheme_init_hook: arg template type=%s p5=0x%" PRIxPTR " "
+                          "p6=0x%" PRIxPTR " null_contract=0x%" PRIxPTR " null_artifact=0x%" PRIxPTR " null_args=%d "
                           "null_seen=%u real_seen=%u\n", type_name.c_str(),
-                          (unsigned long)param5, (unsigned long)param6,
-                          (unsigned long)null_c, (unsigned long)null_a,
+                          (uintptr_t)param5, (uintptr_t)param6,
+                          (uintptr_t)null_c, (uintptr_t)null_a,
                           null_args ? 1 : 0, null_seen, real_seen);
                 }
             }
@@ -295,7 +296,7 @@ static void* on_create_active_scheme(void* scheme_mgr, void* scheme_type,
 
         // Log to bridge log
         if (g_trace) ADLOG("SCHEME INITIATED: id=%u type=%s owner=%u(%s) target_type=%d "
-              "target=%u(%s) progress=%d/%d secrecy=%d agents=%d tick=%lu\n",
+              "target=%u(%s) progress=%d/%d secrecy=%d agents=%d tick=%" PRIu64 "\n",
               rec.scheme_id, rec.scheme_type_name,
               rec.owner_id, rec.owner_name,
               rec.target_type, rec.target_ref, rec.target_name,
@@ -321,10 +322,10 @@ void init_scheme_init_hook() {
         reinterpret_cast<void*>(on_create_active_scheme));
 
     if (g_orig_create_active_scheme) {
-        ADLOG("scheme_init_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("scheme_init_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_create_active_scheme);
     } else {
-        ADLOG("scheme_init_hook: FAILED to install at 0x%lx\n", target);
+        ADLOG("scheme_init_hook: FAILED to install at 0x%" PRIxPTR "\n", target);
     }
 }
 

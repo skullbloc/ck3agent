@@ -211,7 +211,10 @@ def test_1_the_goal_row_names_the_chain_duchy_the_law_creates_for_a_son_who_leav
     ad = run(R.goal_death_forecast(_munster_gw(), MURCHAD, _goal_row()))
     (leave,) = ad["leaves_realm"]
     assert leave == {"to": DONNCHAD, "name": "Donnchad", "takes": "d_ulster", "created_by_the_law": True,
-                     "counties": {"in_your_realm": 3, "of": 3}, "county_keys": ["c_ulster", "c_oriel", "c_ailech"]}
+                     # this double answers no verbose county list: the development is said unread, never 0
+                     "counties": {"in_your_realm": 3, "of": 3, "development": None, "development_unread":
+                                  "the title's counties were not listed (query_dejure_progress verbose)"},
+                     "county_keys": ["c_ulster", "c_oriel", "c_ailech"]}
     assert ad["price_after"]["price"] == 425.0 and ad["ruler"]["age"] == 47 and ad["ruler"]["act_now"] is False
     levers = {x["lever"] for x in ad["levers"]}
     assert {"disinherit", "vows"} <= levers

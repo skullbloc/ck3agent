@@ -36,10 +36,10 @@ TITLE_REF = ("A title argument (title_id, cb_title_id, target_title_id, location
 
 OBSERVE = (
     "Your situation, first every cycle. brief: de_jure (your held titles' de-jure county counts; "
-    "next_title: the title above them and every requirement to create it), standing (gold, debt, stress, strongest faction %, succession ETA, "
-    "at_war), wars (each war, your side, war_score when the game has computed it), money, military "
-    "(strength, levies, men-at-arms), liege, council (seat, holder, task), succession (the verdict "
-    "succession_plan gives), posture (the personality genome), news (what changed since your last "
+    "next_title: the title above and every requirement to create it), standing (gold, debt, stress, strongest faction %, succession ETA, "
+    "at_war), wars (each war, your side, war_score once computed), money, military "
+    "(strength, levies, men-at-arms), liege, council (seat, holder, task), succession (verdict; "
+    "partition: succession_plan's last forecast, dated), posture (personality genome), news (what changed since your last "
     "observe: claims, wars started and ended, schemes ended, titles gained and lost, ruler, liege, "
     "heir and council changes, fabrication, wars at we_win, purse moves (what priced them), "
     "idle (what nothing uses), each with a `next` call; offers are incoming_proposals when served), "
@@ -163,12 +163,11 @@ CBS = (
     "(invalid_by_gate), whole with include_invalid.")
 
 SUCCESSION_PLAN = (
-    "Will your realm pass to your heir intact? outcome intact, splits (breaker: the heir who takes "
-    "titles away) or undetermined (undetermined_reason); partition_forecast: who takes land (your "
-    "eligible children) and whose share leaves the realm; the per-title map; death_estimate from "
-    "health; levers with do calls: take_out_of_split (a son's vows or disinheritance, priced, the "
-    "forecast after), designate_heir, disinherit, grant_title, revoke, title_law, marriage. "
-    "observe's succession block is the same verdict.")
+    "Will your realm pass to your heir intact? outcome intact, splits (breaker: the heir taking "
+    "titles) or undetermined (undetermined_reason); partition_verdict (page one): each younger "
+    "heir's fate, titles he may take, land at least; partition_forecast: detail; the per-title map; death_estimate from health; levers (do calls): take_out_of_split (a "
+    "son's vows or disinheritance, priced, forecast after), designate_heir, disinherit, grant_title, "
+    "revoke, title_law, marriage. observe shows the last forecast, dated.")
 
 SET_PHASE = (
     "Write a named posture: every personality axis of the phase's genome (the phase description "

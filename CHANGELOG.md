@@ -1,7 +1,82 @@
 # Changelog
 
-All notable changes to ck3agent. Versions are calendar-based
-(`YYYY.MM.PATCH`); the git tag is the version with a `v` prefix.
+All notable changes to ck3agent. Versions are `YEAR.SERIES.PATCH`: the year,
+a release-series number that does not track the month (the 2026.12 series
+was released in November 2026), and a patch number; the git tag is the
+version with a `v` prefix.
+
+## 2026.12.13 — 2026-11-30
+
+The confederate-partition forecast of `succession_plan` is rebuilt. It is
+checked against four recorded deaths of rulers under confederate partition:
+three kings, and a queen at whose death a younger son left the realm with a
+kingdom the succession law created, although every read before the death
+said he would stay. The tools are the same thirteen. The bridge's behaviour
+is unchanged; its Windows log lines changed format (below).
+
+**The partition forecast (`succession_plan`)**
+
+* **The verdict on page one.** `succession_plan` carries
+  `partition_verdict` on its first page: for each younger heir his `fate`,
+  the titles he `may_take`, the land he would take at least, the dead
+  children's lines no read places, and the realm-level bottom line. The
+  detail (`tier_search`, `tier_titles`, the rule) may page.
+* **No title per son unless only one fits.** This replaces 2026.12.12's
+  "the partition forecast says which son takes which title". A son is named a
+  title (`takes_title`) only when it is the one title of your tier left and
+  he the one heir who may take it; otherwise `takes_title` is null and
+  `may_take` lists the titles he may be given. `takes` is title ids
+  everywhere: the game's per-title heir reads of today, which the game's
+  split at the death may not follow.
+* **Land is a floor.** A son's `land` and the realm's `leaves_on_death` give
+  `counties_at_least` / `development_at_least`: your realm's land inside the
+  titles that leave (a son's: inside the smallest title he can count on,
+  else the smallest he may take). A leaving heir also takes land outside his
+  title, and how much is not read, so no upper end is stated; the why gives
+  the recorded overshoot, and the one recorded death where a leaving heir
+  took fewer.
+* **The search covers the realm.** The titles of your tier the law may
+  create are searched from every county of your realm (a census of its
+  counties where your own titles do not reach them), at every tier, not only
+  a duke's de jure siblings. A son past the titles found is `stays_vassal`
+  only on a complete search; a partial or unread search gives
+  `may_leave_realm` with `tier_search` saying what was not covered.
+* **Creation classes by observed share.** A kingdom the law may create is
+  classed by the shares of its counties your realm held at recorded deaths:
+  `created` (likely) at 6/17 and above, `not_expected` at 5/17 and below
+  (still listed with its share), `may_be_created` between; compared as
+  fractions, and `share_pct` shows enough decimals that one shown share never
+  carries two classes. A duchy or an empire keeps the game's creation share.
+* **Dead children's lines.** A dead child's line is read (his children); its
+  heir takes a title where the game's heir read lists him, and otherwise
+  each title of the tier says it may go to that line.
+* **`observe` no longer runs the whole-realm search.** Its succession block
+  shows the forecast `succession_plan` last computed for the same ruler,
+  realm county count and heirs, with its date, or says it is unread and names
+  `succession_plan`. `succession_plan` reuses its forecast on the same game
+  date and reports the bridge reads it made.
+
+**Bridge**
+
+* **Windows log lines print 64-bit values whole.** The bridge's log formats
+  use the `<cinttypes>` conversions (`PRIxPTR`, `PRIx64`, `PRIu64`), so a
+  Windows build logs an address or a 64-bit count in full where it logged
+  the low 32 bits (`base=0x40000000` for `0x140000000`); a narrowing
+  conversion is a build error on the Windows targets. The Linux library's
+  code and data are unchanged; only its build timestamp differs.
+
+**Launch**
+
+* **A Steam client that has exited no longer crashes the game.** When
+  `~/.steam` names no running Steam (its `SteamPID` and `steam.pid` are not a
+  live Steam process), `ck3agent launch` starts the game with its own empty
+  home directory under `$XDG_STATE_HOME/ck3agent/home`, so the game's Steam
+  library does not attach to the dead client and the game does not crash on
+  start. Settings, data and caches stay where they were (`XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `XDG_CACHE_HOME` are pinned to what your home implied), and
+  the launch record names the home used (`game_home`). With Steam running, or
+  no `~/.steam`, nothing changes. Nothing under `~/.steam` or `/dev/shm` is
+  written.
 
 ## 2026.12.12 — 2026-11-27
 

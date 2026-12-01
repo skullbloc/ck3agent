@@ -29,8 +29,9 @@ The rule as this module states it (grades in the findings):
     common/laws/_laws.info:271-276): a younger son given a created duchy ranks with his
     brother and leaves; one given only counties stays as a vassal.
 
-What it does not decide (said in the reply, never guessed): which titles each heir gets
-beyond the primary title, and whether a DEAD younger child's line takes a share.
+What it does not decide (said in the reply, never guessed): which title of the primary tier each younger heir gets
+(a son's verdict is a fate and a set of titles he may take; only the realm-level total is stated), and, where the
+game's heir read does not list him, whether a DEAD child's own line takes a share (dead_child_lines).
 """
 from __future__ import annotations
 
@@ -55,10 +56,167 @@ RULE_SOURCE = ("partition among the late ruler's eligible children (succession_l
                "(00_succession_laws.txt:68)")
 
 
-#: A younger son whose share is below the primary title's tier (a county under a duke)
-STAYS_BELOW_TIER = ("no title of your tier is left for him (none held beyond the primary one, and the law creates "
-                    "only a duchy whose counties your realm holds more than half of): his share is below your tier "
-                    "and he stays in the realm as your heir's vassal")
+#: A younger son whose share is below the primary title's tier (a county under a duke, a duchy under a king)
+STAYS_BELOW_TIER = ("no title of your tier is left for him (none held beyond the primary one, and no unheld title of "
+                    "your tier holds any of your realm's counties: every such title over your realm's counties was "
+                    "checked, and the law creates only a title of your tier, duchy or kingdom): his share is below "
+                    "your tier and he stays in the realm as your heir's vassal")
+
+#: The share of an unheld title's de jure counties your realm holds at which confederate partition creates it at your
+#: death (create_primary_tier_titles, common/laws/_laws.info: "all titles you can create of your primary tier"; the
+#: game's files name no share for it). It is NOT the creation bar of a decision (redesign.GAME_DEJURE_SHARE, more than
+#: half). Recorded kingdom-tier deaths, the realm's share of the title at the last forecast and what the game did:
+#:   created:      7/7, 11/11, 6/7, 13/17 (several deaths), 6/17 (35.3%), 6/17 (35.3%)
+#:   not created:  5/17 (29.4%), 4/14 (28.6%, though the realm held the whole of one of its de jure duchies), 3/24,
+#:                 2/11, 1/13, 1/14
+#: A confound the shares cannot separate: the two creations at 6/17 came at deaths with two or three younger sons to
+#: provide for; the 5/17 title was left uncreated at a death with one younger son (who left with a created kingdom of
+#: 11/11). Whether the share or the number of sons decided it is not read.
+#: The cut lies between 5/17 and 6/17 and is not settled. The class bounds are those recorded fractions, compared
+#: exactly (held * 17 against 6 * total), never a rounded percentage: at 6/17 and above a title is reported `created`
+#: ("likely"), at 5/17 and below `not_expected` (still listed with its share), strictly between them `may_be_created`.
+#: The evidence is all kingdoms: a duchy or an empire keeps the game's creation share (created at it, unknown under it).
+PARTITION_CREATION_LIKELY = (6, 17)
+PARTITION_CREATION_NOT_EXPECTED = (5, 17)
+PARTITION_CREATION_TIERS = frozenset({4})
+
+
+def _frac_words(frac: tuple) -> str:
+    return f"{frac[0]}/{frac[1]} ({round(100 * frac[0] / frac[1], 1)}%)"
+
+
+#: The bounds as shown, one decimal: 35.3 and 29.4.
+PARTITION_CREATION_LIKELY_PCT = round(100 * PARTITION_CREATION_LIKELY[0] / PARTITION_CREATION_LIKELY[1], 1)
+PARTITION_CREATION_NOT_EXPECTED_PCT = round(100 * PARTITION_CREATION_NOT_EXPECTED[0]
+                                            / PARTITION_CREATION_NOT_EXPECTED[1], 1)
+CREATION_LIKELY = (f"likely (a kingdom: created at every recorded death where your realm held "
+                   f"{_frac_words(PARTITION_CREATION_LIKELY)} of its de jure counties or more)")
+CREATION_MAYBE = (f"unknown (a kingdom between {_frac_words(PARTITION_CREATION_NOT_EXPECTED)} and "
+                  f"{_frac_words(PARTITION_CREATION_LIKELY)}: no death recorded in this band)")
+CREATION_NOT_EXPECTED = (f"not expected (a kingdom: at {_frac_words(PARTITION_CREATION_NOT_EXPECTED)} of its de jure "
+                         "counties or less the law left every such title uncreated; the death at "
+                         f"{PARTITION_CREATION_NOT_EXPECTED[0]}/{PARTITION_CREATION_NOT_EXPECTED[1]} had one younger "
+                         "son to provide for)")
+#: A duchy or an empire: the recorded shares above are a kingdom's; what is known is the game's own creation share.
+CREATION_AT_GAME_SHARE = ("likely (your realm holds the game's creation share of its de jure counties, and the law "
+                          "has created such titles at it)")
+CREATION_UNDER_GAME_SHARE = ("unknown (your realm holds less than the game's creation share of its de jure counties: "
+                             "the shares at which the law creates a title under it are recorded for kingdoms only)")
+
+_TIER_OF_PREFIX = {"d_": 3, "k_": 4, "e_": 5}
+
+
+def _kingdom_class(num: int, den: int) -> str:
+    """The class of a kingdom's share num/den by PARTITION_CREATION_LIKELY / _NOT_EXPECTED, compared exactly."""
+    if num * PARTITION_CREATION_LIKELY[1] >= PARTITION_CREATION_LIKELY[0] * den:
+        return "created"
+    if num * PARTITION_CREATION_NOT_EXPECTED[1] <= PARTITION_CREATION_NOT_EXPECTED[0] * den:
+        return "not_expected"
+    return "may_be_created"
+
+
+def creation_class(held: Any, total: Any, tier: Any, game_need: Optional[int] = None) -> Optional[str]:
+    """'created' / 'may_be_created' / 'not_expected' for an unheld title of the ruler's tier holding `held` of its
+    `total` de jure counties in his realm (PARTITION_CREATION_LIKELY / _NOT_EXPECTED for a kingdom; the game's
+    creation share `game_need` for another tier, under it 'may_be_created'). None when no county of it is in the realm
+    or a count is unread."""
+    if not isinstance(held, int) or not isinstance(total, int) or total <= 0 or held <= 0:
+        return None
+    if tier in PARTITION_CREATION_TIERS:
+        return _kingdom_class(held, total)
+    if isinstance(game_need, int) and held >= game_need:
+        return "created"
+    return "may_be_created"
+
+
+def share_pct(held: int, total: int, tier: Any = None) -> float:
+    """100 * held / total as shown: one decimal, and for a kingdom as many more as it takes for the shown number to
+    class as the exact share does (a share just above 5/17 shows as 29.42, not as 5/17's 29.4), so two titles showing
+    one share never carry two classes. Another tier classes by the game's more-than-a-share rule (more than half for a
+    duchy, more than 80% for an empire): at one decimal a share at or under it shows at or under it, and one above it
+    shows above it for any title of under a thousand counties."""
+    v = round(100 * held / total, 1)
+    if tier not in PARTITION_CREATION_TIERS:
+        return v
+    want = _kingdom_class(held, total)
+    for nd in range(1, 8):
+        v = round(100 * held / total, nd)
+        if _kingdom_class(round(v * 10 ** nd), 100 * 10 ** nd) == want:
+            return v
+    return v
+
+
+def creation_words(cls: Optional[str], tier: Any = None) -> Optional[str]:
+    """The words for a class, keyed on tier: a kingdom's are the recorded partition shares (PARTITION_CREATION_*); a
+    duchy's or an empire's what is known of the game's creation share (created at it, unknown under it). None for a
+    tier not read."""
+    if tier in PARTITION_CREATION_TIERS:
+        return {"created": CREATION_LIKELY, "may_be_created": CREATION_MAYBE,
+                "not_expected": CREATION_NOT_EXPECTED}.get(cls or "")
+    if tier in (3, 5):
+        return {"created": CREATION_AT_GAME_SHARE, "may_be_created": CREATION_UNDER_GAME_SHARE}.get(cls or "")
+    return None
+
+
+def _tier_of(ts: Any, t: Any) -> Any:
+    """The tier of the search (tier_search.tier), else the title key's prefix (d_, k_, e_)."""
+    if isinstance(ts, dict) and isinstance(ts.get("tier"), int):
+        return ts["tier"]
+    key = t.get("title") if isinstance(t, dict) else None
+    return _TIER_OF_PREFIX.get(key[:2]) if isinstance(key, str) else None
+
+
+def tier_candidates(unheld: Iterable[dict], tier: Any, game_need: Any = None) -> tuple:
+    """(created, may_be_created, not_expected): the unheld titles of the ruler's tier with counties in his realm, each a
+    tier_search `checked` row {title, title_id, in_your_realm, of}, classed by creation_class. `game_need(total)` is the
+    game's creation share for a tier the partition evidence does not cover. Each row: title, title_id, share_pct,
+    creation, counties {in_your_realm, of}; a created one `created: True`, a may-be one `may_be_created: True`."""
+    created, may, unlikely = [], [], []
+    for r in unheld:
+        if not isinstance(r, dict):
+            continue
+        held, total = r.get("in_your_realm"), r.get("of")
+        cls = creation_class(held, total, tier, game_need(total) if callable(game_need) and total else None)
+        if cls is None:
+            continue
+        base = {"title": r.get("title"), "title_id": r.get("title_id"), "share_pct": share_pct(held, total, tier),
+                "creation": cls, "counties": {"in_your_realm": held, "of": total}}
+        if cls == "created":
+            created.append(dict(base, created=True))
+        elif cls == "may_be_created":
+            may.append(dict(base, created=None, may_be_created=True))
+        else:
+            unlikely.append(dict(base, created=False))
+    return created, may, unlikely
+
+
+MAY_LEAVE_BELOW_BAR = ("no title of your tier the law is expected to create or that you hold is left for him, but an "
+                       "unheld title of your tier holds a share of your realm's counties between the shares the law "
+                       "has been seen to create and to leave uncreated (tier_search.may_be_created): given one he "
+                       "ranks with your heir and leaves the realm. Unknown, not 'stays'")
+
+#: (A recorded death, 1109.02.21: Matilda, Queen of Sicily, confederate partition; every read from 1091 said Robert
+#: 41363 `stays_vassal` with the text above, which then named "only a duchy"; at her death the law created k_sardinia,
+#: 5 of its 8 counties in her realm, and Robert left with it. Another recorded death, 1145.08.05: Wymund
+#: `stays_vassal`, and he left with a newly created k_africa, 17 counties.) The search for titles of your tier the law can create covered only part of your
+#: realm's counties, or a read it needs did not answer: a son past the listed titles may still be given one and leave.
+MAY_LEAVE_UNSEARCHED = ("no title of your tier was found for him, but the search did not cover your whole realm (see "
+                        "tier_search): the law creates a title of your tier, duchy or kingdom, where your realm holds "
+                        "enough of its de jure counties, and a son given one ranks with your heir and leaves the realm "
+                        "with its counties. Unknown, not 'stays'")
+
+
+def below_tier_fate(tier_search: Optional[dict]) -> tuple:
+    """(fate, why) for a younger son past every title of your tier the law certainly gives. `tier_search` is the
+    server's record of that search ({complete: True/False/None, may_be_created: [...], ...}); None means the caller
+    asserts tier_shares is the whole list (the pure-function contract the recorded duchy cases were graded on)."""
+    if tier_search is None:
+        return "stays_vassal", STAYS_BELOW_TIER
+    if tier_search.get("complete") is not True:
+        return "may_leave_realm", MAY_LEAVE_UNSEARCHED
+    if tier_search.get("may_be_created"):
+        return "may_leave_realm", MAY_LEAVE_BELOW_BAR
+    return "stays_vassal", STAYS_BELOW_TIER
 
 
 class ForecastInputError(ValueError):
@@ -123,13 +281,15 @@ def eligible_children(children: Iterable[dict], gender_law: str) -> dict[str, An
 
 def forecast(*, ruler_tier: int, succession_law: str, gender_law: str, primary_heir_id: Optional[int],
              children: list, sim_heir_ids: Iterable[int] = (), held_counties: Optional[int] = None,
-             tier_shares: Optional[list] = None) -> dict[str, Any]:
+             tier_shares: Optional[list] = None, tier_search: Optional[dict] = None,
+             lines: Optional[list] = None) -> dict[str, Any]:
     """Who takes land at this ruler's death and whether it leaves the realm.
 
     ruler_tier: query_character.ruler_tier; succession_law / gender_law: the realm's laws
     (query_realm_laws); primary_heir_id: the primary title's line position 1 (the game's own);
     children: query_character rows for each id in the ruler's `children`; sim_heir_ids: the ids
-    the bridge simulation names as heirs, primary first (to flag the ones the game cannot use)."""
+    the bridge simulation names as heirs, primary first (to flag the ones the game cannot use); lines: dead_child_lines'
+    rows (a line whose heir the game's read lists takes a share after the living children, `line_of` its dead child)."""
     if not isinstance(succession_law, str) or not succession_law:
         raise ForecastInputError("the realm's succession law was not read")
     if succession_law not in PARTITION_LAWS:
@@ -143,6 +303,9 @@ def forecast(*, ruler_tier: int, succession_law: str, gender_law: str, primary_h
     el = eligible_children(children, gender_law)
     child_ids = [c["id"] for c in children]
     younger = [c for c in el["eligible"] if c["id"] != primary_heir_id]
+    younger += [{"id": ln["heir_id"], "line_of": ln["dead_child"]} for ln in lines or []
+                if isinstance(ln, dict) and ln.get("state") == "takes" and isinstance(ln.get("heir_id"), int)
+                and ln["heir_id"] != primary_heir_id and ln["heir_id"] not in {c["id"] for c in younger}]
     no_land = []
     # The younger children share the counties beyond the primary heir's (a count's own county; a
     # duke's or king's capital county, which goes with the primary title); with fewer counties than heirs the
@@ -159,6 +322,11 @@ def forecast(*, ruler_tier: int, succession_law: str, gender_law: str, primary_h
     room = max(0, held_counties - 1)
     if tier_shares is not None and succession_law == CONFEDERATE and ruler_tier >= TIER_DUCHY:
         room = max(room, len(tier_shares))
+        if tier_search is not None:
+            # (Somesvara, 1079: three younger lines for two kingdoms; the one left without land was a living son
+            # ranked before the line that took a kingdom) which heir is left out is not read: every one is a taker
+            # here, and tier_verdict says which may leave
+            room = len(younger)
     no_land = younger[room:]
     younger = younger[:room]
     el["excluded"] += [{"id": c["id"], "why": ("no share left for him: younger children share the titles of your "
@@ -184,7 +352,7 @@ def forecast(*, ruler_tier: int, succession_law: str, gender_law: str, primary_h
         else:
             fate, why = "may_leave_realm", ("a title of your tier given to him leaves with him; lower titles stay "
                                             "as his vassal holdings")
-        row = {"id": c["id"], "fate": fate, "why": why}
+        row = {"id": c["id"], "fate": fate, "why": why, **({"line_of": c["line_of"]} if c.get("line_of") else {})}
         k = len(shares)
         if tier_shares and k < len(tier_shares) and succession_law == CONFEDERATE and ruler_tier >= TIER_DUCHY:
             t = tier_shares[k]
@@ -194,8 +362,10 @@ def forecast(*, ruler_tier: int, succession_law: str, gender_law: str, primary_h
         elif tier_shares is not None and succession_law == CONFEDERATE and ruler_tier >= TIER_DUCHY:
             # (1088.06.03: forecast "leaves_realm" with d_leinster; the law could not create it, 1 of
             # its 2 counties held, and Donnchad took c_ennis as his brother's vassal): every title of your tier the law
-            # gives is listed in tier_shares; a younger son past them takes titles below your tier and stays
-            row.update(fate="stays_vassal", why=STAYS_BELOW_TIER)
+            # gives is listed in tier_shares; a younger son past them takes titles below your tier and stays, when
+            # the search for them covered the realm (below_tier_fate); otherwise he may leave
+            fate, why = below_tier_fate(tier_search)
+            row.update(fate=fate, why=why)
         shares.append(row)
     sim = [int(h) for h in sim_heir_ids if isinstance(h, int)]
     not_takers = [h for h in sim if h not in takers]
@@ -208,9 +378,11 @@ def forecast(*, ruler_tier: int, succession_law: str, gender_law: str, primary_h
         "intact": not younger,
         "excluded_children": el["excluded"],
         "rule": RULE_SOURCE,
-        "not_decided": ["which titles each younger heir receives beyond the primary title",
-                        "whether a dead younger child's own line takes a share"],
+        "not_decided": ["which title of your tier each younger heir receives (only the realm-level total is stated)"]
+        + ([] if lines is not None else ["whether a dead younger child's own line takes a share"]),
     }
+    if tier_search is not None:
+        out["tier_search"] = tier_search
     if not primary_is_child and not younger and not no_land:
         # No eligible child of the ruler takes a share and the line's head is not his child
         # (a sibling, a grandchild of a dead child, a cousin): whether the game then shares the
@@ -228,8 +400,12 @@ def forecast(*, ruler_tier: int, succession_law: str, gender_law: str, primary_h
             "why": ("the bridge simulation splits among the primary title's line (grandchildren, "
                     "siblings, cousins); the game splits among your eligible children"),
         }
+    if lines is not None:
+        out["dead_child_lines"] = [ln for ln in lines if ln.get("state") != "primary_line"]
+        if not out["dead_child_lines"]:
+            out.pop("dead_child_lines")
     dead = [c["id"] for c in children if c.get("alive") is False]
-    if dead:
+    if dead and lines is None:
         # the primary heir's own parent is one of them when he is a grandchild; whether the
         # other dead children's lines take a share is not decided here
         out["dead_children_lines_unknown"] = dead
@@ -299,10 +475,88 @@ def child_row(sect: Any, cid: int) -> dict:
         if isinstance(s.get(k), bool):
             row[k] = s[k]
     row["traits"] = s.get("traits") if isinstance(s.get("traits"), list) else []
-    for k in ("name", "age", "faith_id", "dynasty_id", "liege_id", "ruler_tier", "has_realm"):
+    for k in ("name", "age", "faith_id", "dynasty_id", "liege_id", "ruler_tier", "has_realm", "father_id",
+              "mother_id"):
         if k in s:
             row[k] = s[k]
+    if isinstance(s.get("children"), list):
+        # a dead child's own children are his line (dead_child_lines); absent means unread, [] means none
+        row["children"] = [c for c in s["children"] if isinstance(c, int) and c > 0]
     return row
+
+
+# --------------------------------------------------------------------------------------------
+# A dead child's line
+# --------------------------------------------------------------------------------------------
+
+#: (a recorded game, Somesvara of Karnata, d. 1079.06.26: his sons Somesvara 31443 and Vikramaditya 31918 were dead;
+#: the game's heir reads, every one up to the last forecast, named Jagadhekamalla 40447 (31443's son) as primary heir
+#: and the living sons Jayasimha and Kirtivarman as the other takers, and never named Vikramaditya's son Chavundaraya
+#: 15697. At the death Chavundaraya took k_maharastra, created that day, Jayasimha k_telingana, and Kirtivarman no land.)
+#: A dead child's line takes a share in his place; the game's heir read does not always list its heir.
+LINE_UNLISTED = ("a dead child's line takes a share in his place; this heir of the line is eligible by your laws and "
+                 "the game's heir read does not list him, so whether he takes one of your titles is not read: every "
+                 "title of your tier in tier_titles may go to him")
+LINE_UNREAD = ("a dead child's line takes a share in his place; who heads it was not read (his children, or theirs, "
+               "did not answer or are all dead): every title of your tier in tier_titles may go to that line")
+LINE_LISTED = "a dead child's line takes a share in his place, and the game's heir read lists this heir of it"
+
+
+def dead_child_lines(children: list, grandchildren: dict, gender_law: str, primary_heir_id: Optional[int],
+                     game_heir_ids: Iterable[int]) -> list:
+    """Each dead child's line as {dead_child, name, state, heir_id, why}: `primary_line` (the primary heir is of it),
+    `takes` (its eligible heir is listed by the game's heir read: a taker), `may_take` (its eligible heir is not
+    listed), `unread` (the line's head was not read), `empty` (no descendant can take: no child, or none eligible).
+
+    children: the ruler's child rows (child_row; a dead one carries his `children` when read). grandchildren: {id:
+    child_row} for the dead children's children. The line is ranked by the gender law like a living child: under a
+    preference law a dead daughter's line yields to a living eligible son (and a dead son's line to a living eligible
+    daughter under female preference); the line's own heir is its first eligible child by the same law. A line whose
+    head is itself dead (a dead grandchild) is `unread`: its next generation is not read."""
+    listed = {int(h) for h in game_heir_ids if isinstance(h, int)}
+    dead = [c for c in children if isinstance(c, dict) and c.get("alive") is False]
+    living_sexes = {c.get("is_female") for c in children if isinstance(c, dict) and c.get("alive") is True
+                    and not (_trait_names(c.get("traits")) & INHERITANCE_BLOCKING_TRAITS)}
+    out = []
+    for c in dead:
+        row: dict = {"dead_child": c["id"], **({"name": c["name"]} if c.get("name") else {})}
+        kids = c.get("children")
+        if isinstance(primary_heir_id, int) and isinstance(kids, list) and primary_heir_id in kids:
+            out.append(dict(row, state="primary_line", heir_id=primary_heir_id))
+            continue
+        fem = c.get("is_female")
+        if ((gender_law == "male_only_law" and fem is True) or (gender_law == "female_only_law" and fem is False)
+                or (gender_law == "male_preference_law" and fem is True and False in living_sexes)
+                or (gender_law == "female_preference_law" and fem is False and True in living_sexes)):
+            out.append(dict(row, state="empty", heir_id=None, why=f"{gender_law}: his or her line yields"))
+            continue
+        if not isinstance(kids, list):
+            out.append(dict(row, state="unread", heir_id=None, why=LINE_UNREAD))
+            continue
+        if not kids:
+            out.append(dict(row, state="empty", heir_id=None, why="no child of his: the line holds no one"))
+            continue
+        rows = [grandchildren.get(k) for k in kids]
+        if any(r is None for r in rows):
+            out.append(dict(row, state="unread", heir_id=None, why=LINE_UNREAD))
+            continue
+        try:
+            el = eligible_children(rows, gender_law)
+        except ForecastInputError:
+            out.append(dict(row, state="unread", heir_id=None, why=LINE_UNREAD))
+            continue
+        if not el["eligible"]:
+            if any(r.get("alive") is False for r in rows):
+                out.append(dict(row, state="unread", heir_id=None, why=LINE_UNREAD))   # a dead grandchild's line
+            else:
+                out.append(dict(row, state="empty", heir_id=None, why="no child of his is eligible"))
+            continue
+        h = el["eligible"][0]
+        listed_now = h["id"] in listed
+        out.append(dict(row, state="takes" if listed_now else "may_take", heir_id=h["id"],
+                        **({"heir_name": h["name"]} if h.get("name") else {}),
+                        why=LINE_LISTED if listed_now else LINE_UNLISTED))
+    return out
 
 
 def laws_of(names: Iterable[str]) -> tuple[str, str]:
@@ -351,8 +605,15 @@ TAKES_LIMIT = ("takes: the per-title heir reads of today, before the death; the 
 
 def forecast_from_reads(*, ruler: dict, law_names: Iterable[str], children: list, sim: Any,
         primary_heir_id: Optional[int], held_counties: Optional[int] = None, map_titles: Any = None,
-        tier_shares: Optional[list] = None) -> dict:
-    """forecast() from the server's reads, or {refused: why} naming the unread fact."""
+        tier_shares: Optional[list] = None, tier_search: Optional[dict] = None,
+        title_of: Optional[dict] = None, lines: Optional[list] = None) -> dict:
+    """forecast() from the server's reads, or {refused: why} naming the unread fact.
+
+    title_of: {county or lower title id: the title of the ruler's tier it lies under} from the tier search. Given (the
+    server's path), each younger son's verdict is tier_verdict's: a fate, the titles he may take and a land floor, and
+    the realm-level total; no title is named for one son unless it is the only one and he the only heir who may take it.
+    Without it the list order stands (reconcile_tier_titles, the pure contract). lines: dead_child_lines' rows.
+    A son's `takes` is always title ids: the game's per-title heir's titles for him."""
     succ, gender = laws_of(law_names)
     if held_counties is None:
         held_counties = held_counties_of(sim)
@@ -367,12 +628,14 @@ def forecast_from_reads(*, ruler: dict, law_names: Iterable[str], children: list
             raise ForecastInputError("the realm's gender law was not read (query_realm_laws)")
         kw = dict(ruler_tier=ruler.get("ruler_tier"), succession_law=succ, gender_law=gender or "equal_law",
                   primary_heir_id=primary_heir_id, children=children, held_counties=held_counties,
-                  tier_shares=tier_shares)
+                  tier_shares=tier_shares, tier_search=tier_search, lines=lines)
         fc = forecast(**kw, sim_heir_ids=sim_ids)
     except ForecastInputError as e:
         return {"refused": str(e), "takers": "unknown"}
     fc["_inputs"] = kw          # for lever_rows' forecast-after; callers pop it before replying
     names = {c["id"]: c.get("name") for c in children if isinstance(c, dict)}
+    names.update({ln["heir_id"]: ln.get("heir_name") for ln in lines or [] if isinstance(ln, dict)
+                  and ln.get("heir_id") and ln.get("heir_name")})
     for s in fc.get("younger_shares") or []:
         if names.get(s["id"]):
             s["name"] = names[s["id"]]
@@ -397,12 +660,11 @@ def forecast_from_reads(*, ruler: dict, law_names: Iterable[str], children: list
             owner.update(map_named)
             for sh in fc["younger_shares"]:
                 sh["takes"] = sorted(t for t, h in owner.items() if h == sh["id"])
-            reconcile_tier_titles(fc, tier_shares, owner)
-            for sh in fc["younger_shares"]:
-                if not sh["takes"] and sh.get("takes_title"):
-                    # (1081: `takes: []` read as "takes nothing" for 8 years; the law created a
-                    # duchy for him): the title of his tier the forecast gives him
-                    sh["takes"] = [sh["takes_title"]["title"]]
+            if title_of is None:
+                reconcile_tier_titles(fc, tier_shares, owner)
+                _takes_from_title(fc)
+            else:
+                tier_verdict(fc, tier_shares, lines)
             if disagree:
                 fc["titles_disagree"] = {"titles": disagree, "kept": "the engine's per-title heir "
                                          "(query_title_succession_map) over the simulation's"}
@@ -411,14 +673,24 @@ def forecast_from_reads(*, ruler: dict, law_names: Iterable[str], children: list
             if any(len(sh.get("takes") or []) > 1 for sh in fc["younger_shares"]):
                 fc["takes_limit"] = TAKES_LIMIT
         else:
-            for sh in fc["younger_shares"]:
-                if sh.get("takes_title"):
-                    sh["takes"] = [sh["takes_title"]["title"]]   # The title of his tier he takes
+            if title_of is not None:
+                tier_verdict(fc, tier_shares, lines)
+            else:
+                _takes_from_title(fc)
             fc["titles_by"] = None
             fc["titles_unread"] = ("which titles each younger heir takes is not read: the bridge's simulation "
                                    "shares among another set of heirs" if dist["by_title"] else
                                    "which titles each younger heir takes is not read")
     return fc
+
+
+def _takes_from_title(fc: dict) -> None:
+    """(1081: `takes: []` read as "takes nothing" for 8 years; the law created a duchy for him) the pure contract's
+    title of his tier, by id, in an empty `takes`."""
+    for sh in fc.get("younger_shares") or []:
+        tt = sh.get("takes_title")
+        if not sh.get("takes") and isinstance(tt, dict) and isinstance(tt.get("title_id"), int):
+            sh["takes"] = [tt["title_id"]]
 
 
 def _tier_id(t: Any) -> Any:
@@ -430,7 +702,8 @@ def reconcile_tier_titles(fc: dict, tier_shares: Optional[list], owner: dict) ->
     Gebhard `takes_title d_krain` beside d_verona's counties): forecast() hands the tier titles out in list order,
     the per-title map names who takes which. One answer: a son's `takes_title` is the tier title in his `takes`;
     a son whose `takes` holds none gets, in order, a tier title no one is named for; a son left with none takes
-    titles below your tier and stays (STAYS_BELOW_TIER). `owner` is {title_id: heir_id} as read."""
+    titles below your tier and stays (STAYS_BELOW_TIER). `owner` is {title_id: heir_id} as read. The pure contract
+    (no tier search); the server's path is tier_verdict."""
     shares = [t for t in (tier_shares or []) if isinstance(t, dict)]
     if not shares:
         return fc
@@ -452,8 +725,191 @@ def reconcile_tier_titles(fc: dict, tier_shares: Optional[list], owner: dict) ->
                          "counties" + (" (the law creates it at your death)" if t.get("created") else ""))
         elif sh.get("takes_title") is not None:
             sh.pop("takes_title", None)
-            sh.update(fate="stays_vassal", why=STAYS_BELOW_TIER)
+            fate, why = below_tier_fate(fc.get("tier_search"))
+            sh.update(fate=fate, why=why)
     return fc
+
+
+#: (recorded deaths: the per-title heir's county put Jayasimha in k_maharastra at Somesvara's 1074 death, and he took
+#: it; at Somesvara's 1079 death the same read named k_maharastra for him and he took k_telingana; list order named
+#: k_white_rus for the wrong son of Iziaslav.) The game hands the titles of your tier out by its own score
+#: (00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY, PARTITION_SCORE_PER_OTHER_COUNTY) and has given a created title to
+#: the primary heir: which son takes which title is not read, only the set and the realm-level total.
+WHICH_TITLE_UNREAD = ("which title of your tier is his is not read: the game hands them out by its own score "
+                      "(00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY, PARTITION_SCORE_PER_OTHER_COUNTY), and the "
+                      "game's per-title heir has named the wrong one: he may take any of may_take (land: at least "
+                      "the smallest of them inside your realm)")
+LEAVES_ENOUGH_TITLES = ("your realm holds, or the law is expected to create, at least as many titles of your tier "
+                        "beyond the primary one as there may be younger heirs (dead children's lines counted): each "
+                        "takes one, ranks with your heir and leaves the realm. " + WHICH_TITLE_UNREAD)
+MAY_LEAVE_FEWER_TITLES = ("there may be more younger heirs (dead children's lines counted) than titles of your tier "
+                          "held or expected to be created, or a title may or may not be created: some heirs leave "
+                          "with one, the rest stay as your heir's vassals or take no land, and which is not read. "
+                          + WHICH_TITLE_UNREAD)
+LEAVES_ONLY_TITLE = ("the one title of your tier beyond the primary one, and he the one younger heir who may take it: he "
+                     "ranks with your heir and leaves the realm with it")
+#: The land: the counties of your realm inside the leaving titles' de jure land, which is a floor and never a range.
+#: A leaving heir also takes counties outside his title, and how many is not read; the realm's county count bounds it
+#: only trivially. Recorded deaths, counted inside the titles at the last forecast against what left:
+#:   Iziaslav 1079:   17 counties against 17;   Somesvara 1079: 21 against 20;
+#:   Somesvara 1075:  22 counties / 232 development against 19 / 196 (the son whose title held 13 took 16);
+#:   Iziaslav 1090:   16 counties / 110 development against 11 / 95.
+#: Once fewer: at Somesvara's 1074 death the primary heir kept most of a created title's counties (a title the
+#: forecast had not listed).
+LAND_OUTSIDE = ("a leaving heir also takes land outside his title, and how much is not read (recorded: 22 counties / "
+                "232 development left where the titles held 19 / 196, 16 / 110 where they held 11 / 95, 21 where 20, "
+                "17 where 17), so no upper end is stated")
+LAND_LEAVING_WHY = ("usually at least the counties and development of your realm inside the titles that leave: the "
+                    "fewest heirs certain to leave, each with the smallest title he may take. " + LAND_OUTSIDE[0].upper()
+                    + LAND_OUTSIDE[1:] + ". In one recorded death a leaving heir took fewer, because the primary heir "
+                    "kept counties of the new title")
+LAND_SON_WHY = ("if he leaves, at least your realm's land inside the smallest title of your tier he can count on (one "
+                "you hold or the law is expected to create; where there is none, the smallest he may take); a leaving "
+                "heir also takes land outside his title, and how much is not read: no upper end is stated")
+
+
+def _land(t: dict) -> tuple:
+    """(counties in your realm, development) of a title row; None for one not read."""
+    land = t.get("counties") if isinstance(t.get("counties"), dict) else {}
+    c = land.get("in_your_realm")
+    d = None if land.get("development_unread") else land.get("development")
+    return (c if isinstance(c, int) else None, d if isinstance(d, int) else None)
+
+
+def _range_sum(rows: list, n: int, largest: bool, i: int) -> Optional[int]:
+    if n <= 0:
+        return 0
+    vals = [_land(t)[i] for t in rows]
+    if any(v is None for v in vals) or n > len(vals):
+        return None
+    return sum(sorted(vals, reverse=largest)[:n])
+
+
+def _band(lo: Any, hi: Any) -> Any:
+    return lo if lo == hi else [lo, hi]
+
+
+def tier_verdict(fc: dict, tier_shares: Optional[list], lines: Optional[list] = None) -> dict:
+    """The verdict per younger heir and for the realm, never one son's title from list order or the per-title heir.
+
+    The titles: `tier_shares` (held beyond the primary one, or `created`: expected at PARTITION_CREATION_LIKELY) and
+    tier_search.may_be_created. The heirs: every younger share (living sons and listed lines), and one more for each
+    dead child's line the read cannot place (dead_child_lines `may_take` / `unread`). A son `leaves_realm` when the
+    titles held or expected cover the most heirs there may be; `may_leave_realm` when they do not, or a title may or
+    may not be created; `stays_vassal` only when no title is held, expected or may be created (below_tier_fate: the
+    search must have covered the realm). Each son: `may_take` (the titles' keys) and `land`, at least the smallest of
+    them inside your realm if he leaves (no upper end: LAND_OUTSIDE); `takes_title` only for the one title with the one
+    heir who may take it. The realm: tier_titles (each title, its state and share, the dead children's lines it may go
+    to) and leaves_on_death (how many heirs leave, which titles, at least how many counties and how much development
+    inside them, the bottom line)."""
+    ts = fc.get("tier_search") if isinstance(fc.get("tier_search"), dict) else {}
+    firm = [t for t in (tier_shares or []) if isinstance(t, dict) and _tier_id(t) is not None]
+    maybe = [t for t in ts.get("may_be_created") or [] if isinstance(t, dict) and _tier_id(t) is not None]
+    shares = [s for s in fc.get("younger_shares") or [] if isinstance(s, dict)]
+    open_lines = [ln for ln in lines or [] if isinstance(ln, dict) and ln.get("state") in ("may_take", "unread")]
+    n_min, n_max = len(shares), len(shares) + len(open_lines)
+    tf, tm = len(firm), len(maybe)
+    every = firm + maybe
+    for sh in shares:
+        for k in ("takes_title", "title_by", "may_take", "land"):
+            sh.pop(k, None)
+        if tf + tm == 0:
+            sh["fate"], sh["why"] = below_tier_fate(ts or None)
+        elif n_max <= tf:
+            sh["fate"], sh["why"] = "leaves_realm", LEAVES_ENOUGH_TITLES
+        else:
+            sh["fate"], sh["why"] = "may_leave_realm", MAY_LEAVE_FEWER_TITLES
+        if sh["fate"] not in ("leaves_realm", "may_leave_realm") or not every:
+            continue
+        sh["takes_title"] = None
+        sh["may_take"] = [t.get("title") for t in every]
+        # (a recorded death: forecast 0-13 counties for each of three sons, and one took 16) the land inside a title
+        # is a floor for the son who leaves with it, never a maximum: he also takes land outside it (LAND_OUTSIDE)
+        pool = firm if sh["fate"] == "leaves_realm" else every
+        lo = [None if any(_land(t)[i] is None for t in pool) else min(_land(t)[i] for t in pool) for i in (0, 1)]
+        sh["land"] = {"counties_at_least": lo[0], "development_at_least": lo[1], "why": LAND_SON_WHY}
+    if len(every) == 1 and n_max == 1 and shares and shares[0].get("may_take"):
+        sh, t = shares[0], every[0]
+        sh["takes_title"] = t
+        sh["title_by"] = {"source": "the_only_title_and_heir"}
+        if sh["fate"] == "leaves_realm":
+            words = creation_words("created", _tier_of(ts, t))
+            sh["why"] = LEAVES_ONLY_TITLE + (f" (the law is expected to create it: {words})"
+                                             if t.get("created") and words else
+                                             " (the law is expected to create it)" if t.get("created") else "")
+        sh.pop("may_take")
+    line_ids = [ln["dead_child"] for ln in open_lines]
+    rows = []
+    for t in every + [t for t in ts.get("not_expected") or [] if isinstance(t, dict)]:
+        land = t.get("counties") if isinstance(t.get("counties"), dict) else {}
+        state = ("held" if t.get("held") else "not_expected" if t.get("creation") == "not_expected"
+                 else "created" if t.get("created") else "may_be_created")
+        words = creation_words(state, _tier_of(ts, t)) if state != "held" and t.get("share_pct") is not None else None
+        rows.append({"title": t.get("title"), "title_id": _tier_id(t), "state": state,
+                     **({"share_pct": t["share_pct"]} if "share_pct" in t else {}),
+                     **({"creation": words} if words else {}),
+                     "counties_in_your_realm": land.get("in_your_realm"),
+                     **({"development": land.get("development")} if "development" in land else {}),
+                     **({"may_go_to_line_of": line_ids} if line_ids and state != "not_expected" else {})})
+    if not rows:
+        if shares and all(s.get("fate") == "stays_vassal" for s in shares):
+            leave0 = {"heirs_leaving": 0, "titles_leaving": [], "counties": 0, "development": 0}
+            fc["leaves_on_death"] = dict(leave0, bottom_line=bottom_line(leave0))
+        elif shares:
+            leave0 = {"heirs_leaving": [0, len(shares)], "titles_leaving": "not read: no title of your tier was found, "
+                      "and the search did not cover your realm (tier_search)", "counties_at_least": None,
+                      "development_at_least": None}
+            fc["leaves_on_death"] = dict(leave0, bottom_line=bottom_line(leave0))
+        return fc
+    fc["tier_titles"] = {"titles": rows}
+    l_min, l_max = min(n_min, tf), min(n_max, tf + tm)
+    if not any(s.get("fate") in ("leaves_realm", "may_leave_realm") for s in shares):
+        l_min = l_max = 0
+    leave: dict = {"heirs_leaving": _band(l_min, l_max)}
+    if l_max == 0:
+        leave["titles_leaving"] = []
+    elif l_min == l_max == len(every):
+        leave["titles_leaving"] = [t.get("title") for t in every]
+    else:
+        leave["titles_leaving"] = (f"{l_min}-{l_max}" if l_min != l_max else str(l_min)) + " of " + \
+            ", ".join(str(t.get("title")) for t in every)
+    # (recorded deaths: forecast 19 counties / 196 development, 22 / 232 left; 11 / 95, 16 / 110 left) the land inside
+    # the titles is a floor, never a maximum: a leaving heir also takes land outside his title (LAND_OUTSIDE)
+    if l_max == 0:
+        leave["counties"] = leave["development"] = 0
+    else:
+        leave["counties_at_least"] = _range_sum(firm, l_min, False, 0)
+        leave["development_at_least"] = _range_sum(firm, l_min, False, 1)
+        leave["why"] = LAND_LEAVING_WHY
+    if line_ids:
+        leave["dead_child_lines_unplaced"] = line_ids
+    leave["bottom_line"] = bottom_line(leave)
+    fc["leaves_on_death"] = leave
+    return fc
+
+
+def _words_band(v: Any) -> str:
+    if isinstance(v, list):
+        return f"{'?' if v[0] is None else v[0]}-{'?' if v[1] is None else v[1]}"
+    return "?" if v is None else str(v)
+
+
+def bottom_line(leave: dict) -> str:
+    """'at least N counties / D development leave the realm on your death (titles) ...' from leaves_on_death: a floor
+    inside the titles, never a maximum (LAND_OUTSIDE)."""
+    heirs = leave.get("heirs_leaving")
+    if heirs == 0:
+        return "no title of your tier leaves the realm at your death"
+    t = leave.get("titles_leaving")
+    what = ", ".join(t) if isinstance(t, list) else str(t)
+    c, d = leave.get("counties_at_least"), leave.get("development_at_least")
+    sure = heirs[0] if isinstance(heirs, list) else heirs
+    if isinstance(sure, int) and sure > 0 and isinstance(c, int):
+        return (f"at least {c} counties / {'?' if d is None else d} development leave the realm on your death "
+                f"({what}): your realm's land inside those titles; a leaving heir also takes land outside them, "
+                "how much is not read")
+    return (f"{_words_band(heirs)} heirs may leave the realm on your death ({what}), each with at least your realm's "
+            "land inside his title and land outside it, how much is not read")
 
 
 def takes_title_consistent(fc: Any) -> list:

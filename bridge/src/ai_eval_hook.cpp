@@ -16,6 +16,7 @@
 #include "scheme_engine.h"             // execute_scheme_check_intent
 #include "engine_text.h"               // the check's engine sentences, cleaned
 #include <Zydis/Zydis.h>
+#include <cinttypes>
 #include "tls_prologue_scan.h"         // the TLS guard and context offsets
 #include <chrono>
 #include <thread>
@@ -109,9 +110,9 @@ enum class TlsGuard { Ready, NeedsConstruct, Unreadable };
 static TlsGuard read_tls_guard(const uint8_t* guard_byte) {
     uint8_t v = 0;
     if (!safe_read_bytes(reinterpret_cast<uintptr_t>(guard_byte), &v, 1)) {
-        ADLOG("TLS_GUARD: byte at %p is UNREADABLE (offset -0x%lx, source=%s) — "
+        ADLOG("TLS_GUARD: byte at %p is UNREADABLE (offset -0x%" PRIxPTR ", source=%s) — "
               "REFUSING rather than assuming a guard state\n",
-              (const void*)guard_byte, (unsigned long)g_tls_guard_offset,
+              (const void*)guard_byte, (uintptr_t)g_tls_guard_offset,
               g_tls_offsets_discovered ? "discovered" : "ck3_offsets.h");
         return TlsGuard::Unreadable;
     }
@@ -174,29 +175,29 @@ std::mutex g_controlled_mutex;
 static bool discover_tls_offsets() {
     uintptr_t func_addr = bridge::game_fn(ck3::funcs::AI_INTERACTION_CORE);
     if (!is_mapped(func_addr)) {
-        ADLOG("TLS_DISCOVER: AI_INTERACTION_CORE at 0x%lx is not mapped\n", func_addr);
+        ADLOG("TLS_DISCOVER: AI_INTERACTION_CORE at 0x%" PRIxPTR " is not mapped\n", func_addr);
         return false;
     }
     static constexpr size_t SCAN_SIZE = 256;
     TlsPrologue p;
     if (!scan_tls_prologue(reinterpret_cast<const uint8_t*>(func_addr), SCAN_SIZE, &p)) {
         ADLOG("TLS_DISCOVER: not found in AI_INTERACTION_CORE's first %zu bytes "
-              "(guard=0x%lx context=0x%lx)\n", SCAN_SIZE,
-              (unsigned long)p.guard, (unsigned long)p.context);
+              "(guard=0x%" PRIxPTR " context=0x%" PRIxPTR ")\n", SCAN_SIZE,
+              (uintptr_t)p.guard, (uintptr_t)p.context);
         return false;
     }
     if (p.guard != ck3::interaction_ctx::TLS_GUARD_FS_OFFSET ||
         p.context != ck3::interaction_ctx::TLS_CONTEXT_FS_OFFSET) {
         ADLOG("TLS_DISCOVER: this binary differs from ck3_offsets.h "
-              "(guard 0x%lx vs 0x%lx, context 0x%lx vs 0x%lx); using this binary's\n",
-              (unsigned long)p.guard, (unsigned long)ck3::interaction_ctx::TLS_GUARD_FS_OFFSET,
-              (unsigned long)p.context, (unsigned long)ck3::interaction_ctx::TLS_CONTEXT_FS_OFFSET);
+              "(guard 0x%" PRIxPTR " vs 0x%" PRIxPTR ", context 0x%" PRIxPTR " vs 0x%" PRIxPTR "); using this binary's\n",
+              (uintptr_t)p.guard, (uintptr_t)ck3::interaction_ctx::TLS_GUARD_FS_OFFSET,
+              (uintptr_t)p.context, (uintptr_t)ck3::interaction_ctx::TLS_CONTEXT_FS_OFFSET);
     }
     g_tls_guard_offset = p.guard;
     g_tls_context_offset = p.context;
-    ADLOG("TLS_DISCOVER: SUCCESS -- guard fs:-0x%lx (cmp at func+0x%zx), "
-          "context fs_base-0x%lx (lea at func+0x%zx)\n",
-          (unsigned long)p.guard, p.guard_at, (unsigned long)p.context, p.context_at);
+    ADLOG("TLS_DISCOVER: SUCCESS -- guard fs:-0x%" PRIxPTR " (cmp at func+0x%zx), "
+          "context fs_base-0x%" PRIxPTR " (lea at func+0x%zx)\n",
+          (uintptr_t)p.guard, p.guard_at, (uintptr_t)p.context, p.context_at);
     return true;
 }
 
@@ -354,11 +355,11 @@ void install_score_hook() {
     uintptr_t score_fn = bridge::game_fn(ck3::funcs::GET_AI_WILL_DO_SCORE);
 
     if (!is_mapped(core_fn)) {
-        ADLOG("SCORE_HOOK: AI_INTERACTION_CORE at 0x%lx not mapped, skipping\n", core_fn);
+        ADLOG("SCORE_HOOK: AI_INTERACTION_CORE at 0x%" PRIxPTR " not mapped, skipping\n", core_fn);
         return;
     }
     if (!is_mapped(score_fn)) {
-        ADLOG("SCORE_HOOK: GetAiWillDoScore at 0x%lx not mapped, skipping\n", score_fn);
+        ADLOG("SCORE_HOOK: GetAiWillDoScore at 0x%" PRIxPTR " not mapped, skipping\n", score_fn);
         return;
     }
 
@@ -374,7 +375,7 @@ void install_score_hook() {
             if (target == score_fn) {
                 g_score_call_site = core_fn + i + 1;  // address of the rel32 bytes
                 memcpy(g_original_rel32, code + i + 1, 4);  // save original
-                ADLOG("SCORE_HOOK: Found CALL site at 0x%lx (offset +0x%zx in AI_INTERACTION_CORE)\n",
+                ADLOG("SCORE_HOOK: Found CALL site at 0x%" PRIxPTR " (offset +0x%zx in AI_INTERACTION_CORE)\n",
                       core_fn + i, i);
                 found = true;
                 break;
@@ -384,7 +385,7 @@ void install_score_hook() {
 
     if (!found) {
         ADLOG("SCORE_HOOK: CALL to GetAiWillDoScore not found in AI_INTERACTION_CORE "
-              "(scanned %zu bytes from 0x%lx targeting 0x%lx)\n", (size_t)2048, core_fn, score_fn);
+              "(scanned %zu bytes from 0x%" PRIxPTR " targeting 0x%" PRIxPTR ")\n", (size_t)2048, core_fn, score_fn);
         return;
     }
 
@@ -407,7 +408,7 @@ void install_score_hook() {
     trampoline[10] = 0xFF;  // JMP RAX
     trampoline[11] = 0xE0;
 
-    ADLOG("SCORE_HOOK: Trampoline at %p -> hook at 0x%lx\n",
+    ADLOG("SCORE_HOOK: Trampoline at %p -> hook at 0x%" PRIxPTR "\n",
           trampoline, hook_fn);
 
     // Compute the rel32 from the CALL instruction to the trampoline.
@@ -418,7 +419,7 @@ void install_score_hook() {
                     static_cast<int64_t>(g_score_call_site + 4);
 
     if (delta > INT32_MAX || delta < INT32_MIN) {
-        ADLOG("SCORE_HOOK: Trampoline too far from CALL site (delta=%ld, max=±2GB)\n", delta);
+        ADLOG("SCORE_HOOK: Trampoline too far from CALL site (delta=%" PRId64 ", max=±2GB)\n", delta);
         g_score_call_site = 0;
         return;
     }
@@ -427,8 +428,8 @@ void install_score_hook() {
     memcpy(g_patch_rel32, &new_rel32, 4);
 
     g_score_hook_installed = true;
-    ADLOG("SCORE_HOOK: Ready. CALL site=0x%lx, original_target=0x%lx, "
-          "trampoline=%p, hook=0x%lx\n",
+    ADLOG("SCORE_HOOK: Ready. CALL site=0x%" PRIxPTR ", original_target=0x%" PRIxPTR ", "
+          "trampoline=%p, hook=0x%" PRIxPTR "\n",
           g_score_call_site - 1, score_fn, trampoline, hook_fn);
 }
 
@@ -882,7 +883,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
             bridge::game_fn(ck3::funcs::INTERACTION_TLS_CONSTRUCT));
 
         if (!is_mapped(reinterpret_cast<uintptr_t>(tls_construct))) {
-            ADLOG("TLS_PIPELINE: TLS_CONSTRUCT at 0x%lx not mapped\n",
+            ADLOG("TLS_PIPELINE: TLS_CONSTRUCT at 0x%" PRIxPTR " not mapped\n",
                   bridge::game_fn(ck3::funcs::INTERACTION_TLS_CONSTRUCT));
             snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
                      "tls_construct_not_mapped");
@@ -966,7 +967,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
     if (!build_cmd_addr) build_cmd_addr = bridge::game_fn(ck3::funcs::BUILD_SEND_CMD_FROM_BUF);
 #endif
     if (!build_cmd_addr || !is_mapped(build_cmd_addr)) {
-        ADLOG("TLS_PIPELINE: BUILD_SEND_CMD not resolved (0x%lx)\n", build_cmd_addr);
+        ADLOG("TLS_PIPELINE: BUILD_SEND_CMD not resolved (0x%" PRIxPTR ")\n", build_cmd_addr);
         snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
                  "build_send_cmd_not_resolved");
         return false;
@@ -976,7 +977,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
     // Pass the ADDRESS of the struct directly.
     uintptr_t dispatch_mgr_ptr = g_base_addr + g_dispatch_mgr_offset;
     if (!is_mapped(dispatch_mgr_ptr)) {
-        ADLOG("TLS_PIPELINE: dispatch_mgr not available (0x%lx)\n", dispatch_mgr_ptr);
+        ADLOG("TLS_PIPELINE: dispatch_mgr not available (0x%" PRIxPTR ")\n", dispatch_mgr_ptr);
         snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
                  "dispatch_mgr_not_available");
         return false;
@@ -1488,14 +1489,14 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
         // The real function signature: void fn(void* out_cmd, uintptr_t tls_ctx_addr)
         // where tls_ctx_addr is the address of the TLS context (not a pointer to it).
         auto build_send_cmd = reinterpret_cast<void(*)(void*, uintptr_t)>(build_cmd_addr);
-        ADLOG("TLS_PIPELINE: BUILD_SEND_CMD(wrapper=%p, tls_ctx=0x%lx) via 0x%lx\n",
+        ADLOG("TLS_PIPELINE: BUILD_SEND_CMD(wrapper=%p, tls_ctx=0x%" PRIxPTR ") via 0x%" PRIxPTR "\n",
               wrapper_ptr, reinterpret_cast<uintptr_t>(tls_ctx), build_cmd_addr);
         build_send_cmd(wrapper_ptr, reinterpret_cast<uintptr_t>(tls_ctx));
 
         // Validate: wrapper should now have a vtable pointer at offset 0
         uintptr_t wrapper_vtable = *reinterpret_cast<uintptr_t*>(wrapper_ptr);
         if (!wrapper_vtable || !is_mapped(wrapper_vtable)) {
-            ADLOG("TLS_PIPELINE: wrapper vtable invalid after BUILD_SEND_CMD (0x%lx)\n",
+            ADLOG("TLS_PIPELINE: wrapper vtable invalid after BUILD_SEND_CMD (0x%" PRIxPTR ")\n",
                   wrapper_vtable);
             snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
                      "wrapper_vtable_invalid");
@@ -1503,12 +1504,12 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
             watchdog_disarm();
             return false;
         }
-        ADLOG("TLS_PIPELINE: wrapper vtable = 0x%lx\n", wrapper_vtable);
+        ADLOG("TLS_PIPELINE: wrapper vtable = 0x%" PRIxPTR "\n", wrapper_vtable);
 
         // Step 8: Clone via the vtable (Linux [9], MSVC [8]: game_command_clone_fn)
         uintptr_t clone_fn_ptr = game_command_clone_fn(wrapper_ptr);
         if (!clone_fn_ptr || !is_mapped(clone_fn_ptr)) {
-            ADLOG("TLS_PIPELINE: clone vtable slot invalid (0x%lx)\n", clone_fn_ptr);
+            ADLOG("TLS_PIPELINE: clone vtable slot invalid (0x%" PRIxPTR ")\n", clone_fn_ptr);
             snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
                      "clone_vtable_entry_invalid");
             destroy_game_command_in_place(wrapper_ptr);   // cleanup wrapper before returning
@@ -1519,7 +1520,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
 
         // Clone allocates internally via operator new(0x368) and returns it through
         // an out pointer (argument order per ABI: clone_game_command).
-        ADLOG("TLS_PIPELINE: CLONE via vtable slot at 0x%lx (wrapper=%p)\n",
+        ADLOG("TLS_PIPELINE: CLONE via vtable slot at 0x%" PRIxPTR " (wrapper=%p)\n",
               clone_fn_ptr, wrapper_ptr);
         void* clone_ptr = clone_game_command(clone_fn_ptr, wrapper_ptr);
 
@@ -1543,7 +1544,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
             auto game_dispatch = reinterpret_cast<fn_game_cmd_dispatch>(
                 bridge::game_fn(ck3::funcs::GAME_COMMAND_DISPATCH));
 
-            ADLOG("TLS_PIPELINE: GAME_COMMAND_DISPATCH(mgr=0x%lx, clone=%p, priority=7, 0)\n",
+            ADLOG("TLS_PIPELINE: GAME_COMMAND_DISPATCH(mgr=0x%" PRIxPTR ", clone=%p, priority=7, 0)\n",
                   dispatch_mgr_ptr, clone_ptr);
             {
                 // Mark this post as the bridge's own for the AI veto's cross-check
@@ -1737,9 +1738,9 @@ bool execute_direct_dispatch(Intent* intent, void* character, void* interaction)
           character, interaction);
     ADLOG("  secondary_actor_id=0x%08x secondary_recipient_id=0x%08x\n",
           intent->secondary_actor_id, intent->secondary_recipient_id);
-    ADLOG("  force_bypass=%d queued_tick=%lu ttl_ticks=%u request_id='%s'\n",
+    ADLOG("  force_bypass=%d queued_tick=%" PRIu64 " ttl_ticks=%u request_id='%s'\n",
           intent->force_bypass,
-          (unsigned long)intent->queued_tick,
+          (uint64_t)intent->queued_tick,
           intent->ttl_ticks, intent->request_id.c_str());
 
     // RAII scope-exit logger: log return value and final rejection reason regardless of exit point.
@@ -2369,12 +2370,12 @@ void process_cb_query() {
     volatile uint32_t actor_id = g_cb_query.actor_id;
     volatile uint32_t target_id = g_cb_query.target_id;
 
-    ADLOG("CB_QUERY: evaluating actor=%u target=%u service_latency_us=%lu "
-          "submit_tick=%lu service_tick=%lu\n",
+    ADLOG("CB_QUERY: evaluating actor=%u target=%u service_latency_us=%" PRIu64 " "
+          "submit_tick=%" PRIu64 " service_tick=%" PRIu64 "\n",
           actor_id & 0xFFFFFF, target_id & 0xFFFFFF,
-          (unsigned long)service_latency_us,
-          (unsigned long)g_cb_query.submit_tick.load(std::memory_order_relaxed),
-          (unsigned long)g_cb_query.service_tick.load(std::memory_order_relaxed));
+          (uint64_t)service_latency_us,
+          (uint64_t)g_cb_query.submit_tick.load(std::memory_order_relaxed),
+          (uint64_t)g_cb_query.service_tick.load(std::memory_order_relaxed));
 
     auto stamp_service_end = []() {
         g_cb_query.service_end_ns.store(
@@ -2943,8 +2944,8 @@ void process_cb_query() {
                                 g_in_protected_region = false;
                                 watchdog_disarm();
                                 ADLOG("CB_QUERY: group_trigger crashed "
-                                      "(sig=%d) for group=0x%lx, treating as fail\n",
-                                      gsig, (unsigned long)group_ptr);
+                                      "(sig=%d) for group=0x%" PRIxPTR ", treating as fail\n",
+                                      gsig, (uintptr_t)group_ptr);
                                 grp_trigger_ok = false;
                             } else {
                                 try {
@@ -2954,8 +2955,8 @@ void process_cb_query() {
                                 } catch (...) {
                                     grp_trigger_ok = false;
                                     ADLOG("CB_QUERY: group_trigger threw "
-                                          "for group=0x%lx, treating as fail\n",
-                                          (unsigned long)group_ptr);
+                                          "for group=0x%" PRIxPTR ", treating as fail\n",
+                                          (uintptr_t)group_ptr);
                                 }
                                 g_in_protected_region = false;
                                 watchdog_disarm();
@@ -2976,10 +2977,10 @@ void process_cb_query() {
                             outer_drop_reason = "group_outer_trigger";
                         } else {
                             ADLOG("CB_QUERY: outer trigger — group_outer_trigger would "
-                                  "drop cb=%s (group=0x%lx) but inner "
+                                  "drop cb=%s (group=0x%" PRIxPTR ") but inner "
                                   "CB_VALIDITY_CHECK is authoritative; "
                                   "diagnostic-only\n",
-                                  cb_name, (unsigned long)group_ptr);
+                                  cb_name, (uintptr_t)group_ptr);
                         }
                     }
                 }
@@ -3205,8 +3206,8 @@ void process_cb_query() {
             const uint64_t cb_crash_ns = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count());
-            ADLOG("CB_QUERY: CB_VALIDITY_CHECK crashed for %s (sig=%d) after %lu us\n",
-                  cb_name, sig, (unsigned long)((cb_crash_ns - cb_t0_ns) / 1000ULL));
+            ADLOG("CB_QUERY: CB_VALIDITY_CHECK crashed for %s (sig=%d) after %" PRIu64 " us\n",
+                  cb_name, sig, (uint64_t)((cb_crash_ns - cb_t0_ns) / 1000ULL));
             continue;  // skip this CB, try the next
         }
         try {
@@ -3287,9 +3288,9 @@ void process_cb_query() {
         }
         g_cb_query.results.push_back(result);
 
-        ADLOG("CB_QUERY: CB_VALIDITY_CHECK(%s, idx=%u, mode=%d) returned %d (%lu us)\n",
+        ADLOG("CB_QUERY: CB_VALIDITY_CHECK(%s, idx=%u, mode=%d) returned %d (%" PRIu64 " us)\n",
               cb_name, cb_idx, target_mode, valid ? 1 : 0,
-              (unsigned long)cb_eval_us);
+              (uint64_t)cb_eval_us);
     }
 
     g_cb_query.error[0] = '\0';
@@ -3350,7 +3351,7 @@ void process_cb_query() {
                                   + dropped_script_only_group;
     const uint64_t total_service_us = (svc_end_ns - svc_start_ns) / 1000ULL;
     ADLOG("CB_QUERY: done — %d/%zu valid CBs for actor=%u target=%u "
-          "total_service_us=%lu total_eval_us=%lu slowest=%s(%lu us) "
+          "total_service_us=%" PRIu64 " total_eval_us=%" PRIu64 " slowest=%s(%" PRIu64 " us) "
           "strict_mode=%d outer_filter_dropped=%d "
           "strict_drops(disabled=%d,stage2=%d,no_group=%d,outer_trigger=%d,"
           "kind_relation=%d,per_cb_outer=%d,script_only=%d) "
@@ -3359,8 +3360,8 @@ void process_cb_query() {
           "afc(per_cb_outer_eval=%d)\n",
           valid_count, g_cb_query.results.size(),
           actor_id & 0xFFFFFF, target_id & 0xFFFFFF,
-          (unsigned long)total_service_us, (unsigned long)total_eval_us,
-          slowest_name, (unsigned long)slowest_us,
+          (uint64_t)total_service_us, (uint64_t)total_eval_us,
+          slowest_name, (uint64_t)slowest_us,
           strict_mode ? 1 : 0,
           outer_dropped_total,
           strict_dropped_disabled_group,
@@ -4206,7 +4207,7 @@ void process_trigger_query() {
         return;
     }
 
-    ADLOG("TRIGGER_QUERY: interaction_def=0x%lx scope_ctx=0x%lx\n",
+    ADLOG("TRIGGER_QUERY: interaction_def=0x%" PRIxPTR " scope_ctx=0x%" PRIxPTR "\n",
           interaction_def, scope_ctx);
 
     // Resolve trigger evaluator function
@@ -4490,13 +4491,13 @@ void drain_and_execute_intents() {
             // war intent at the moment dispatch begins.
             ADLOG("DRAIN_INTENTS: dequeued WAR_DECLARE actor=%u target=%u "
                   "cb_index=%d title_id=%d claimant=%u force_bypass=%d "
-                  "queued_tick=%lu age=%lu ttl=%u request_id='%s'\n",
+                  "queued_tick=%" PRIu64 " age=%" PRIu64 " ttl=%u request_id='%s'\n",
                   real->actor_id & 0xFFFFFF, real->target_id & 0xFFFFFF,
                   real->cb_index, real->title_id,
                   real->claimant_id & 0xFFFFFF,
                   real->force_bypass ? 1 : 0,
-                  (unsigned long)real->queued_tick,
-                  (unsigned long)(g_tick_id.load(std::memory_order_relaxed) - real->queued_tick),
+                  (uint64_t)real->queued_tick,
+                  (uint64_t)(g_tick_id.load(std::memory_order_relaxed) - real->queued_tick),
                   real->ttl_ticks,
                   real->request_id.c_str());
             execute_war_intent(real);
@@ -4607,13 +4608,13 @@ void init_tls_offsets() {
     } else {
         g_tls_offsets_discovered = false;
         ADLOG("WARNING: TLS offset discovery failed, using ck3_offsets.h "
-              "(guard=0x%lx, context=0x%lx)\n",
-              (unsigned long)g_tls_guard_offset, (unsigned long)g_tls_context_offset);
+              "(guard=0x%" PRIxPTR ", context=0x%" PRIxPTR ")\n",
+              (uintptr_t)g_tls_guard_offset, (uintptr_t)g_tls_context_offset);
     }
 
-    ADLOG("TLS offsets initialized (guard=0x%lx, context=0x%lx, source=%s). "
+    ADLOG("TLS offsets initialized (guard=0x%" PRIxPTR ", context=0x%" PRIxPTR ", source=%s). "
           "Intents execute from the game-thread drain.\n",
-          (unsigned long)g_tls_guard_offset, (unsigned long)g_tls_context_offset,
+          (uintptr_t)g_tls_guard_offset, (uintptr_t)g_tls_context_offset,
           g_tls_offsets_discovered ? "discovered" : "ck3_offsets.h");
 }
 
@@ -4621,7 +4622,7 @@ void init_tls_offsets() {
 // Called once during deferred initialization from the first on_tick.
 // Diagnostic: hex dump + Zydis instruction decode for a function address
 static void dump_function_diagnostics(const char* label, uintptr_t addr) {
-    ADLOG("RUNTIME_DIAG: %s at 0x%lx (base=0x%lx + 0x%lx)\n",
+    ADLOG("RUNTIME_DIAG: %s at 0x%" PRIxPTR " (base=0x%" PRIxPTR " + 0x%" PRIxPTR ")\n",
           label, addr, g_base_addr, addr - g_base_addr);
 
     if (!is_mapped(addr)) {
@@ -4678,12 +4679,12 @@ void init_runtime_discovery() {
     uintptr_t vtable2 = ck3_resolver::discover_send_cmd_vtable2(g_base_addr);
     if (vtable2) {
         uintptr_t new_offset = vtable2 - g_base_addr;
-        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE2 = 0x%lx (was 0x%lx, delta=%+ld)\n",
+        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE2 = 0x%" PRIxPTR " (was 0x%" PRIxPTR ", delta=%+ld)\n",
               new_offset, g_send_cmd_vtable2_offset,
               (long)(new_offset - g_send_cmd_vtable2_offset));
         g_send_cmd_vtable2_offset = new_offset;
     } else {
-        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE2 discovery failed, using hardcoded 0x%lx\n",
+        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE2 discovery failed, using hardcoded 0x%" PRIxPTR "\n",
               g_send_cmd_vtable2_offset);
     }
 
@@ -4691,7 +4692,7 @@ void init_runtime_discovery() {
     uintptr_t vtable1 = ck3_resolver::discover_send_cmd_vtable(g_base_addr);
     if (vtable1) {
         uintptr_t new_offset = vtable1 - g_base_addr;
-        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE = 0x%lx (was 0x%lx, delta=%+ld)\n",
+        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE = 0x%" PRIxPTR " (was 0x%" PRIxPTR ", delta=%+ld)\n",
               new_offset, g_send_cmd_vtable_offset,
               (long)(new_offset - g_send_cmd_vtable_offset));
         g_send_cmd_vtable_offset = new_offset;
@@ -4711,19 +4712,19 @@ void init_runtime_discovery() {
         bool entry0_valid = entry0 > g_base_addr && is_mapped(entry0);
 
         if (entry0_valid) {
-            ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE = 0x%lx (DERIVED from vtable2 - 0x%lx, "
-                  "entry[0]=0x%lx VALID)\n",
+            ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE = 0x%" PRIxPTR " (DERIVED from vtable2 - 0x%" PRIxPTR ", "
+                  "entry[0]=0x%" PRIxPTR " VALID)\n",
                   derived_offset, VTABLE_DELTA, entry0);
             g_send_cmd_vtable_offset = derived_offset;
         } else {
             ADLOG("RUNTIME_DISCOVERY: vtable1 derivation from vtable2 FAILED — "
-                  "derived=0x%lx entry[0]=0x%lx (valid=%d)\n",
+                  "derived=0x%" PRIxPTR " entry[0]=0x%" PRIxPTR " (valid=%d)\n",
                   derived, entry0, entry0_valid);
-            ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE using hardcoded 0x%lx\n",
+            ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE using hardcoded 0x%" PRIxPTR "\n",
                   g_send_cmd_vtable_offset);
         }
     } else {
-        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE discovery failed, using hardcoded 0x%lx\n",
+        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE discovery failed, using hardcoded 0x%" PRIxPTR "\n",
               g_send_cmd_vtable_offset);
     }
 
@@ -4731,7 +4732,7 @@ void init_runtime_discovery() {
     uintptr_t mgr = ck3_resolver::discover_dispatch_mgr(g_base_addr);
     if (mgr) {
         uintptr_t new_offset = mgr - g_base_addr;
-        ADLOG("RUNTIME_DISCOVERY: DISPATCH_MGR = 0x%lx (was 0x%lx, delta=%+ld)\n",
+        ADLOG("RUNTIME_DISCOVERY: DISPATCH_MGR = 0x%" PRIxPTR " (was 0x%" PRIxPTR ", delta=%+ld)\n",
               new_offset, g_dispatch_mgr_offset,
               (long)(new_offset - g_dispatch_mgr_offset));
         g_dispatch_mgr_offset = new_offset;
@@ -4740,15 +4741,15 @@ void init_runtime_discovery() {
         uintptr_t mgr_value = safe_read<uintptr_t>(mgr);
         if (mgr_value && is_mapped(mgr_value)) {
             uintptr_t recorder = safe_read<uintptr_t>(mgr_value + ck3::dispatch_mgr::RECORDER_PTR);
-            ADLOG("RUNTIME_DISCOVERY: dispatch_mgr validation: *mgr=0x%lx (mapped), "
-                  "recorder(+0x3f0)=0x%lx\n", mgr_value, recorder);
+            ADLOG("RUNTIME_DISCOVERY: dispatch_mgr validation: *mgr=0x%" PRIxPTR " (mapped), "
+                  "recorder(+0x3f0)=0x%" PRIxPTR "\n", mgr_value, recorder);
         } else {
-            ADLOG("RUNTIME_DISCOVERY: WARNING — dispatch_mgr at 0x%lx contains 0x%lx "
+            ADLOG("RUNTIME_DISCOVERY: WARNING — dispatch_mgr at 0x%" PRIxPTR " contains 0x%" PRIxPTR " "
                   "(null or unmapped). May not be initialized yet.\n",
                   mgr, mgr_value);
         }
     } else {
-        ADLOG("RUNTIME_DISCOVERY: DISPATCH_MGR discovery failed, using hardcoded 0x%lx\n",
+        ADLOG("RUNTIME_DISCOVERY: DISPATCH_MGR discovery failed, using hardcoded 0x%" PRIxPTR "\n",
               g_dispatch_mgr_offset);
     }
 
@@ -4771,12 +4772,12 @@ void init_runtime_discovery() {
     // The fix: use BUILD_SEND_CMD_FROM_BUF directly. It takes (void* out_cmd, uintptr_t tls_ctx).
     {
         g_real_build_send_cmd_addr = bridge::game_fn(ck3::funcs::BUILD_SEND_CMD_FROM_BUF);
-        ADLOG("RUNTIME_DISCOVERY: BUILD_SEND_CMD = 0x%lx (direct, no thunk follow)\n",
+        ADLOG("RUNTIME_DISCOVERY: BUILD_SEND_CMD = 0x%" PRIxPTR " (direct, no thunk follow)\n",
               g_real_build_send_cmd_addr);
     }
 
-    ADLOG("RUNTIME_DISCOVERY: Complete — vtable1=0x%lx vtable2=0x%lx dispatch_mgr=0x%lx "
-          "real_build_cmd=0x%lx\n",
+    ADLOG("RUNTIME_DISCOVERY: Complete — vtable1=0x%" PRIxPTR " vtable2=0x%" PRIxPTR " dispatch_mgr=0x%" PRIxPTR " "
+          "real_build_cmd=0x%" PRIxPTR "\n",
           g_send_cmd_vtable_offset, g_send_cmd_vtable2_offset, g_dispatch_mgr_offset,
           g_real_build_send_cmd_addr);
 }
@@ -4806,8 +4807,8 @@ bool queue_intent(uint32_t actor_id, uint32_t target_id,
         req_id = request_id_in;
     } else {
         char req_id_buf[64];
-        snprintf(req_id_buf, sizeof(req_id_buf), "qi_%u_%lu_%u",
-                 actor_id & 0xFFFFFF, (unsigned long)current_tick,
+        snprintf(req_id_buf, sizeof(req_id_buf), "qi_%u_%" PRIu64 "_%u",
+                 actor_id & 0xFFFFFF, (uint64_t)current_tick,
                  generate_rng() & 0xFFFF);
         req_id = req_id_buf;
     }

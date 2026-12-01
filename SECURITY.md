@@ -8,7 +8,7 @@ not, and how to report a problem.
 
 | Version | Supported |
 |---------|-----------|
-| the latest release (2026.10.x) | yes |
+| the latest release | yes |
 | anything older | no: upgrade |
 
 Each release supports one CK3 build ([docs/supported-versions.md](docs/supported-versions.md));
@@ -66,8 +66,10 @@ own code, Steam, and your MCP host.
 
 ## Reporting a vulnerability
 
-Open a [private security advisory](https://github.com/skullbloc/ck3agent/security/advisories/new).
-If that form is unavailable, send a private message to the maintainer
-([@stebbins](https://github.com/stebbins)) on GitHub with "ck3agent security"
-in the first line. Do not file public issues for security problems. We
+Report it privately through GitHub's private vulnerability reporting: on the
+repository's **Security** tab, choose **Report a vulnerability**
+([direct link](https://github.com/skullbloc/ck3agent/security/advisories/new)).
+If that form is unavailable to you, open an issue that says only that you have
+a security report and asks for a private contact, with no details. Do not file
+public issues that describe security problems. We
 acknowledge within 7 days and aim to fix within 90 days.

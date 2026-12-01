@@ -1,6 +1,6 @@
-"""Live: the fabricate-claim reads proved, and corrected, on a live game (node, CK3 1.18.3.1, the
-1066.09.15 bookmark save, Murchad of Dublin 31506). The fixture (fixtures/fabricate_claim_replies_1066.json, built by
-From the run records) holds the recorded replies.
+"""Live: the fabricate-claim reads proved, and corrected, on a live game (CK3 1.18.3.1, the 1066.09.15 bookmark
+save, Murchad of Dublin 31506). The fixture (fixtures/fabricate_claim_replies_1066.json, built from the run records)
+holds the recorded replies.
 
 - The game's own fabricate check for one county (query_fabricate_targets title_id) is the rule: it refused
   c_leinster, whose task the game reset within 15 days (script path) or refused at once (native), and over 40

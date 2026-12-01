@@ -9,6 +9,7 @@
 #include "session.h"
 
 #include <algorithm>
+#include <cinttypes>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -117,11 +118,11 @@ void IntentQueue::tick_maintenance(uint64_t current_tick,
 
     if (!intents_.empty() &&
         current_tick % 100 == 0) {
-        IQLOG("tick_maintenance: tick=%lu pending=%zu\n", (unsigned long)current_tick, intents_.size());
+        IQLOG("tick_maintenance: tick=%" PRIu64 " pending=%zu\n", (uint64_t)current_tick, intents_.size());
         for (auto& i : intents_) {
-            IQLOG("  intent: %s actor=%u age=%lu ttl=%u consumed=%d\n",
+            IQLOG("  intent: %s actor=%u age=%" PRIu64 " ttl=%u consumed=%d\n",
                   i.interaction_name.c_str(), i.actor_id & 0xFFFFFF,
-                  (unsigned long)(current_tick - i.queued_tick), i.ttl_ticks, i.consumed ? 1 : 0);
+                  (uint64_t)(current_tick - i.queued_tick), i.ttl_ticks, i.consumed ? 1 : 0);
         }
     }
 
@@ -148,12 +149,12 @@ void IntentQueue::tick_maintenance(uint64_t current_tick,
             snprintf(intent.rejection_reason, sizeof(intent.rejection_reason),
                      "ttl_expired");
             completed_out.push_back(intent);
-            IQLOG("Intent expired: %s actor=%u (queued=%lu ttl=%u current=%lu)\n",
+            IQLOG("Intent expired: %s actor=%u (queued=%" PRIu64 " ttl=%u current=%" PRIu64 ")\n",
                   intent.interaction_name.c_str(),
                   intent.actor_id & 0xFFFFFF,
-                  (unsigned long)intent.queued_tick,
+                  (uint64_t)intent.queued_tick,
                   intent.ttl_ticks,
-                  (unsigned long)current_tick);
+                  (uint64_t)current_tick);
         }
     }
 

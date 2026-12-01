@@ -22,7 +22,7 @@ From download to Claude's first move, about 15 minutes.
 ## 1. Download and verify
 
 From the [releases page](https://github.com/skullbloc/ck3agent/releases),
-download `ck3agent-2026.12.12-linux-x86_64.tar.gz` and `SHA256SUMS` into one
+download `ck3agent-2026.12.13-linux-x86_64.tar.gz` and `SHA256SUMS` into one
 directory. Verify there, before unpacking:
 
 ```bash
@@ -30,15 +30,15 @@ cd ~/Downloads
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-Expected: `ck3agent-2026.12.12-linux-x86_64.tar.gz: OK`. With the GitHub CLI
+Expected: `ck3agent-2026.12.13-linux-x86_64.tar.gz: OK`. With the GitHub CLI
 you can also run
-`gh attestation verify ck3agent-2026.12.12-linux-x86_64.tar.gz --repo skullbloc/ck3agent`.
+`gh attestation verify ck3agent-2026.12.13-linux-x86_64.tar.gz --repo skullbloc/ck3agent`.
 
 ## 2. Install
 
 ```bash
-tar xzf ck3agent-2026.12.12-linux-x86_64.tar.gz
-cd ck3agent-2026.12.12-linux-x86_64
+tar xzf ck3agent-2026.12.13-linux-x86_64.tar.gz
+cd ck3agent-2026.12.13-linux-x86_64
 ./install.sh
 ```
 
@@ -83,8 +83,9 @@ the reverse: if your character dies and you inherit Claude's ruler, the ruler Cl
 and every write is refused. Pick one:
 
 - **Observer save.** Recommended. You watch; Claude rules.
-- **Your own save.** Claude takes an AI ruler, such as a rival or a neighbour,
-  that you will not inherit and that will not inherit from you.
+- **Your own save.** Experimental: this mode has had one end-to-end test so
+  far. Claude takes an AI ruler, such as a rival or a neighbour, that you will
+  not inherit and that will not inherit from you.
 
 In Claude Code, ask "Who can you control? List nearby rulers with their ids."
 Then say "Take control of <name>". Claude calls

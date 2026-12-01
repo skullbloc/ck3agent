@@ -471,9 +471,58 @@ def doctor_last_line(next_warn: str | None, game: bool, state: str, play: Path) 
 
 # ── launch ───────────────────────────────────────────────────────────────────
 
+#: The registry.vdf line naming the pid of the Steam client that wrote it.
+_STEAM_PID_RE = re.compile(r'"SteamPID"\s+"(\d+)"')
+
+
+def _steam_pids(dot_steam: Path) -> list[int]:
+    """The pids DOT_STEAM says its Steam client runs as: registry.vdf's SteamPID (the
+    client itself) and steam.pid (its start script's, on some installs)."""
+    pids = []
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        pids += [int(m) for m in _STEAM_PID_RE.findall((dot_steam / "registry.vdf").read_text())]
+    with contextlib.suppress(OSError, UnicodeDecodeError, ValueError):
+        pids.append(int((dot_steam / "steam.pid").read_text().strip()))
+    return [p for p in dict.fromkeys(pids) if p > 0]
+
+
+def stale_steam(home: Path, proc: Path = Path("/proc")) -> str | None:
+    """Why HOME/.steam names a Steam client that is not running, or None: no
+    HOME/.steam, or a pid it names is a running Steam (by its /proc exe: named
+    `steam`, or inside the install HOME/.steam/root points at).
+
+    A .steam left by a Steam client that has exited crashes the game at start:
+    its Steam API finds the client library there, attaches to the dead client's
+    IPC object, every call fails, and a null result faults the game within two
+    seconds. Without a .steam the API does not attach and the game runs."""
+    dot = home / ".steam"
+    if not dot.is_dir():
+        return None
+    try:
+        root = (dot / "root").resolve(strict=True)
+    except OSError:
+        root = None
+    pids = _steam_pids(dot)
+    for pid in pids:
+        try:
+            exe = Path(os.readlink(proc / str(pid) / "exe").removesuffix(" (deleted)"))
+        except OSError:
+            continue
+        if exe.name == "steam" or (root is not None and exe.is_relative_to(root)):
+            return None
+    if not pids:
+        return f"{dot} names no Steam pid"
+    return f"{dot} names Steam pid {', '.join(map(str, pids))}, not running"
+
+
 def launch_env(base: dict, bridge: Path, allow_unsupported: bool,
-               native_wayland: bool) -> tuple[dict, list[str]]:
-    """The game's environment, and one note per change worth telling the user."""
+               native_wayland: bool, game_home: Path | None = None) -> tuple[dict, list[str]]:
+    """The game's environment, and one note per change worth telling the user.
+
+    GAME_HOME (cmd_launch passes it when stale_steam names a reason): the game's
+    HOME, a directory with no .steam. The XDG directories the game would have
+    derived from the old HOME are pinned to it, so its config, data and caches
+    do not move."""
     env = dict(base)
     notes: list[str] = []
     pre = [p for p in env.get("LD_PRELOAD", "").replace(":", " ").split() if p != str(bridge)]
@@ -484,7 +533,33 @@ def launch_env(base: dict, bridge: Path, allow_unsupported: bool,
         env["SDL_VIDEODRIVER"] = "x11"
         del env["WAYLAND_DISPLAY"]
         notes.append("Wayland session: running the game under XWayland (--native-wayland to skip)")
+    if game_home is not None and env.get("HOME"):
+        home = env["HOME"]
+        for key, sub in (("XDG_CONFIG_HOME", ".config"), ("XDG_DATA_HOME", ".local/share"),
+                         ("XDG_CACHE_HOME", ".cache")):
+            if not env.get(key):
+                env[key] = os.path.join(home, sub)
+        env["HOME"] = str(game_home)
     return env, notes
+
+
+def steam_game_home(env: dict) -> tuple[Path | None, str | None]:
+    """The HOME the game gets in place of the user's, and why; (None, None) to keep the user's.
+
+    A directory of its own (state_dir()/home, no .steam) when the user's .steam
+    names a Steam client that is not running (stale_steam). Kept when the bridge
+    would derive its socket from HOME (no XDG_RUNTIME_DIR and no /run/user/UID):
+    a HOME the game does not share with ck3agent would hide the socket."""
+    home = env.get("HOME")
+    if not home or not os.path.isabs(home):
+        return None, None
+    why = stale_steam(Path(home))
+    if why is None:
+        return None, None
+    if not str(env.get("XDG_RUNTIME_DIR") or "").startswith("/") \
+            and not os.path.isdir(f"/run/user/{os.geteuid()}"):
+        return None, f"{why}; kept HOME (no XDG_RUNTIME_DIR: the bridge places its socket under HOME)"
+    return cfg.state_dir() / "home", why
 
 
 #: The entries of a CK3 user-data tree the launched game must OWN: the
@@ -492,7 +567,6 @@ def launch_env(base: dict, bridge: Path, allow_unsupported: bool,
 #: absent in the game's own tree. Every other file of the user's tree is copied
 #: once (pdx_settings.txt, dlc_load.json: a symlink would carry the game's
 #: write back), every other directory is symlinked (mod/: installed content).
-#: The same rule as the research tree's instance.py PRIVATE_USER_DIR_*.
 GAME_PRIVATE_DIRS = ("save games", "logs", "crashes", "dumps", "exceptions", "cache",
                      "shadercache", "player", "pops_filestorage")
 GAME_PRIVATE_FILES = ("continue_game.json", "pops_filestorage.index", "last_save.ck3")
@@ -801,7 +875,19 @@ def cmd_launch(a: argparse.Namespace) -> int:
         con.note(f"first start in this game directory: CK3 builds its shader cache (about 600 MB, "
                  f"several minutes); waiting up to {wait}s")
 
-    env, notes = launch_env(os.environ, bridge, a.allow_unsupported, a.native_wayland)
+    game_home, why = steam_game_home(dict(os.environ))
+    if why:
+        con.note(f"Steam: {why}" + (f"; the game runs with HOME={game_home} (no .steam: a Steam API "
+                                     "that attaches to an exited client crashes the game at start)"
+                                     if game_home else ""))
+    if game_home is not None:
+        try:
+            game_home.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError as e:
+            con.fail("game HOME", str(e))
+            return 1
+        record["game_home"] = str(game_home)
+    env, notes = launch_env(os.environ, bridge, a.allow_unsupported, a.native_wayland, game_home)
     for n in notes:
         con.note(n)
     argv = launch_argv(binary, gdir, cont, a.game_args)

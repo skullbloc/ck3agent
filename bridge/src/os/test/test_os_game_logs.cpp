@@ -51,7 +51,7 @@ struct Writer {
 static bool make_dir(const std::string& p) { return CreateDirectoryA(p.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS; }
 static std::string temp_root() {
     // GetTempPathA can name the directory by its 8.3 short form (GitHub's
-    // windows runners: C:\Users\RUNNER~1\...); the cell reports the file
+    // windows runners: C:\Users\<runner account, 8.3 form>\...); the cell reports the file
     // system's final, long name. Compare like with like: the long form.
     char s[MAX_PATH]; const DWORD n = GetTempPathA(MAX_PATH, s);
     std::string t(s, n < MAX_PATH ? n : 0);

@@ -14,6 +14,7 @@
 #include "signatures.h"
 #include "runtime_resolver.h"
 #include <cstring>
+#include <cinttypes>
 #include <cstdio>
 #include <ctime>
 
@@ -127,9 +128,9 @@ int scan_all_signatures(
         result.type = sig.type;
 
         if (match_count == 1) {
-            SLOG("  FOUND: %-35s = 0x%lx (unique)", sig.name, addr - text_base);
+            SLOG("  FOUND: %-35s = 0x%" PRIxPTR " (unique)", sig.name, addr - text_base);
         } else if (match_count > 1) {
-            SLOG("  AMBIG: %-35s = %d matches (first at 0x%lx) — NEEDS LONGER SIGNATURE",
+            SLOG("  AMBIG: %-35s = %d matches (first at 0x%" PRIxPTR ") — NEEDS LONGER SIGNATURE",
                  sig.name, match_count, addr - text_base);
         } else {
             SLOG("  MISS:  %-35s = NOT FOUND", sig.name);
@@ -199,7 +200,7 @@ int resolve_signatures_v2(const ck3_resolver::ResolverContext* ctx,
             // Check if this would override a value already found by RTTI
             uintptr_t existing = *target;
             if (existing != 0 && existing != offset) {
-                SLOG("  CONFLICT: %s sig=0x%lx vs existing=0x%lx (delta=%+ld)",
+                SLOG("  CONFLICT: %s sig=0x%" PRIxPTR " vs existing=0x%" PRIxPTR " (delta=%+ld)",
                      result.name, offset, existing, (long)(offset - existing));
                 // Keep the existing value (RTTI is more reliable than signatures)
             } else {
@@ -365,7 +366,7 @@ int extract_signatures_from_offsets(
 // ============================================================================
 
 void print_signature_cpp(FILE* out, const ExtractedSig* sig) {
-    fprintf(out, "// %s (extracted from offset 0x%lx)\n", sig->name, sig->source_offset);
+    fprintf(out, "// %s (extracted from offset 0x%" PRIxPTR ")\n", sig->name, sig->source_offset);
     fprintf(out, "static const uint8_t PAT_%s[] = {\n    ", sig->name);
     for (int i = 0; i < sig->length; i++) {
         fprintf(out, "0x%02X", sig->pattern[i]);

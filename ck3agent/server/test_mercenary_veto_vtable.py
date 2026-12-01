@@ -223,8 +223,11 @@ def test_4c_a_share_is_listed_once():
                                                       "children": [BRIAN, 71992, 64065]},
                                          ["confederate_partition_succession_law", "male_preference_law"],
                                          {"primary": {"id": BRIAN}}, SIM_1089))
-    taken = sorted(t for s in fc["younger_shares"] for t in s.get("takes") or [])
-    assert taken == ["d_leinster", "d_ulster"] and "tier_shares" not in fc and "tier_shares_untaken" not in fc
+    # each title once, as an object in tier_titles; the sons name them by key only. Which son takes which is not
+    # read here (the simulation names its heirs from the whole line, no per-title heir map): may_take, not a pick
+    titles = sorted(t["title"] for t in fc["tier_titles"]["titles"])
+    assert titles == ["d_leinster", "d_ulster"] and "tier_shares" not in fc and "tier_shares_untaken" not in fc
+    assert all(sorted(s["may_take"]) == titles and s["takes_title"] is None for s in fc["younger_shares"])
 
 
 def test_4c_CONTROL_a_share_no_son_takes_is_still_listed():
@@ -232,7 +235,8 @@ def test_4c_CONTROL_a_share_no_son_takes_is_still_listed():
     fc, _ = run(R.partition_forecast_for(_plan_gw(), {"id": MUNSTER, "ruler_tier": 3, "children": [BRIAN, 71992]},
                                          ["confederate_partition_succession_law", "male_preference_law"],
                                          {"primary": {"id": BRIAN}}, SIM_1089))
-    assert [t["title"] for t in fc["tier_shares_untaken"]] == ["d_leinster"]
+    rows = {t["title"]: t for t in fc["tier_titles"]["titles"]}
+    assert "d_leinster" in rows and not any("given_to" in t for t in rows.values())
 
 
 def test_4d_the_de_jure_row_names_its_title_and_a_county_gained():
