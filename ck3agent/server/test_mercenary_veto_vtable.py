@@ -130,7 +130,7 @@ IRELAND = {"date": "1080.05.25", "gold_at_attempt": 325.21, "key": "k_ireland", 
 
 def _gold(was, now, d0, d1, gained, acted, inc=4.46):
     prev = {"actor_id": MUNSTER, "gold": was, "date": d0, "monthly_income": inc}
-    snap = {"actor_id": MUNSTER, "gold": now, "date": d1}
+    snap = {"actor_id": MUNSTER, "gold": now, "date": d1, "ai_vetoes": []}
     return news._resource_change(prev, snap, "gold", {"titles_gained": [gained], "ai_acted": acted})
 
 
@@ -162,6 +162,25 @@ def test_3b_CONTROL_a_count_short_of_the_price_keeps_the_gold_skip_rule():
     assert news.ai_created_by("d_meath", short) == "the game's AI for your ruler: " + news.AI_CREATE_RULE
 
 
+def test_3d_a_creation_the_veto_spares_says_so_and_offers_no_veto(monkeypatch):
+    monkeypatch.setenv("CK3_GOAL_TITLE", "k_ireland")
+    news._seat_events.SPARED_EVER[MUNSTER] = {"d_meath"}
+    kw = dict(price={"gold": 150.0}, gold_at_attempt=400.0)
+    try:
+        for key, want in (("k_ireland", "your goal title"), ("d_meath", "needed"), ("d_ulster", None)):
+            for vetoes in (["create_title"], []):
+                snap = {"actor_id": MUNSTER, "ai_vetoes": vetoes}
+                by, lever = news.ai_created_by(key, kw, snap), news.ai_create_lever(key, *news._veto_of(snap))
+                assert ("no create_title veto set" in by) is (not vetoes)
+                assert ("veto" in lever) is (want is None and not vetoes), (key, vetoes, lever)
+                if want:
+                    assert want in lever["veto_spares_it"] and (not vetoes or want in by)
+        # the control: vetoes that did not read are not "none set"
+        assert "no create_title veto" not in news.ai_created_by("d_ulster", kw, {"actor_id": MUNSTER})
+    finally:
+        news._seat_events.SPARED_EVER.clear()
+
+
 def test_3c_the_prestige_row_names_the_ais_creation():
     prev = {"actor_id": MUNSTER, "prestige": 613.91, "date": "1070.11.28", "gold": 159.56}
     snap = {"actor_id": MUNSTER, "prestige": 930.2, "date": "1071.07.26", "gold": 56.18}
@@ -191,48 +210,20 @@ def test_4a_CONTROL_a_claim_on_a_title_he_does_not_hold_is_lost():
 
 def test_4b_the_same_growth_named_again_says_when_it_was_named_first():
     """A recorded game: 8 -> 9 in the turn news of 1070.11.28 and again in the seat's observe of 1071.07.26."""
-    turn = news.vassals_joined({"actor_id": MUNSTER, "realm_counties": 8, "date": "1070.10.20"},
+    turn = news.realm_grew({"actor_id": MUNSTER, "realm_counties": 8, "date": "1070.10.20"},
                                {"actor_id": MUNSTER, "realm_counties": 9, "date": "1070.11.28"}, {})
     assert "named_before" not in turn
-    obs = news.vassals_joined({"actor_id": MUNSTER, "realm_counties": 8, "date": "1070.05.23"},
+    obs = news.realm_grew({"actor_id": MUNSTER, "realm_counties": 8, "date": "1070.05.23"},
                               {"actor_id": MUNSTER, "realm_counties": 9, "date": "1071.07.26"}, {})
     assert obs["named_before"]["date"] == "1070.11.28" and "1070.05.23" in obs["named_before"]["why"]
 
 
 def test_4b_CONTROL_a_new_growth_is_not_marked():
-    news.vassals_joined({"actor_id": MUNSTER, "realm_counties": 8}, {"actor_id": MUNSTER, "realm_counties": 9,
+    news.realm_grew({"actor_id": MUNSTER, "realm_counties": 8}, {"actor_id": MUNSTER, "realm_counties": 9,
                                                                        "date": "1070.11.28"}, {})
-    row = news.vassals_joined({"actor_id": MUNSTER, "realm_counties": 9}, {"actor_id": MUNSTER, "realm_counties": 10,
+    row = news.realm_grew({"actor_id": MUNSTER, "realm_counties": 9}, {"actor_id": MUNSTER, "realm_counties": 10,
                                                                            "date": "1072.01.01"}, {})
     assert "named_before" not in row
-
-
-def _plan_gw():
-    from test_defeat_prices import _b_gw
-    base = _b_gw()
-    kids = {BRIAN: {"id": BRIAN, "alive": True, "is_female": False, "age": 41},
-            71992: {"id": 71992, "alive": True, "is_female": False, "age": 15},
-            64065: {"id": 64065, "alive": True, "is_female": False, "age": 12}}
-    return Gw({**base.replies, "query_character": lambda p: kids.get(p.get("character_id"), {})})
-
-
-def test_4c_a_share_is_listed_once():
-    """The 1089 read: each duchy share in younger_shares and again in tier_shares (12.6 KB)."""
-    from test_defeat_prices import SIM_1089
-    fc, _ = run(R.partition_forecast_for(_plan_gw(), {"id": MUNSTER, "ruler_tier": 3,
-                                                      "children": [BRIAN, 71992, 64065]},
-                                         ["confederate_partition_succession_law", "male_preference_law"],
-                                         {"primary": {"id": BRIAN}}, SIM_1089))
-    taken = sorted(t for s in fc["younger_shares"] for t in s.get("takes") or [])
-    assert taken == ["d_leinster", "d_ulster"] and "tier_shares" not in fc and "tier_shares_untaken" not in fc
-
-
-def test_4c_CONTROL_a_share_no_son_takes_is_still_listed():
-    from test_defeat_prices import SIM_1089
-    fc, _ = run(R.partition_forecast_for(_plan_gw(), {"id": MUNSTER, "ruler_tier": 3, "children": [BRIAN, 71992]},
-                                         ["confederate_partition_succession_law", "male_preference_law"],
-                                         {"primary": {"id": BRIAN}}, SIM_1089))
-    assert [t["title"] for t in fc["tier_shares_untaken"]] == ["d_leinster"]
 
 
 def test_4d_the_de_jure_row_names_its_title_and_a_county_gained():

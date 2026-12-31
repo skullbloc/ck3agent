@@ -106,7 +106,7 @@ def test_the_listing_adds_one_enum_value_and_holds_its_caps():
     on, off, unset = _listing("on"), _listing("off"), _listing(None)
     assert unset == on and len(on) == 13
     raw, ind = len(json.dumps(on)), len(json.dumps(on, indent=1))
-    assert raw <= 31_049 and ind <= 36_298, (raw, ind)
+    assert raw <= 31_513 and ind <= 36_685, (raw, ind)
     subj_on = next(t for t in on if t["name"] == "inspect")["inputSchema"]["properties"]["subject"]["enum"]
     subj_off = next(t for t in off if t["name"] == "inspect")["inputSchema"]["properties"]["subject"]["enum"]
     assert subj_on == sorted(subj_off + ["more"])

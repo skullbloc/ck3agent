@@ -43,7 +43,7 @@ the game machine through `mcp-remote`.
    `"command": "ck3agent", "args": ["serve"]`.
 
 4. Create a Desktop Project and paste
-   [`ck3agent/protocol/CLAUDE-desktop.md`](../ck3agent/protocol/CLAUDE-desktop.md)
+   [`ck3agent/protocol/CLAUDE-desktop.md`](https://github.com/skullbloc/ck3agent/blob/main/ck3agent/protocol/CLAUDE-desktop.md)
    into its instructions. Desktop has no shell, so this variant plays one
    cycle per message and leaves the game at speed 1 between messages.
 

@@ -16,6 +16,7 @@
 // The legacy AI_EVENT_OPTION_EVAL hook was never installed; its RE notes are
 // kept below as provenance.
 
+#include "demo_mode.h"   // CK3_BRIDGE_DEMO: the auto-respond unpause is off
 #include "pause_alarm.h"
 #include "registered_speed.h"   // The write ceiling
 #include "game_date.h"
@@ -25,6 +26,7 @@
 #include "world_epoch.h"
 
 #include <cstdio>
+#include <cinttypes>
 #include <cstring>
 #include <cstdlib>
 #include <csetjmp>
@@ -666,54 +668,43 @@ bool send_event_notification(const PendingEventInfo& event) {
     //   - instance_id: the event queue entry's ID
     //   - options[]: index list (text resolution from CJominiEventOption is open work; see
     //     re/findings/re_event_pipeline.md "Open Questions" #2)
-    char buf[3072];
-    int pos = 0;
-    pos += snprintf(buf + pos, sizeof(buf) - pos,
-        "{\"type\":\"event\""
-        ",\"event_type\":\"event_popup\""
-        ",\"requires_response\":true"
-        ",\"event_id\":\"%s\""
-        ",\"instance_id\":%u"
-        ",\"char_id\":%u"
-        ",\"option_count\":%d"
-        ",\"is_narrative\":%s",
-        json_escape(event_key.empty() ? "unknown" : event_key).c_str(),
-        event.instance_id,
-        event.char_id,
-        event.option_count,
-        event.is_narrative ? "true" : "false");
-
+    // Built as a std::string. The earlier `pos += snprintf(buf + pos, sizeof(buf) - pos, ...)` chain over a
+    // 3072-byte stack buffer ran `pos` past the buffer whenever an event's text was long (snprintf returns the
+    // length it WANTED), and the next call's size wrapped: glibc's fortify check aborted the game ("*** buffer
+    // overflow detected ***"). string1 is capped so one
+    // event cannot make an unbounded line; a capped text says so.
+    auto capped = [](const std::string& t) {
+        static const size_t kMax = 4096;
+        return t.size() <= kMax ? t : t.substr(0, kMax) + " [truncated]";
+    };
+    const std::string key_j = json_escape(event_key.empty() ? "unknown" : event_key);
+    std::string msg = "{\"type\":\"event\",\"event_type\":\"event_popup\",\"requires_response\":true";
+    msg += ",\"event_id\":\"" + key_j + "\"";
+    msg += ",\"instance_id\":" + std::to_string(event.instance_id);
+    msg += ",\"char_id\":" + std::to_string(event.char_id);
+    msg += ",\"option_count\":" + std::to_string(event.option_count);
+    msg += std::string(",\"is_narrative\":") + (event.is_narrative ? "true" : "false");
     // Title falls back to the event key; description uses string1 if provided.
-    pos += snprintf(buf + pos, sizeof(buf) - pos,
-        ",\"title\":\"%s\"",
-        json_escape(event_key.empty() ? "(unknown event)" : event_key).c_str());
+    msg += ",\"title\":\"" + json_escape(event_key.empty() ? "(unknown event)" : event_key) + "\"";
     if (!string1.empty()) {
-        pos += snprintf(buf + pos, sizeof(buf) - pos,
-            ",\"description\":\"%s\"", json_escape(string1).c_str());
-        pos += snprintf(buf + pos, sizeof(buf) - pos,
-            ",\"string1\":\"%s\"", json_escape(string1).c_str());
+        const std::string s1 = json_escape(capped(string1));
+        msg += ",\"description\":\"" + s1 + "\"";
+        msg += ",\"string1\":\"" + s1 + "\"";
     }
     if (!string2.empty()) {
-        pos += snprintf(buf + pos, sizeof(buf) - pos,
-            ",\"string2\":\"%s\"", json_escape(string2).c_str());
+        msg += ",\"string2\":\"" + json_escape(capped(string2)) + "\"";
     }
-
     // Emit a stub options[] so the agent can iterate by index. Each option is
     // {id:N, text:"option_N"} until CJominiEventOption text resolution lands.
-    pos += snprintf(buf + pos, sizeof(buf) - pos, ",\"options\":[");
+    msg += ",\"options\":[";
     int max_opts = event.option_count;
     if (max_opts < 0) max_opts = 0;
     if (max_opts > 8) max_opts = 8;
     for (int i = 0; i < max_opts; i++) {
-        if (i > 0) buf[pos++] = ',';
-        pos += snprintf(buf + pos, sizeof(buf) - pos,
-            "{\"id\":%d,\"text\":\"option_%d\"}", i, i);
+        if (i > 0) msg += ',';
+        msg += "{\"id\":" + std::to_string(i) + ",\"text\":\"option_" + std::to_string(i) + "\"}";
     }
-    pos += snprintf(buf + pos, sizeof(buf) - pos, "]");
-
-    pos += snprintf(buf + pos, sizeof(buf) - pos, "}");
-
-    std::string msg(buf, pos);
+    msg += "]}";
     if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] Sending event notification: instance=%u key=%s options=%d\n",
             event.instance_id, event_key.c_str(), event.option_count);
     return send_ipc_message(msg);
@@ -831,7 +822,10 @@ int auto_respond_pending_events() {
     // Both: the game's own event pause is pending AND the game is paused
     // (without is_paused a running game logged a counted
     // auto_respond unpause that changed nothing).
-    if (event_pauses > 0 && is_paused()) {
+    // CK3_BRIDGE_DEMO=1 (demo_mode.h): never, whoever calls this; the drain's
+    // call site is off too (bridge_init.cpp), this is the second lock.
+    if (event_pauses > 0 && is_paused() &&
+        bridge::demo_mode::auto_respond_allowed(bridge::demo_mode::on())) {
         clock_write(ClockWrite::Unpause, ClockOrigin::AutoRespond);
     }
 
@@ -856,12 +850,12 @@ void init_event_handler() {
             has_idler ? "CONFIRMED" : "MISSING", ck3::idler::PAUSE_FLAG);
     if (g_logfile) fprintf(g_logfile, "  GAME_STATE_ROOT:       %s (speed via root+0x%zx)\n",
             has_game_state ? "CONFIRMED" : "MISSING", ck3::game_state::GAME_SPEED);
-    if (g_logfile) fprintf(g_logfile, "  AI_EVENT_OPTION_EVAL:  %s (0x%lx)\n",
+    if (g_logfile) fprintf(g_logfile, "  AI_EVENT_OPTION_EVAL:  %s (0x%" PRIxPTR ")\n",
             has_event_eval ? "CONFIRMED" : "MISSING", ck3::event_sys::AI_EVENT_OPTION_EVAL);
-    if (g_logfile) fprintf(g_logfile, "  EVENT_MANAGER:         %s (0x%lx)\n",
+    if (g_logfile) fprintf(g_logfile, "  EVENT_MANAGER:         %s (0x%" PRIxPTR ")\n",
             has_event_mgr ? "CONFIRMED" : "MISSING", ck3::event_sys::EVENT_MANAGER);
-    if (g_logfile) fprintf(g_logfile, "  EVENT_QUEUE_MUTEX:     0x%lx\n", ck3::event_sys::EVENT_QUEUE_MUTEX);
-    if (g_logfile) fprintf(g_logfile, "  AI_EVAL_ENABLED_FLAG:  0x%lx\n", ck3::event_sys::AI_EVAL_ENABLED_FLAG);
+    if (g_logfile) fprintf(g_logfile, "  EVENT_QUEUE_MUTEX:     0x%" PRIxPTR "\n", ck3::event_sys::EVENT_QUEUE_MUTEX);
+    if (g_logfile) fprintf(g_logfile, "  AI_EVAL_ENABLED_FLAG:  0x%" PRIxPTR "\n", ck3::event_sys::AI_EVAL_ENABLED_FLAG);
 
     // Validate event queue access via subsystem path at startup
     if (has_game_state) {

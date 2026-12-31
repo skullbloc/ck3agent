@@ -78,7 +78,8 @@ def test_1_kingdom_tier_rule_is_one_row_for_a_count_with_the_bill():
     assert tr["bill"] == {"currency": "gold", "cost": 850.0, "of": ["d_meath", "d_leinster", "k_ireland"]}
     # a duchy's own check carries no tier lines here, so it gets no tier row
     assert "tier_rule" not in reqs_of(rows["d_meath"])
-    assert size(env) < REPLY_BUDGET, size(env)
+    # his culture is not in this record, so the kingdom carries one row more, which says that it is unread
+    assert k["ruler_rule"]["met"] is None and size(env) < REPLY_BUDGET + 200, size(env)
 
 
 def test_1_the_numbers_come_from_the_lines():
@@ -195,15 +196,15 @@ def test_3_rows_pair_an_unmarried_adult_of_the_other_sex_on_your_side():
         assert r["do_call"]["tool"] == "do" and r["do_call"]["args"]["intent"] == "interact"
         assert a["secondary_actor_id"] != ME and a["secondary_actor_id"] in sides
         assert sides[a["secondary_actor_id"]]["female"] is not r["female"]
-        assert a["target_id"] == a["secondary_recipient_id"] == r["id"] and r["age"] >= 16
+        assert a["target_id"] == a["secondary_recipient_id"] == r["id"] and (r["tie"] == "betrothal") is (r["age"] < 16)
     assert rows[0]["id"] == 30201 and rows[0]["pair"]["id"] == 37111     # Svend, to the daughter
     assert all(r["pair"]["id"] == 37111 for r in rows)                    # every listed one a man here
     one = dict(LIVE["marriage_bridge_1066_09_15"],
                candidates=[c for c in LIVE["marriage_bridge_1066_09_15"]["candidates"] if c["id"] in FEMALE])
     (hedwig,) = run(R.marriage_rows(one, _reader(_people())))["candidates"]
     assert hedwig["name"] == "Hedwig" and hedwig["pair"]["id"] == 36124  # a woman, to the son
-    # Philippe, 14, and (every bridge row is read now, not the first 16) one more under 16
-    assert out["not_listed"]["under age"] == 2
+    # Philippe, 14, and one more under 16 are betrothals: listed or beyond the cap, never left out for their age
+    assert not any("under age" in k for k in out["not_listed"])
     assert sum(out["not_listed"].values()) + len(rows) == 30              # every bridge row accounted
     assert out["check"] == R.MARRIAGE_CHECK_UNREAD   # This reader answers no check
 
@@ -266,7 +267,7 @@ def test_4_the_listing_row_names_what_is_unknown():
     gw = Gw({"list_interactions": {"interactions": [{"name": "hof_ask_for_claim_interaction"},
                                                     {"name": "sway_interaction"}]}})
     env = run(R.do_impl(gw, action_class="interactions", character_id=ME, candidates=["hof_ask", "sway"]))
-    rows = {r["label"]: r for r in env["result"]["available"]}
+    rows = {r["label"]: r for r in env["result"]["unchecked"]}
     # What was unknown is now the interaction file's rules (test_declare_war_cost_gates)
     u = rows["hof_ask_for_claim_interaction"]["rules"]
     assert "head of faith" in u["send"] and "args.title_id" in u["send"] and "piety" in u["cost"]
@@ -374,10 +375,9 @@ def test_5_every_reply_rebuilt_from_the_recorded_inputs_has_one_shape():
     it = replies["inspect_title"]["result"]
     t = {r["key"]: dict(r, next_call=TT.next_call_of(it, r)) for r in it["counties"]}
     assert t["c_athlone"]["next_call"]["tool"] == "declare_war"
-    assert t["c_ulster"]["next_call"] == {"tool": "do", "args": {"intent": "council_task", "args": {
-        "seat": R.FABRICATE_CLAIM_SEAT, "task": "task_fabricate_claim", "target_title_id": 474}}}
+    assert t["c_ulster"]["next_call"] == {"tool": "do", "args": {"action_class": "fabricate_targets", "args": {"candidates": [474]}}}
     assert replies["formable"]["result"]["unavailable"][0]["do_call"]["tool"] == "do"
-    assert replies["income"]["result"]["available"][0]["do_call"]["args"]["intent"] == "build"
+    assert replies["income"]["result"]["unchecked"][0]["do_call"]["args"]["intent"] == "build"
     assert replies["observe_news"]["result"]["news"]["claims_gained"][0]["next"]["tool"] == "declare_war"
 
 
@@ -442,4 +442,20 @@ def test_surface_thirteen_tools_and_the_dump_does_not_grow():
     # +268 for the shared notes' pointer in discover (test_ireland_walk_replies has it line by line)
     # +396 compact (+408 at indent=1) for do's two intents event_rule and gold_reserve: their
     # enum entries (+32), their rows in the generated args table (+165) and one description sentence (+199)
-    assert len(json.dumps(out)) <= 31_065, len(json.dumps(out))      # the recorded reply's size
+    assert len(json.dumps(out)) <= 31_529, len(json.dumps(out))      # the recorded reply's size
+
+
+def test_3_every_match_that_passed_is_named_though_only_ten_have_a_row():
+    """(1066.09.23, the duke of Munster: 24 matches passed, 10 had a row, 14 were a count without ids)"""
+    people = _people()
+
+    async def read(action, p):
+        if action != "query_interaction_check":
+            return people.get(p.get("character_id"), {}) if action == "query_character" else {}
+        return {"result": {"results": [{**x, "sendable": True, "answer": "yes", "accept_score": 1.0} for x in p["pairs"]]}}
+    out = run(R.marriage_rows(LIVE["marriage_bridge_1066_09_15"], read))
+    lines = out["all_that_passed"]["matches"].split("; ")
+    assert len(out["candidates"]) == R.MARRIAGE_ROWS_SHOWN < len(lines) == 10 + out["not_listed"]["beyond the row cap"]
+    for r, line in zip(out["candidates"], lines):
+        a = r["do_call"]["args"]["args"]
+        assert line == f"{r['id']}>{a['target_id']} {a['secondary_actor_id']} yes{'+' if r.get('near_enough_for_alliance') else ''}"

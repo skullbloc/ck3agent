@@ -1,11 +1,4 @@
-"""Rows from the Karling exploratory run (867, Charles of West Francia).
-
-Defect 1, the death estimate. fixtures/ruler_deaths.json is every seat-ruler death in the recorded
-trajectories (a census of the recorded games, plus the Karling
-run), with the ruler's age and health read at most once a year before it, and the rulers who outlived their
-runs (censored). The calibration below runs the shipped estimate over those rows. Without the calibration
-the game's health check alone put 26 of 27 deaths before its own 25 % year.
-"""
+"""Rows of a played game (867, Charles of West Francia): the faction read, and what reaches the seat of it."""
 import json
 import os
 import sys
@@ -15,84 +8,9 @@ import pytest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-import ruler_death as RD  # noqa: E402
-
-ROWS = json.load(open(os.path.join(HERE, "fixtures", "ruler_deaths.json")))["rows"]
-
-
-def _first_reads(died):
-    first = {}
-    for r in ROWS:
-        if r["died"] is died:
-            first.setdefault((r["game"], r["ruler"]), r)
-    return list(first.values())
-
-
-def _before(rows, q):
-    """How many of these rulers died by the band's year q (None = past the horizon: not before)."""
-    n = 0
-    for r in rows:
-        v = RD.estimate(r["age"], r["health"])["years"].get(q)
-        n += v is not None and r["hi"] <= v
-    return n
-
-
-def test_1_census_is_the_recorded_deaths():
-    dying = _first_reads(True)
-    assert len(dying) == 32                       # 29 enumerated, 2 had no age/health read before the death;
-    #                                               then game AH 28101, 34471 and game AI 12015;
-    #                                               then games AJ 31762 and AK 31762 (and two survivors)
-    assert any(r["game"] == "AG" and r["ruler"] == 12015 for r in dying)
-    assert len({r["game"] for r in ROWS}) >= 25
-
-
-def test_1_band_is_calibrated_on_the_recorded_deaths():
-    """From each dying ruler's first read: about a quarter dead by p25, half by p50, most by p90."""
-    dying = _first_reads(True)
-    n = len(dying)
-    assert 0.10 <= _before(dying, "p25") / n <= 0.40
-    assert 0.30 <= _before(dying, "p50") / n <= 0.70
-    assert _before(dying, "p75") / n >= 0.65
-    assert _before(dying, "p90") / n >= 0.90       # the range now..p90 holds the recorded deaths
-    every = [r for r in ROWS if r["died"]]
-    assert _before(every, "p90") / len(every) >= 0.90
-
-
-def test_1_band_is_not_trivially_short():
-    """The survivors (censored at their run's end): a band that said 'any day now' would be calibrated
-    on deaths and useless; most survivors outlived the 25 % year."""
-    alive = _first_reads(False)
-    out = 0
-    for r in alive:
-        v = RD.estimate(r["age"], r["health"])["years"]["p25"]
-        out += v is not None and r["hi"] > v
-    assert out / len(alive) >= 0.40
-
-
-def test_1_karling_reads():
-    # Turn 1 867.01.01: age 43, health 3.66; died 8.4 years later. Base: p25 16.8, p50 18.9.
-    est = RD.estimate(43.5, 3.66)["years"]
-    assert est["p25"] < 8.4 <= est["p90"] and est["p50"] <= 11
-    eta, basis, _ = RD.eta_years(43.5, 3.66)
-    assert eta <= 5 and "sooner" in basis
-    # Turn 18 874.05: health 2.79; died 1.1 years later. Base: p25 5.2.
-    assert RD.estimate(50.9, 2.79)["years"]["p25"] < 5.2
-
-
-def test_1_says_it_is_uncertain():
-    est = RD.estimate(40, 4.2)
-    assert "not a date" in est["uncertain"] and len(json.dumps(est)) < 600
-
-
-def test_1_CONTROL_the_game_check_alone_fails_the_calibration(monkeypatch):
-    """The control that runs: with the outside rate off (the superseded model) the same rows red."""
-    monkeypatch.setattr(RD, "OUTSIDE_MONTHLY_AT_40", 0.0)
-    dying = _first_reads(True)
-    assert _before(dying, "p25") >= 24
-
-
 # ── defect 2: the faction read ────────────────────────────────────────────────
 import faction_letters as FL  # noqa: E402
+import faction_threshold as FT  # noqa: E402
 from test_faction_letters import fac, game, snap, threat  # noqa: E402,F401
 
 GAME = os.environ.get("CK3_GAME_DIR") or os.path.expanduser(
@@ -104,38 +22,31 @@ def _karling_faction(**kw):
     return fac(fid=60, level="medium", discontent=38.0, power=171.4, type="claimant_faction", **kw)
 
 
-def test_2_a_faction_stronger_than_the_ruler_is_high_with_its_clock(game):
+def test_2_a_faction_stronger_than_the_ruler_gives_its_power_and_its_clock(game):
     (row,) = FL.news_part(snap(threat([])), snap(threat([_karling_faction()])))["factions_against_you"]
-    assert row["threat_level"] == "high" and row["power_pct"] == 171.4
+    assert "threat_level" not in row and row["power_pct"] == 171.4
     assert row["over_demand_threshold"] is True
     # the game's rule: +3 base, +min(10, round(3 x 4 x 91.4 / 80)) = +13 a month: (100 - 38) / 13 -> 5 months
-    assert row["demand_in"].startswith("about 5 months") and "90 days" in row["demand_in"]
-    assert "AS A LOSS" in row["if_war_lost"] and "vassal" in row["if_war_lost"]
+    assert row["demand_in"].startswith("about 5 months") and "days" not in row["demand_in"]
+    assert not {"if_war_lost", "if_accepted"} & set(row) and row["wants"].startswith("wants a title")
     assert any("imprison" in x for x in row["levers"]) and any("gift" in x for x in row["levers"])
-    # refusing a faction stronger than the ruler is not the suggested call any more; it is still offered
-    assert row["next"] == {"tool": "inspect", "args": {"subject": "factions"}}
-    assert row["refuse_call"]["args"]["intent"] in ("event_rule", "faction")
+    # its power moves no reply of ours toward an answer: no ready call stands beside any faction
+    assert "next" not in row and "refuse_call" not in row
+    (row,) = FL.news_part(snap(threat([])), snap(threat([_karling_faction(at_war=True)])))["factions_against_you"]
+    assert "takes the claimed titles" in row["if_war_lost"]
 
 
-def test_2_a_weak_faction_keeps_the_refuse_call_and_reads_no_demand(game):
+def test_2_a_weak_faction_has_no_ready_answer_and_reads_no_demand(game):
     (row,) = FL.news_part(snap(threat([])), snap(threat([fac(power=60.0)])))["factions_against_you"]
-    assert row["over_demand_threshold"] is False and row["demand_in"].startswith("not while")
-    assert row["next"]["args"]["intent"] == "event_rule" and "refuse_call" not in row
+    assert row["over_demand_threshold"] is False and "its discontent falls" in row["demand_in"] and "not while" not in row["demand_in"]
+    assert "next" not in row and "refuse_call" not in row
 
 
 def test_2_crossing_the_threshold_is_news(game):
     s1 = snap(threat([fac(power=70.0, level="low", discontent=10.0)]))
     s2 = snap(threat([fac(power=95.0, level="low", discontent=10.0)]))
     (row,) = FL.news_part(s1, s2)["factions_against_you"]
-    assert row["shown_because"].startswith("crossed the demand power threshold")
-
-
-def test_2_the_bridge_grade_is_never_lowered():
-    assert FL.graded_threat({"threat_level": "critical", "power_ratio": 10, "discontent": 0}) == "critical"
-    assert FL.graded_threat({"threat_level": "low", "power_ratio": 85, "discontent": 0}) == "medium"
-    # 85 %: +3 +round(12 x 5 / 80) = +4 a month; from 70 that is 8 months (medium), from 80 it is 5 (high)
-    assert FL.graded_threat({"threat_level": "low", "power_ratio": 85, "discontent": 70}) == "medium"
-    assert FL.graded_threat({"threat_level": "low", "power_ratio": 85, "discontent": 80}) == "high"
+    assert row["shown_because"].startswith("it now has the power its demand needs")
 
 
 def test_2_the_clock_constants_are_the_game_files():
@@ -148,15 +59,30 @@ def test_2_the_clock_constants_are_the_game_files():
         line = next(x for x in text.splitlines() if x.strip().startswith(name + " "))
         return float(line.split("=")[1].split("#")[0])
     assert val(txt, "DISCONTENT_THRESHOLD") == FL.DISCONTENT_THRESHOLD
-    assert val(txt, "DEFAULT_POWER_THRESHOLD") == FL.POWER_THRESHOLD
-    assert val(txt, "MAX_DEMAND_DELAY_DAYS") == FL.MAX_DEMAND_DELAY_DAYS
+    assert val(txt, "DEFAULT_POWER_THRESHOLD") == FT.BASE
     sv = open(os.path.join(GAME, "common", "script_values", "00_faction_values.txt"), encoding="utf-8-sig").read()
-    assert val(sv, "base_discontent_progress") == FL.BASE_PROGRESS
+    assert val(sv, "base_discontent_progress") == FT.BASE_PROGRESS
     block = sv.split("faction_discontent_for_extra_power")[1].split("\n}")[0]
-    assert f"multiply = {FL.EXTRA_PROGRESS_FACTOR}" in block and f"max = {FL.EXTRA_PROGRESS_MAX}" in block
+    assert f"multiply = {FT.EXTRA_FACTOR}" in block and f"max = {FT.EXTRA_MAX}" in block
     fx = open(os.path.join(GAME, "common", "factions", "00_factions.txt"), encoding="utf-8-sig").read()
     claimant = fx.split("claimant_faction = {")[1].split("power_threshold")[1][:40]
     assert "base = 80" in claimant
+    # every faction type of the game: the ones that need no power, and the base of the others
+    import re
+    folder = os.path.join(GAME, "common", "factions")
+    seen = {}
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith(".txt"):
+            continue
+        body = open(os.path.join(folder, name), encoding="utf-8-sig").read()
+        for t, rest in re.findall(r"^(\w+) = \{(.*?)^\}", body, re.S | re.M):
+            m = re.search(r"power_threshold = \{\s*(?:#[^\n]*\s*)*(?:base|value) = (\w+)", rest) or re.search(r"power_threshold = (\d+)", rest)
+            seen[t] = m and m.group(1)
+    assert {t for t, b in seen.items() if b == "0"} == set(FT.NO_POWER_NEEDED), seen
+    assert {t for t, b in seen.items() if b == "80"} == set(FT.LOWERED_BY), seen
+    assert {t: int(b) for t, b in seen.items() if b not in ("0", "80")} == FT.OWN_BASE, seen
+    row = {"type": "burgher_autonomy_faction", "power_ratio": 30.0, "discontent": 10.0}
+    assert FT.over(row) is True and FT.needs_word(row) == "25" and FT.per_month(row) is None
 
 
 # ── defect 3: a liege change in the step a lost war ended ─────────────────────

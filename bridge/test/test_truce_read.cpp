@@ -44,11 +44,17 @@ int main() {
     auto unread_clock = tr::slot_of(14492, 36124, 36124, SENT, 3, until, 2, 0, SENT);
     ROW("an unread clock does not drop a set slot", unread_clock.active);
     auto none_code = tr::slot_of(14492, 36124, 36124, SENT, 3, until, 3, today, SENT);
-    ROW("result 3 is no truce", !none_code.active);
+    ROW("a truce from no war's ending (result 3) binds too", none_code.active && none_code.expiry == until);
+    auto cleared = tr::slot_of(14492, 36124, 36124, SENT, 3, SENT, 3, today, SENT);
+    ROW("the no-truce date is no truce", cleared.matched && !cleared.active);
     auto stranger = tr::slot_of(14492, 36124, 77777, SENT, 3, until, 2, today, SENT);
     ROW("a relation without the character is not matched", !stranger.matched && !stranger.active);
     auto high_bits = tr::slot_of(14492u | 0x01000000u, 36124u | 0x02000000u, 36124, SENT, 3, until, 2, today, SENT);
     ROW("ids compare on 24 bits", high_bits.active);
+    // What it means for a declaration: never a refusal by itself (00_war.txt asks it of some cultures only)
+    ROW("no truce settles it", tr::declares(true, false) == tr::Declares::kClear);
+    ROW("a truce is a warning, no verdict", tr::declares(true, true) == tr::Declares::kCultureDecides);
+    ROW("not read is not 'no truce'", tr::declares(false, false) == tr::Declares::kUnread);
     std::printf("%d/%d rows\n", g_rows - g_fail, g_rows);
     return g_fail ? 1 : 0;
 }

@@ -12,6 +12,7 @@
 // read as MSVC strings (re/findings/windows/re_win2_veto_events.md §2).
 //
 // Route P3: query_ai_budget, the four AI budget buckets (ck3_offsets.h ai_budget).
+#include "asked_as_played.h"
 #include "bridge.h"
 #include "init_order.h"
 #include "ck3_offsets.h"
@@ -279,6 +280,12 @@ bool do_set_event_rule(const char* params_json, std::string* out) {
         if (!er::event_key_ok(ev)) return fail("bad_event_key");
     }
     if (op == "set") {
+        // `needs`: the option's script asks who runs its ruler, at once ("played") or in events that come days later
+        // too ("later"). Without the means to have him taken for a played one the rule is not made.
+        const char* needs = json_get_string(params_json, "needs");
+        const std::string nd = needs && acts_reopened() ? needs : "";
+        if (!nd.empty() && nd != "played" && nd != "later") return fail("bad_needs");
+        if (!nd.empty() && !(answers_ready() && (nd == "played" || chain_ready()))) return fail("asked_as_played_unavailable");
         const char* ans = json_get_string(params_json, "answer");
         if (!ans || !er::kind_by_name(ans, &rule.kind)) return fail("answer_must_be_option_decline_or_pay_if");
         const char* opt = json_get_string(params_json, "option");

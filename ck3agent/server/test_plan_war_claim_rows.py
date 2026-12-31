@@ -1,8 +1,8 @@
 """Defect 1 (and the plan_war halves of defect 4): a plan_war row is
 declarable by the same gate declare_war applies.
 
-THE HAZARD, from the pilot transcripts (ck3agent 2026.11.0, budget0 e1/s2 and
-e2/s2, Charles 12015, 0867.01.01). plan_war answered
+THE HAZARD, from recorded games (ck3agent 2026.11.0,
+Charles 12015, 0867.01.01). plan_war answered
 
   {"declare_args":{"target_id":13356,"cb":"claim_cb","cb_title_id":7448,
    "claimant_id":null},"title":"c_venaissin","claim_pressed":false,
@@ -81,7 +81,7 @@ def _character(p):
 
 
 def _venaissin_conquest():
-    # do_query_conquest_targets row shape, as the e1/s1 seat printed it with jq
+    # do_query_conquest_targets row shape, as recorded
     return {"duchies": [{"duchy_id": 7440, "duchy_key": "d_provence", "remaining_counties": [
         {"county_id": C_VENAISSIN, "county_key": "c_venaissin", "county_name": "Venaissin",
          "holder_id": 13400, "holder_top_liege_id": LOTHAR, "holder_top_liege_independent": True,
@@ -144,7 +144,7 @@ def test_C2_a_claim_cb_with_no_pressed_claim_title_is_not_offered():
     res = _run(R.plan_war_impl(gw, character_id=CHARLES, goal_scoped=False, ally_free_only=False))["result"]
     assert not [t for t in res["targets"] if t["declare_args"]["cb"] == "claim_cb"], res["targets"]
     gates = [(e.get("blocked") or {}).get("gate") for e in res["excluded"]]
-    assert "claim_not_pressed" in gates, res["excluded"]
+    assert "gate_introspection_unavailable" in gates, res["excluded"]
 
 
 def test_C3_CONTROL_a_conquest_cb_row_keeps_the_county():
@@ -189,6 +189,9 @@ def test_a_de_jure_row_reads_no_claims_so_its_claim_pressed_is_null():
     rows = {t["declare_args"]["cb"]: t for t in env["result"]["targets"]}
     assert set(rows) == {"county_conquest_cb", "individual_county_de_jure_cb"}, rows
     assert rows["individual_county_de_jure_cb"]["claim_pressed"] is None
+    dj_row = rows["individual_county_de_jure_cb"]
+    assert "belongs by right to a title of yours" in dj_row["notes"] and "usurps" not in dj_row["notes"] and "de-jure right" not in dj_row["notes"]
+    assert dj_row["declare_args"]["cb_title_id"] == C_VENAISSIN
     assert rows["county_conquest_cb"]["claim_pressed"] is None
 
 
@@ -242,7 +245,7 @@ def test_C6_a_claim_row_with_no_cbs_options_and_no_pressed_claim_is_excluded():
     res = _run(R.plan_war_impl(gw, character_id=CHARLES, goal_scoped=False, ally_free_only=False))["result"]
     assert not [t for t in res["targets"] if t["declare_args"]["cb"] == "claim_cb"], res["targets"]
     gates = [(e.get("blocked") or {}).get("gate") for e in res["excluded"]]
-    assert "claim_not_pressed" in gates, res["excluded"]
+    assert "gate_introspection_unavailable" in gates, res["excluded"]
 
 
 def test_C7_CONTROL_a_pressed_claim_row_with_no_cbs_options_is_offered():
@@ -297,3 +300,19 @@ def test_C8_every_offered_claim_row_is_usable():
             if R.is_claim_cb_name(t["declare_args"]["cb"]):
                 assert t["claim_pressed"] is True or \
                     t["declare_args"].get("claimant_id") in (None, CHARLES), t
+
+
+def test_a_courtiers_claim_makes_the_row_his_war_and_says_whose_it_is():
+    """The game's list has the claim of a man of your court on the county's ruler (1066.09.20: Munster's courtier on two
+    Irish counties, both excluded claim_not_pressed)."""
+    courtier = 31760
+    row = dict(_claim_cbs_row(title=C_VENAISSIN, claimant=courtier), claim_of_another=True,
+               offered=[{"claimant_id": courtier, "titles": [{"id": C_VENAISSIN, "key": "c_venaissin"}]}])
+    gw = GW({"query_character": _character, "query_conquest_targets": _venaissin_conquest(),
+             "query_valid_war_targets": {"targets": []}, "query_cb_validity_strict": _strict("claim_cb"),
+             "query_cbs_for_target": _cbs([row])})
+    res = _run(R.plan_war_impl(gw, character_id=CHARLES))["result"]
+    (t,) = res["targets"]
+    assert t["declare_args"] == {"target_id": LOTHAR, "cb": "claim_cb", "cb_title_id": C_VENAISSIN, "claimant_id": courtier}
+    assert t["claim_of_another"] == R.CLAIM_OF_ANOTHER and t["claim_pressed"] is None
+    assert all("offered" not in o for o in t["cb_options"])

@@ -78,6 +78,9 @@ DECLARED = {
     # event_handler.cpp — the human player's own event popups, tick-side
     "poll_and_notify_events": "tick-side: the human player's pending events",
     "auto_respond_pending_events": "tick-side: the human player's pending events",
+    # action_handlers.cpp — the demo templates' human: a letter's recipient, the seat moved
+    "demo_human_player_id": "the demo templates' human player (a letter's recipient, the seat demo_seat_player "
+                            "moves), never the actor: do_script_action resolves that from actor_id",
     # intent_dispatch.cpp — the PLAYER_CHAR_ID swap around an already-resolved actor
     "execute_create_title_intent": "swaps PLAYER_CHAR_ID to the intent's NAMED actor and back",
     # snapshot.cpp — the tick snapshot of the controlled set

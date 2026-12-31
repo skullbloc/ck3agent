@@ -33,11 +33,9 @@ from typing import Any
 _ACT_TYPES = {"interaction", "war", "decision", "event", "law", "lifestyle", "council_task", "building",
               # write tools — validated bridge-side (their handlers return explicit reject reasons
               # like position_id_required / maa_type_required), so they pass the pre-flight gate.
-              "appoint", "maa", "contract", "move_capital", "hire_mercenary", "faith",
-              # culture: convert the actor's OWN culture (e.g. "english"/"anglo_saxon").
-              # THE convert-own-culture lever — unblocks e_britannia (culture-gated can_create).
-              # Routes to set_character_culture (engine SetCultureOnCharacter); self-validates bridge-side.
-              "culture",
+              "appoint", "maa", "contract", "move_capital", "hire_mercenary",
+              # (faith / culture are gone: their setters are not a player's action;
+              # redesign.PARITY_RETIRED_INTENTS)
               # scheme: start or cancel a scheme owned by an AI ruler. Routes to
               # scheme_action; redesign._do_scheme refuses a start without scheme and
               # target_id, and the game's CanStartScheme decides the rest.
@@ -60,7 +58,6 @@ _SELF_INTERACTIONS = {
 
 # CB indices that strictly require cb_title_id to dispatch successfully.
 # claim_cb (11) and the de_jure family all need a specific title.
-# See CLAUDE.md and re/findings/re_war.md.
 _TITLE_REQUIRED_CB_INDICES = {11}  # claim_cb
 _TITLE_REQUIRED_CB_NAME_PREFIXES = ("claim_", "de_jure_")
 

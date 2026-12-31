@@ -5,6 +5,8 @@ bridge does (ipc_server.cpp): `{"type":"auth_ok"}` for the token in
 endpoint.json, `{"type":"auth_refused"}` and a close otherwise. Without an
 endpoint the client keeps its AF_UNIX path (nothing here touches it).
 """
+import pytest
+import os
 import json
 import socket
 import threading
@@ -83,6 +85,7 @@ def test_another_transport_is_refused(tmp_path):
     assert c.connect(timeout=1) is False
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows always has an endpoint.json path")
 def test_no_endpoint_keeps_the_unix_socket_path(tmp_path):
     c = BridgeClient(socket_path=str(tmp_path / "missing.sock"))
     assert c.endpoint is None

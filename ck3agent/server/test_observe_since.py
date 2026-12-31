@@ -8,21 +8,12 @@ one is a Python-repr dict — "war: {'tick': 61, 'attacker_id': 30966, ...}" —
 because the old string delta fell back to `str(rec)` when a record carried no
 `summary` or `name`, which the bridge's war and scheme records never do.
 
-TWO FIXES, AND THE SECOND IS THE ONE THAT MATTERS. Read RECORDS so the thing
-can be filtered at all; then SAY WHAT WAS DROPPED. The second one matters
-because a filter that reports "4,312 withheld" states a fact, while one that
-silently returns 14 asserts that 14 was all there was.
+Read RECORDS so the thing can be filtered; then say that it was filtered, without a count: how much happened
+between others is not shown to a player, and a count that moves tells that something did.
 
   S1  a record naming the seat's character id is MINE
-  S2  a record naming other ids is withheld, and `withheld.count` says so
-  S3  THE CONTROL THAT CARRIES THE FIX: the withheld count is non-zero when
-      entries were dropped. A filter that returns only `mine` with no count
-      would pass a naive test and is the hazard.
-  S4  `by_kind` breaks the withheld down, so "quiet period" and "filtered"
-      are distinguishable
-  S5  THE CONTROL ON HONESTY: a record this reader CANNOT classify is counted
-      as withheld AND as `unclassified` -- "I could not tell" is never "not
-      about you"
+  S2  what others do changes nothing in the reply; the note says others are not listed
+  S5  a record this reader cannot classify is not claimed as mine
   S7  `delta` keeps its name and is now the seat's own entries
 
 (C)1 widened "mine" from the character to the REALM. S1-S7 all passed
@@ -122,30 +113,18 @@ class ObserveSince(unittest.TestCase):
         s, _ = _since([MINE])
         self.assertEqual(len(s["mine"]), 1)
         self.assertEqual(s["mine"][0]["war_id"], 14)
-        self.assertEqual(s["withheld"]["count"], 0)
 
-    def test_S2_S3_CONTROL_the_withheld_are_counted(self):
-        s, _ = _since([MINE, FOREIGN_1, FOREIGN_2])
-        self.assertEqual(len(s["mine"]), 1, "only the seat's entry is mine")
-        self.assertEqual(s["withheld"]["count"], 2,
-                         "a filter that returned only `mine` with no count "
-                         "would assert that 1 was all there was")
-        self.assertGreater(s["withheld"]["count"], 0)
+    def test_S2_no_count_of_what_happens_elsewhere(self):
+        """Two worlds that differ only in the wars and schemes of others give one reply."""
+        busy, _ = _since([MINE, FOREIGN_1, FOREIGN_1, FOREIGN_2, UNCLASSIFIABLE])
+        quiet, _ = _since([MINE])
+        self.assertEqual(busy, quiet)
+        self.assertEqual(len(busy["mine"]), 1)
+        self.assertIn("neither listed nor counted", busy["withheld"]["note"])
 
-    def test_S4_by_kind_distinguishes_quiet_from_filtered(self):
-        s, _ = _since([FOREIGN_1, FOREIGN_1, FOREIGN_2])
-        self.assertEqual(s["withheld"]["by_kind"], {"war": 2, "scheme": 1})
-        quiet, _ = _since([])
-        self.assertEqual(quiet["withheld"]["count"], 0)
-        self.assertEqual(quiet["withheld"]["by_kind"], {},
-                         "a quiet period and a filtered one must not look alike")
-
-    def test_S5_CONTROL_unclassifiable_is_withheld_not_claimed_as_mine(self):
+    def test_S5_CONTROL_unclassifiable_is_not_claimed_as_mine(self):
         s, _ = _since([UNCLASSIFIABLE])
-        self.assertEqual(len(s["mine"]), 0,
-                         "'I could not tell' is never 'not about you'")
-        self.assertEqual(s["withheld"]["unclassified"], 1)
-        self.assertEqual(s["withheld"]["count"], 1)
+        self.assertEqual(len(s["mine"]), 0)
 
     def test_S7_delta_keeps_its_name_and_is_now_the_seats_own(self):
         s, delta = _since([MINE, FOREIGN_1, FOREIGN_2])
@@ -173,10 +152,8 @@ class ObserveSince(unittest.TestCase):
         with_v, _ = _since([war], realm={"vassals": [{"id": self.VASSAL}]})
         self.assertEqual(len(without["mine"]), 0,
                          "no vassal list -> the war is foreign")
-        self.assertEqual(without["withheld"]["count"], 1)
         self.assertEqual(len(with_v["mine"]), 1,
                          "a war on my vassal is my realm's war")
-        self.assertEqual(with_v["withheld"]["count"], 0)
         self.assertIn("vassals(1)", with_v["matched_on"])
 
     def test_S9_a_war_naming_the_liege_is_mine_and_the_reach_says_so(self):

@@ -22,6 +22,11 @@ import sys
 
 import pytest
 
+#: nine values a seat might choose
+GENOME = {"boldness": 85, "energy": 90, "greed": -20, "rationality": 50, "vengefulness": 30, "compassion": -10,
+          "honor": 20, "zeal": 40, "sociability": 30}
+
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 
 redesign = pytest.importorskip("redesign")
@@ -99,7 +104,7 @@ def test_council_task_seat_reaches_the_wire_under_the_key_the_bridge_reads():
 def test_council_task_no_seat_sends_no_seat():
     gw = ScriptedGateway(replies={"set_council_task": {"success": True}})
     _run(redesign.do_impl(gw, intent="council_task", character_id=13902,
-                          args={"task": "task_domestic_affairs"}))
+                          args={"task": "task_collect_taxes"}))
     sent = [p for a, p in gw.writes if a == "set_council_task"][0]
     assert "seat" not in sent
 
@@ -146,7 +151,7 @@ def test_laws_enumerate_reads_the_groups_the_bridge_emits():
         "groups": [{"group_name": "crown_authority", "current_law": "crown_authority_0",
                     "options": [{"name": "crown_authority_1", "law_id": 5, "level": 1}]}]}})
     env = _run(redesign.do_impl(gw, action_class="laws", character_id=13902))
-    rows = env["result"]["available"]
+    rows = env["result"]["unchecked"]
     assert [r["do_call"]["args"]["args"]["law"] for r in rows] == ["crown_authority_1"]
     assert "crown_authority_0" in rows[0]["label"]
     seg = _handler_text("query_handlers.cpp", "do_query_available_law_changes")
@@ -169,9 +174,9 @@ def test_mercenary_rows_carry_label_troops_and_the_actor():
         "cost_note": "cost is null"}})
     env = _run(redesign.do_impl(gw, action_class="mercenaries", character_id=13902))
     (action, params), = [r for r in gw.reads if r[0] == "query_hireable_mercenaries"]
-    assert params == {"actor_id": 13902, "max_results": 25}
-    row = env["result"]["available"][0]
-    assert row["label"] and row["troops"] == 1451 and row["distance_px"] == 40
+    assert params == {"actor_id": 13902, "max_results": 0}      # all: his own culture's companies are in range from afar
+    row = env["result"]["unchecked"][0]
+    assert row["label"] and row["troops"] == 1451 and "distance_px" not in row
     codes = {w["code"] for w in env["warnings"]}
     # The price is now estimated from the game's defines (test_ally_join_and_loss_price)
     assert {"merc_price_estimate", "truncated"} <= codes
@@ -180,15 +185,15 @@ def test_mercenary_rows_carry_label_troops_and_the_actor():
 def test_men_at_arms_is_an_action_class_with_rows():
     assert "men_at_arms" in tools.ACTION_CLASSES and "men_at_arms" in redesign.ACTION_CLASSES
     gw = ScriptedGateway(replies={"query_maa_types": {
-        "gold": 100.0,
-        "types": [{"maa_type": "huscarl", "recruit_cost": 115.2, "upkeep_per_stack": 1.5,
+        "gold": 100.0, "government": "feudal_government", "regiment_refs": {"personal": 1, "title": 0},
+        "types": [{"maa_type": "bowmen", "recruit_cost": 115.2, "upkeep_per_stack": 1.5,
                    "affordable": False, "fielded_regiments": 0},
                   {"maa_type": "light_footmen", "recruit_cost": 45.0, "upkeep_per_stack": 0.45,
                    "affordable": True, "fielded_regiments": 2}]}})
     env = _run(redesign.do_impl(gw, action_class="men_at_arms", character_id=13902))
-    assert [r["do_call"]["args"]["args"]["maa_type"] for r in env["result"]["available"]] == ["light_footmen"]
-    blocked = env["result"]["unavailable"][0]["blocked"]
-    assert blocked["gate"] == "insufficient_gold"
+    assert [r["do_call"]["args"]["args"]["maa_type"] for r in env["result"]["unchecked"]] == ["light_footmen", "bowmen"]
+    assert env["result"]["unavailable"] == []
+    assert "less than the listed price" in env["result"]["unchecked"][1]["not_checked"]
     reg = open(os.path.join(BRIDGE_SRC, "action_registry.inc")).read()
     assert 'BRIDGE_ACTION("query_maa_types", do_query_maa_types)' in reg
 
@@ -228,7 +233,7 @@ def test_cbs_says_it_is_the_authority():
 def test_set_phase_reasserts_the_ai_gate_on_the_RESOLVED_actor():
     gw = ScriptedGateway(cid=30853, replies={"set_character_ai": {"success": True,
                                                                   "ai_enabled": True}})
-    env = _run(redesign.set_phase_impl(gw, phase="consolidate", character_id=0))
+    env = _run(redesign.set_phase_impl(gw, overrides=GENOME, character_id=0))
     sent = [p for a, p in gw.writes if a == "set_character_ai"]
     assert sent == [{"character_id": 30853, "enabled": True}], sent
     assert env["result"]["ai_gate"]["reasserted"] is True
@@ -238,7 +243,7 @@ def test_set_phase_reasserts_the_ai_gate_on_the_RESOLVED_actor():
 def test_set_phase_reports_a_refused_reassert():
     gw = ScriptedGateway(cid=30853, replies={"set_character_ai": {
         "success": False, "ai_enabled": None, "reason": "no_ai_controller"}})
-    env = _run(redesign.set_phase_impl(gw, phase="consolidate", character_id=30853))
+    env = _run(redesign.set_phase_impl(gw, overrides=GENOME, character_id=30853))
     assert env["result"]["ai_gate"] == {"character_id": 30853, "reasserted": False,
                                         "ai_enabled_read_back": None,
                                         "reason": "no_ai_controller"}
@@ -250,13 +255,13 @@ def test_set_phase_reads_the_ai_byte_back_not_the_write_return():
     # as it reads after the store; a store that did not take is not reasserted.
     gw = ScriptedGateway(cid=30853, replies={"set_character_ai": {
         "success": True, "ai_enabled": False, "requested": True, "applied": False}})
-    env = _run(redesign.set_phase_impl(gw, phase="consolidate", character_id=30853))
+    env = _run(redesign.set_phase_impl(gw, overrides=GENOME, character_id=30853))
     assert env["result"]["ai_gate"]["reasserted"] is False
     assert env["result"]["ai_gate"]["ai_enabled_read_back"] is False
     assert "ai_gate_reassert_failed" in {w["code"] for w in env["warnings"]}
     ok = ScriptedGateway(cid=30853, replies={"set_character_ai": {
         "success": True, "ai_enabled": True, "requested": True, "applied": True}})
-    env = _run(redesign.set_phase_impl(ok, phase="consolidate", character_id=30853))
+    env = _run(redesign.set_phase_impl(ok, overrides=GENOME, character_id=30853))
     assert env["result"]["ai_gate"]["reasserted"] is True
     assert env["result"]["ai_gate"]["ai_enabled_read_back"] is True
 
@@ -279,18 +284,19 @@ def test_bridge_set_character_ai_failure_does_not_claim_ai_enabled():
     assert 'rb.key("ai_enabled"); rb.value_null();' in body
 
 
-def test_men_at_arms_enumerate_is_capped_and_candidates_filter():
+def test_men_at_arms_enumerate_is_capped_and_candidates_filter(monkeypatch):
+    monkeypatch.setattr(redesign._maa, "locked", lambda *a: None)
     types = [{"maa_type": f"t{i}", "recruit_cost": float(i), "upkeep_per_stack": 0.1,
               "affordable": True, "fielded_regiments": 0} for i in range(109)]
     gw = ScriptedGateway(replies={"query_maa_types": {"gold": 1e6, "types": types}})
     env = _run(redesign.do_impl(gw, action_class="men_at_arms", character_id=13902))
-    rows = env["result"]["available"]
+    rows = env["result"]["unchecked"]
     assert len(rows) == redesign.MAA_ENUMERATE_CAP
     assert rows[0]["do_call"]["args"]["args"]["maa_type"] == "t1", "zero-cost type must sort last"
     assert "truncated" in {w["code"] for w in env["warnings"]}
     env = _run(redesign.do_impl(gw, action_class="men_at_arms", character_id=13902,
                                 candidates=["t0", "t50"]))
-    assert sorted(r["do_call"]["args"]["args"]["maa_type"] for r in env["result"]["available"]) == ["t0", "t50"]
+    assert sorted(r["do_call"]["args"]["args"]["maa_type"] for r in env["result"]["unchecked"]) == ["t0", "t50"]
 
 
 def test_building_rows_come_from_the_bridge_reply_and_name_the_holding_they_need():
@@ -299,7 +305,7 @@ def test_building_rows_come_from_the_bridge_reply_and_name_the_holding_they_need
     types = [{"name": f"b_{i:02d}", "level": 1} for i in range(45)]
     gw = ScriptedGateway(cid=13902, replies={"query_building_types": {"building_types": types}})
     env = _run(redesign.do_impl(gw, action_class="buildings", character_id=13902))
-    rows = env["result"]["available"]
+    rows = env["result"]["unchecked"]
     assert len(rows) == redesign.BUILDING_ENUMERATE_CAP
     assert rows[0]["do_call"] == {"tool": "do", "args": {"intent": "build", "args": {"building": "b_00"}}}
     assert "location_id" in rows[0]["needs"]
@@ -307,7 +313,7 @@ def test_building_rows_come_from_the_bridge_reply_and_name_the_holding_they_need
     gw = ScriptedGateway(cid=13902, replies={"query_building_types": {"building_types": types}})
     env = _run(redesign.do_impl(gw, action_class="buildings", character_id=13902,
                                 candidates=["b_44"]))
-    assert [r["do_call"]["args"]["args"]["building"] for r in env["result"]["available"]] == ["b_44"]
+    assert [r["do_call"]["args"]["args"]["building"] for r in env["result"]["unchecked"]] == ["b_44"]
     # args.location_id: each row is the game's verdict there (construction_check)
     # and its do_call is complete (no `needs`).
     checks = {
@@ -333,7 +339,8 @@ def test_building_rows_come_from_the_bridge_reply_and_name_the_holding_they_need
     assert "needs" not in row
     assert un["b_02"]["blocked"]["raw_reason"] == "construction_refused"
     assert un["b_02"]["blocked"]["summary"] == "the game refuses: This Barony already contains a Holding"
-    assert un["b_03"]["blocked"]["summary"] == "the game refuses: Missing gold 318"
+    # the gold is all it names, and a rule without words (terrain, culture) may stand behind it: said
+    assert un["b_03"]["blocked"]["summary"] == "the game refuses: Missing gold 318" + redesign._buildings_read.GOLD_SO_FAR
     # One call for the whole list (one inline engine call per row, on the
     # IPC thread, tripped the scope latch); none per building.
     assert [r for r in gw.reads if r[0] == "construction_check"] == [
@@ -377,6 +384,16 @@ def test_the_games_tooltip_text_reads_plain():
         "Requires that Serene Doge Orso's Government Enables Bartering"
 
 
+def test_a_line_that_holds_is_no_reason_of_a_refusal():
+    # the game's tooltip prints it beside the line that fails, with its pass icon
+    holds = _INNOVATION.replace("trigger_fail!", "trigger_pass_inactive!")
+    assert redesign.engine_text(holds) == "met: The Swabian Culture has the Battlements Innovation"
+    say = redesign._build_refusal_summary
+    assert say({"engine_reasons": [_MISSING_GOLD, holds]}) == say({"engine_reasons": [_MISSING_GOLD]})
+    assert say({"engine_reasons": [_INNOVATION, holds]}) == "the game refuses: not met: The Swabian Culture has the Battlements Innovation"
+    assert "met: The Swabian" in say({"engine_reasons": [holds]})
+
+
 def test_build_refusal_carries_the_games_reasons_and_a_build_sends_no_execute_flag():
     # Build runs the player's construction path; a
     # refusal names the game's reasons, as its tooltip shows them.
@@ -394,18 +411,10 @@ def test_build_refusal_carries_the_games_reasons_and_a_build_sends_no_execute_fl
                                                  "location_id": 1142})]
 
 
-def test_an_obligation_raise_is_refused_with_a_named_gate_and_the_reason():
-    # The raise refusal read as gate unmapped_refusal.
-    gw = ScriptedGateway(cid=10465, replies={"set_obligation_level": {
-        "success": False, "action": "set_obligation_level", "reason": "raise_requires_negotiation",
-        "old_level": 2, "requested_level": 3}})
-    env = _run(redesign.do_impl(gw, intent="set_obligation", character_id=10465,
-                                args={"vassal_id": 10749, "obligation": "feudal_government_taxes",
-                                      "level": 3}))
-    assert env["ok"] is False and env["verdict"] == "rejected"
-    b = env["blocked"]
-    assert b["gate"] == "target_ineligible" and b["raw_reason"] == "raise_requires_negotiation"
-    assert "consent" in b["summary"] and "2 -> 3" in b["summary"]
-    assert gw.writes == [("set_obligation_level", {"actor_id": 10465, "vassal_id": 10749,
-                                                   "obligation": "feudal_government_taxes",
-                                                   "level": 3})]
+def test_scenery_is_neither_listed_nor_ordered():
+    # opt4: walls_01 stood among what can be built at four holdings, for 0 gold and 0 days; no window of the game lists it
+    gw = ScriptedGateway(cid=13902, replies={"query_building_types": {"building_types": [{"name": "walls_01"}, {"name": "b_01"}]}})
+    env = _run(redesign.do_impl(gw, action_class="buildings", character_id=13902))
+    assert [r["label"] for r in env["result"]["unchecked"]] == ["b_01"]
+    env = _run(redesign.do_impl(gw, intent="build", character_id=13902, args={"building": "walls_01", "location_id": 1142}))
+    assert env["ok"] is False and "scenery" in env["blocked"]["summary"] and gw.writes == []

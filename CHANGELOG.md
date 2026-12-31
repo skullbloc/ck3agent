@@ -1,7 +1,510 @@
 # Changelog
 
-All notable changes to ck3agent. Versions are calendar-based
-(`YYYY.MM.PATCH`); the git tag is the version with a `v` prefix.
+All notable changes to ck3agent. Versions are `YEAR.SERIES.PATCH`: the year,
+a release-series number that does not track the month (the 2026.12 series
+began in November 2026), and a patch number; the git tag is the
+version with a `v` prefix.
+
+## 2026.12.13 — 2027-01-01
+
+The confederate-partition forecast of `succession_plan` is rebuilt. It is
+checked against four recorded deaths of rulers under confederate partition:
+three kings, and a queen at whose death a younger son left the realm with a
+kingdom the succession law created, although every read before the death
+said he would stay.
+
+**It is for CK3 1.21.2.** Earlier versions are for CK3 1.18.3.1 and do not
+load in 1.21.2, and this one does not load in 1.18.3.1. If your game is still
+1.18.3.1, stay on 2026.12.12. Some calls are not available on 1.21.2 yet and
+say so (`unavailable_on_build`): the war stance, a title's history, the
+state of an election, the raid order, and setting a character's faith or
+culture among them. What the toolkit says about the game's rules and prices
+was made anew from the files of 1.21.2, and a check that reads those files
+is run before a release; the server reads no files of another version. What was
+measured in a running game of 1.18.3.1, or read from its program, and not
+again is not in that check: how a partition shares the land is one such.
+
+**It also runs on Windows**, 64-bit, with the same game version. There is a
+zip with an installer; [the Windows page](docs/windows.md) says how to install
+it and what is missing there: orders to armies, and a few reads.
+It was tried on one Windows 11 computer, always with Steam closed and so
+without the game's expansions.
+The bridge is `msacm32.dll` beside the game.
+
+This version has breaking changes. The toolkit stops answering reads, and
+stops offering actions, that a player of the game does not have (the next
+section and "Removed or refused"): several calls that worked in 2026.12.12
+are now refused. There are still thirteen tools with the same names, but
+`do` lost seven intents (`appoint`, `convert_culture`, `convert_faith`,
+`move_capital`, `set_doctrine`, `set_education_focus`, `set_obligation`) and
+one peace term, and `inspect` gained two
+subjects. The bridge adds two fields to its faction reads, and its Windows
+log lines changed format (below).
+
+**Reads about other rulers are now limited to a list**
+
+Reads about other rulers are now limited to a list. Earlier versions, up to
+and including 2026.12.12, answered with more than the game shows a player:
+another ruler's exact AI personality values, stress and health; secret
+schemes at the moment they start, and plots against any character whether or
+not they were exposed; and the casus belli another ruler holds. A read about
+another ruler that is not on the toolkit's list is now refused. If you
+compared results from an earlier version with human play, this difference
+applies to them.
+
+* **The refusal.** It is `blocked.gate: "not_visible_to_player"`; nothing is
+  read. `observe`, `plan_war`, `succession_plan`, `cbs`, `discover` and
+  `do(action_class=...)` answer about your own rulers only. So do these
+  `query` domains: `armies`, `call_to_arms`, `conquest_targets`, `council`,
+  `faction_threat`, `factions`, `fascination_progress`,
+  `innovation_progress`, `law_options`, `levy_readiness`, `lifestyle`,
+  `relative_power`, `research_speed`, `vassal_loyalty`; and these
+  `inspect` subjects: `armies`, `call_to_arms`, `council`, `economy`,
+  `factions`, `health`, `heir_plan`, `lifestyle`, `map`, `research`,
+  `threats`, `truces`, `vassals`, `war_stance`. A `query` with several
+  `domains` is refused whole if one of them is not open. Every ruler your
+  session holds counts as your own.
+* **Words in place of numbers.** Where a reply would have carried another
+  character's personality values or health, it now carries
+  `personality_in_words` (at most two tendencies, such as "very honorable,
+  somewhat generous", or "balanced") and `health_in_words` (from "Dying" to
+  "Excellent"), with the game's own words and cut-offs. That the game names
+  the two largest tendencies is our inference. Stress has no replacement.
+  `hidden_from_player` names the numbers left out. Your own ruler's
+  are unchanged. `steer` no longer reads another character's axes
+  (`not_a_player_action`).
+* **A character read passes listed fields only**, so a field added later stays
+  hidden until it is listed. A realm read of another ruler leaves out his
+  income and expenses.
+* **Schemes and hooks.** Another character's secret scheme is shown only once
+  it is exposed, including one against your ruler. The reply does not say
+  whether one was left out. An exposed scheme is shown without its agents: the
+  game lists the discovered ones, and the bridge cannot tell them from the
+  rest. That is a known limit: a player sees more there than the reply says.
+  The feed of new schemes lists your own rulers' only. Of another character's
+  hooks, only those between him and your rulers are shown. The council-task
+  feed lists your own rulers' only.
+* **Designated heirs and claims.** Whom another ruler has designated his heir
+  is left out. A read of a title's succession leaves it out for your own title
+  too (read your own character for it). His present heir is still given.
+  Another ruler's claims come without `declarable` and `block_reason`, and a
+  title's claimants read as another ruler without `backable_by_attacker` and
+  `not_backable_reason`. These replies do not say that anything was left out.
+  The claims, truces, alliances and wars behind that answer are still given.
+* **No estimate of whether an ally joins.** Whether a defender's ally will
+  answer his call was estimated from the terms the game's AI uses. It is gone:
+  the war reads name his allies with their strength, and give your odds
+  against him alone and against him with all of them. No tool reply gives an
+  AI faction leader's monthly chance to press his demand
+  (`ai_press_chance_pct`, `ultimatum_progress_pct`).
+* **Breaking: nothing from the script files that no window shows.** The
+  toolkit reads the game's event and decision files for its own work and used
+  to pass on what it found. An event your ruler has not met is not described
+  any more, and a rule for it is in general words alone: `answer=decline`
+  (take no option that takes gold) or `answer=pay_up_to` with `amount` and
+  `keep`. Naming an option, an else or another coin there is refused
+  (`names_an_option`) in the same words for every name, and an accepted rule
+  gets its own words back, whether the event exists or not. Once the event has
+  come, `option` and `pay_if` take the options it showed, by key or by place
+  among them; news says whether a rule was used (`rule_used`). The list, the
+  clear and the limit of 32 are of the rules you set, a family counted as one.
+  Of an event he has met
+  a reply gives the options its window always offers, the one taken, and what
+  their tooltips name; an event's reply no longer has `option_effects`, `demand_inputs`,
+  `ai_would_pick`, `ai_would_have` or `event_check`. A decision is
+  told by its price and its visible effects: `fires` and
+  `free_decisions_ahead` are gone. The price of a claim or of a faction's
+  demand is shown when the letter comes. A family rule
+  (`event="stress_threshold.*"`) no longer lists its events or options.
+* **Breaking: how the game's AI decides is not told.** Its scores, chances,
+  weights and conditions are out of every reply: `ai_score` of activities, the
+  conditions under which it takes a decision or creates a title, how it weighs
+  a faction's demand, the head of faith's terms before you ask him.
+* **Prices without their formula.** The price of a law, the prestige of a
+  war's ending and the charge of an answered letter are numbers where the game
+  states one, and otherwise "the window shows it"; the names of script files,
+  conditions and factors are out of the replies (`multipliers` of the culture
+  change, `one_of` and `if_its_conditions_held` of a letter, `label_source` of
+  a casus belli). What a reply should never carry is taken out at the end, and
+  the server's log says what it was.
+* **The list is not fully checked.** For nine of the listed reads the toolkit
+  names the game's interface file that shows them; the scheme and hook reads
+  are listed because they are filtered as above. The other 49 (30 `query`
+  domains and 19 `inspect` subjects, among them `claims`, `laws`, `opinion`,
+  `succession` and `traits`) are open because the game is known to show them,
+  and have not yet been traced to a screen. Some may still answer with more
+  than a player sees, and some refused reads may be ones a player has.
+* **Acting as another ruler.** `do`, `set_phase`, `steer`, `pass_turn` and
+  `declare_war` asked with a ruler this session does not hold now run nothing
+  (`actor_not_claimed`). Before, some answered first: `set_phase` with his
+  personality numbers, `do` with his prices and his AI's budget.
+* **One place enforces it.** Every call a tool makes to the bridge passes one
+  function. A call about a ruler this session does not hold is sent only if
+  that bridge action is on the list, and the values named in this section are
+  taken out of what comes back before a tool sees it. A benchmark harness that
+  starts its own server with `CK3_HARNESS_READS=1` can read past it for its
+  own measurements; a server started without that cannot be asked to.
+* **Queued writes.** `inspect(subject="pending")` lists your own rulers' only.
+* **No count of what was left out.** A row dropped from a reply is not counted
+  in it, and `observe` no longer counts the schemes and council tasks that
+  others begin (`since.withheld`): the number moved with every secret scheme.
+* **Known limit: the game's ids.** Schemes, wars, armies and factions keep the
+  ids the game gives them, and it gives them out in order. A gap between two
+  ids tells that others were made in between, though not whose or against
+  whom. A player sees no such ids. This is not fixed in this release.
+* **Known limit: the feed of new schemes.** The bridge keeps the last 64
+  schemes begun anywhere, so many begun by others push your ruler's older ones
+  out of `query(domain="scheme_inits")`. `inspect(subject="schemes")` lists his
+  running schemes whatever others do.
+* **The limit is the server's, not the bridge's.** The bridge's socket still
+  answers a program that talks to it directly in full
+  (`docs/reference/bridge-contract.md`).
+* **The live-state hook too.** The block the Claude Code hook adds before each
+  prompt reads the bridge itself. It now leaves out plots nobody has exposed
+  and an AI faction leader's chance to press his demand; both were shown
+  before.
+
+**Removed or refused**
+
+* **Breaking: one ruler per session by default.** `session(action="add")` is
+  refused, and once a ruler is bound `session(action="control")` takes only
+  that ruler or, after his death, the holder of his primary title
+  (`not_a_player_action`). To switch rulers or to add one, start the server
+  with `CK3_CAMPAIGN_MULTI_REALM=1`. The first choice of a ruler, with none
+  bound or declared, is as before, and a list in `CK3_AGENT_CHARACTER_ID` is
+  still bound at start.
+* **Breaking: no faith, doctrine or culture setters.** `do` no longer offers
+  `convert_faith`, `set_doctrine` and `convert_culture`: they changed the game
+  with no cost and no condition. A call by the old name is refused with the
+  game's own route. `convert_culture` with no culture named takes the game's
+  decision to adopt your capital's culture, at the game's price.
+* **Breaking: `end_war` makes no white peace.** It ended the war without
+  asking the enemy. `end_war` takes `we_win` (at war score 100) and
+  `we_yield`; a white peace is offered with `do(intent="make_peace")`, and the
+  enemy answers.
+* **Breaking: no estimated year of death.** `succession_plan`'s
+  `death_estimate`, `observe`'s `death_years_band` and `succession_eta_years`
+  with its basis are gone. Both now carry `ruler_health`: health, age, health
+  traits, and a warning when he is 50 or older or his health is poor.
+  `observe`'s `standing.health` moved there.
+* **Breaking: `inspect(subject="threats")` no longer lists what each neighbour
+  can declare.** That was the game's check run from his side. `can_declare`,
+  `can_declare_now` and `on_titles` are gone; each row has `grounds`: a claim
+  on a title you hold, a war with you now, or the vassalization rule applied to
+  his tier and culture. The news row `attackers_new` gives `grounds` in place
+  of `cbs`.
+
+* **Breaking: four intents are closed.** `do` no longer offers `appoint`,
+  `move_capital`, `set_obligation` and `set_education_focus`. The library made
+  these changes itself, without the check a player's button makes, or did not
+  reach the person meant. A call by the old name is refused and says why.
+* **Breaking: some schemes, decisions and causes of war are closed.** The game
+  charges a ruler its AI runs less for them, or asks less of him, than of a
+  player, or the terms were not read closely enough to say otherwise. Closed
+  are the schemes befriend, court and seduce, 273 of the game's 594 decisions
+  and 17 causes of war. `discover` and `do` list them as unavailable, and a
+  refusal says that the toolkit closed them. 38 decisions more are refused
+  because the game gives them to no ruler its AI runs, or shows them to nobody.
+
+**New reads**
+
+* **Succession in one line.** `observe`'s first page carries
+  `succession_line`: the succession law, crown authority, the heir's age,
+  whether the heir's own heir would be a child if the heir succeeded today,
+  how many take land under partition, and what changed since the last
+  `observe`. `succession.laws` and `succession.heirs_two_deep` hold the
+  detail.
+* **Laws.** `inspect(subject="laws")` adds `succession_and_crown`: the laws in
+  force, each succession, gender and crown authority change with its
+  requirements, and the next succession forecast under your law and the other
+  succession laws the forecast covers. Under a law where the game picks the
+  heir otherwise it says "not read".
+* **Factions in one line.** When a faction against your ruler is over the
+  power at which it can press its demand, `observe` and
+  `observe(depth="news")` carry `faction_line`: its leader, the claimant it
+  presses for, its backers' soldiers, its power against yours, how many more
+  soldiers put it back under and what you have in hand or can hire, when the
+  demand comes, the allies you can call, and the levers. In a game just
+  loaded, where the game has not computed faction power yet, the line says it
+  is unread until the next day.
+* **Factions in full.** `inspect(subject="factions")` adds `war_read`: each
+  backer's soldiers and opinion, the claimant's dynasty and place in the
+  title's line, and each lever with its call and state, or why the toolkit
+  has no call for it. It and `observe` add `heir_and_factions` when the heir
+  is a child or in weak health, or a faction is strong or growing.
+* **A faction's demand.** The reply of `respond_demand` carries
+  `demand_inputs`: its power, your strength with allies, mercenary prices and
+  your gold. No answer is recommended.
+* **A title's price beside its land.** `formable_titles`, the title table and
+  `observe`'s next title carry `price_in_hand`: the price, what you hold, what
+  is short and, for gold, the months at your present income.
+* **`inspect(subject="truces")`**: your ruler's active truces both ways, with
+  whom, who is barred from declaring, and the days left.
+* **`inspect(subject="health")`**: your ruler's health and health traits, the
+  medicine lifestyle focus as a ready call, his stress and its level, and the
+  stress-relief decisions the game shows him. A court physician cannot be
+  hired through the toolkit.
+* **Notes.** Three general notes join the default set (a title's price beside
+  its land, a weak heir facing a faction, a demand's terms against the war's
+  cost), and there is a set for William of Normandy in 1066 (`normandy1066`),
+  with general notes only.
+
+**Changed and fixed**
+
+* `observe` no longer fails with `server_error` after you hire mercenaries
+  yourself. It could fail on every call for as long as they were under
+  contract; 2026.12.12 has this fault.
+* **Prices and rules are those of 1.21.2.** Many had changed since 1.18.3.1:
+  the price in prestige or piety of eight causes of war, the gold for a forged
+  claim (a county at a chaplain's learning of 12: 50, not 84), an ally's join
+  (35 prestige for a baron, 1500 for a hegemon), the head of faith's gold (12
+  months of income, not 18, with a cap by era), the price of activities, the legitimacy a won war gives, the
+  power two new kinds of faction need, what creating a title is priced from, and which decisions the game opens to its AI on easier
+  terms. The lists of decisions, causes of war and their prices are written by
+  a script from the game's files, one set for each version.
+* **What a war takes is told as the game's file has it.** A holy war for a
+  duchy or a kingdom takes every county there that the defender or his vassals
+  hold, whatever its faith; the reply said only those of the defender's faith.
+  The targets of the ducal conquest and the de jure wars are corrected too.
+* **Vows.** In 1.21.2 most rulers send a courtier to a monastic order by a new
+  interaction, which the toolkit cannot send yet; it says so. The old one is
+  only for the head of a faith that has no such order.
+* **Not known on 1.21.2.** The game has new conditions on what a ruler its AI
+  runs may ask (among them disinherit, a gift, an execution, an alliance and
+  what is asked of the head of faith). Whether they stop such an order of the
+  toolkit has not been tried in a game.
+* **The default notes are those of 1.21.2**; the sets for one start keep the
+  words of 1.18, except `normandy1066`.
+* **`declare_war` asks what 1.21.2 newly asks** before the button, among them
+  protected cities, an assembly's approval and a party's repose, and names the
+  one that stands in the way.
+* **The price of a war** comes from its cost block, which is read from your own game
+  files, and is told only when that block is the one this release was made for. If a
+  patch or an edit changed the block, the reply says that the price is not known, and
+  gives no other figure. Two changes are not noticed: one to a value the block takes
+  from another file (the running game works the price out with the value it has), and a
+  mod that replaces the block (the reply gives the price by the game's own block, which
+  may not be what the game then charges). Neither has been tried in a game. The source no
+  longer holds the cost blocks of 14 causes of war, which 2026.12.12 did.
+* **Taking a ruler while the save still loads** answers that it is loading, to be
+  asked again, and no longer that there is no such character.
+* **The server reads the files of the game it was set up for**, on Windows
+  also when that is outside Steam's folder, and none that
+  says it is of another version.
+* **A posture passes to the heir.** When your ruler changes, the next
+  `observe` writes the phase you set with `set_phase` for the new ruler, once,
+  reads it back and says so (`posture_carried`). Axes set with `steer` are not
+  carried; the news names them, and a gold reserve that was not carried.
+* **A failed carry no longer costs the news.** If carrying vetoes, event rules
+  or the posture to the heir fails, the news says which one and still reports
+  the rest.
+* **Queued writes are followed up.** A write that answered `pending` is named
+  once in the news when the game applies or rejects it (`writes_resolved`).
+* **`check=true` on a men-at-arms recruit only asks.** It used to recruit and
+  charge you. It now answers the price and whether you can afford it.
+* **A peace check says when the war does not allow the terms.**
+  `make_peace` with `check=true` runs the game's own validity check of the
+  offer, for example a war that allows no white peace; when the check does
+  not answer, it says so. Not yet read live.
+* **A refused crown authority change says why.** It names the innovation and
+  prestige it read, and the 20-year cooldown it cannot read.
+
+**Numbers and refusals checked against the game**
+
+Two comparisons were run on 1.18.3.1: the toolkit's numbers against a save of
+the same day, and its lists of possible acts against the game's own checks,
+for one ruler at the start and later in the same game. What they found:
+
+* **People born during play.** The game reuses the number of a dead person and
+  adds a mark. The library sent some numbers without the mark, so every
+  interaction with such a person was refused, and a name could be the dead
+  person's. Both are mended.
+* **Wars offered that were called closed, and the reverse.** Claim wars of your
+  vassals and courtiers, claim wars on a fellow vassal and wars for a title
+  that the first read did not name are now listed. The map, `plan_war`,
+  `war_targets` and `cbs` answer from the game's own check of each war. When
+  that check did not answer, the row says so and is not called refused.
+* **Wars on an ally or in a truce.** This toolkit sends none. `cbs` and
+  `plan_war` now say that this limit is the toolkit's and not the game's.
+* **Marriages.** Every match the game's check passed is named, not ten and a
+  count. Each candidate is asked with every member of your side before the
+  list says no.
+* **Truces.** A truce that did not come from a war is read too.
+* **Armies.** Men are summed over an army's own regiments. Special soldiers, a
+  hired order's regiments and a leader's own are listed, and a hired company
+  is not counted as your men-at-arms. The former levy figure was the strength
+  of a ruler's own troops without the hired ones, and is named so.
+* **Innovations and traits.** Counts of an era's innovations, a company's
+  regiments and a trait's tracks are the real ones; before, some were the size
+  of the memory set aside.
+* **People.** Ages come from the date of birth. `spouse_id` is given only when
+  there is one spouse. The dynasty's level is no longer told: the value read
+  was not the level.
+* **Prices.** The check of an interaction carries the game's price, and a call
+  to an ally names its price before it is sent.
+* **Unread is not empty.** A read that failed, was cut or did not carry a value
+  says so. It is no longer shown as 0, as an empty list or as a refusal.
+* **`query(domain="memories")` is gone:** what it read was not a memory.
+
+**The partition forecast (`succession_plan`)**
+
+* **The verdict on page one.** `succession_plan` carries
+  `partition_verdict` on its first page: for each younger heir his `fate`,
+  the titles he `may_take`, the land he would take at least, the dead
+  children's lines no read places, and the realm-level bottom line. The
+  detail (`tier_search`, `tier_titles`, the rule) may page.
+* **No title per son unless only one fits.** This replaces 2026.12.12's
+  "the partition forecast says which son takes which title". A son is named a
+  title (`takes_title`) only when it is the one title of your tier left and
+  he the one heir who may take it; otherwise `takes_title` is null and
+  `may_take` lists the titles he may be given. `takes` is title ids
+  everywhere: the game's per-title heir reads of today, which the game's
+  split at the death may not follow.
+* **Land is a floor.** A son's `land` and the realm's `leaves_on_death` give
+  `counties_at_least` / `development_at_least`: your realm's land inside the
+  titles that leave (a son's: inside the smallest title he can count on,
+  else the smallest he may take). A leaving heir also takes land outside his
+  title, and how much is not read, so no upper end is stated; the why gives
+  the recorded overshoot, and the one recorded death where a leaving heir
+  took fewer.
+* **The search covers the realm.** The titles of your tier the law may
+  create are searched from every county of your realm (a census of its
+  counties where your own titles do not reach them), at every tier, not only
+  a duke's de jure siblings. A son past the titles found is `stays_vassal`
+  only on a complete search; a partial or unread search gives
+  `may_leave_realm` with `tier_search` saying what was not covered.
+* **Creation classes by observed share.** A kingdom the law may create is
+  classed by the shares of its counties your realm held at recorded deaths:
+  `created` (likely) at 6/17 and above, `not_expected` at 5/17 and below
+  (still listed with its share), `may_be_created` between; compared as
+  fractions, and `share_pct` shows enough decimals that one shown share never
+  carries two classes. A duchy or an empire keeps the game's creation share.
+* **Dead children's lines.** A dead child's line is read (his children); its
+  heir takes a title where the game's heir read lists him, and otherwise
+  each title of the tier says it may go to that line.
+* **`observe` no longer runs the whole-realm search.** Its succession block
+  shows the forecast `succession_plan` last computed for the same ruler,
+  realm county count and heirs, with its date, or says it is unread and names
+  `succession_plan`. `succession_plan` reuses its forecast on the same game
+  date and reports the bridge reads it made.
+* **The goal line names what a partition takes.** When a partition takes
+  titles of the goal out of your realm, the goal line names the title, or the
+  titles one of your younger heirs may take, or says that no title could be
+  named; it no longer prints an empty value in place of a title. When the
+  forecast could not be read, the goal line says so and gives the reason.
+* **Heirs who may leave are shown.** A younger heir who may leave the realm
+  at your death is named on the goal line (heirs who may take the same
+  titles share one entry), with the realm-wide count of heirs who leave,
+  where it used to show only heirs certain to leave.
+* **No "intact" from a partial read.** Under confederate partition, when only
+  `observe`'s light forecast is available and it cannot account for the land
+  the law may give a younger heir, `observe` answers that the realm passing
+  intact is undetermined and names the reason, where it used to say the realm
+  passes intact. Run `succession_plan` for the whole-realm forecast.
+
+**Bridge**
+
+* **The game can be left through its own menu exit.** `quit_game` sends what
+  the pause menu's Exit to Desktop sends, so the game writes its exit save and
+  ends by itself. It is for the program that started the game; no tool of the
+  MCP server sends it. The handshake's `can_quit_game` says whether the
+  library has it.
+* **Decisions can be taken on Linux with 1.21.2.** The functions behind a
+  decision had no address for that version, so each decision a ruler took
+  failed inside the library and nothing happened. They are read now.
+* **A decision never picks for you unasked.** Some decisions have you choose a
+  person, a title or a place in their window. Taken from here, the game's AI
+  made that choice and your ruler paid. They are refused with that reason now,
+  and the decision list marks them `"choice": "unlisted"`; `"choice":
+  "option"` marks the ones that take `option`. Those need
+  `CK3_BRIDGE_PLAYED_ACTS=1` on Linux; without it, and on Windows, they are
+  refused as well.
+  Where none of a list can be taken now, the refusal names the options the
+  window shows and does not allow.
+* **The server gets its turn beside the game on Windows.** It runs one
+  priority class above normal, so a game that takes every processor slows it
+  less. On such a machine it started in 18 s instead of 25, and a heavy first
+  read took 2.3 s instead of 4 to 6.
+* **The first answers on Windows no longer wait for thousands of files.** The
+  rules the server quotes stand in the game's own files, and the first call
+  that needed them opened up to 2,700, one after another; beside a running game
+  that took from half a minute to several. The installer now keeps them
+  together under `%LOCALAPPDATA%\ck3agent\game-files` (105 MB), which is made
+  again when the game's files change and goes with `uninstall.ps1`.
+* **A council task on Windows with 1.21.2 is not held** against the game's own
+  AI, and the reply now says so (`ai_pin: not_held_on_this_build`); it said
+  `pinned`.
+* **A long list of annotated decisions is cut at the right end.** When a reply
+  is too big, the decisions the game shows your ruler come first, and the ones
+  cut are named with the call that reads them.
+* **A veto on what a ruler's own AI does with prisoners.** `ai_veto` has the
+  kind `prisoner`: the game's AI no longer pardons, releases, ransoms or harms
+  one by itself. Your own acts are never dropped.
+* **A veto on titles a ruler's own AI takes back.** `ai_veto` has the kind
+  `revoke_title`: the game's AI no longer revokes a vassal's title for a
+  ruler you hold. The ones you revoke yourself are never dropped. It is not
+  part of the `spending` preset.
+* **A veto on the schemes a ruler's own AI starts.** `ai_veto` has one more
+  kind, `scheme`: the game's AI no longer starts to sway, befriend or murder
+  for a ruler you hold. The schemes you start yourself are never dropped. It
+  is not part of the `spending` preset.
+* **The switches for befriend and court work on 1.21.2.** The two schemes stay
+  closed unless `CK3_BRIDGE_PLAYED_BEFRIEND` or `CK3_BRIDGE_PLAYED_COURT` is
+  `1` for the game and for the server. The read of what a player's
+  window shows before such a scheme starts was written from the 1.18 files, so
+  on 1.21.2 it refused both. It now has the sums and named parts of 1.21.2.
+  Both work on Windows as well. Seduce stays closed there.
+* **Befriend and court name the scheme that may end.** The game keeps one such
+  scheme at a time: a new one ends the one that runs. The check before it said
+  "nothing: you run no personal scheme" while one ran, on both systems; it now
+  names what you run. A start that may end one is held until it is sent with
+  `confirm_ends_scheme`, as the window warns a player first, and the reply to a
+  start says what that window shows.
+* **Planning a war no longer fills the game's error log.** Each reading of the
+  casus belli on a ruler asked two of the game's rules a second time in a way
+  that only wrote script errors, about a hundred for each target. What the reading
+  answers was, and is, the game's own check.
+* **A refused order keeps the game's reason in a long game.** The reason is
+  read from the bridge's list of finished orders. The toolkit's own script
+  reads are in that list too, and once it held 32 rows for your ruler the
+  newest was cut from it: `blocked.detail` was missing from then on.
+* **The check before a send says his answer again, and on Windows why not.**
+  In 1.21.2 the game decides the recipient's answer inside its send check, so
+  `discover(what="acceptance")` had no `answer` and `accept_score` on either
+  system; both are read there now. On Windows a refusal also carries the
+  game's own reason and names the check that refused. The price is read
+  there too, but no action with a price has been checked on Windows.
+* **Windows: marriages, and what names a title or an option, work.** Three of
+  the game's functions had no address there, so every marriage candidate was
+  left out as refused, and an interaction sent with a second person, a title or
+  a send option failed.
+* **The server starts faster.** It read its largest source file several times
+  at every start to list the arguments of its tools, and now does so once.
+* **A named instance on Windows keeps its files in one folder.** With
+  `CK3_INSTANCE_ID` set, the server wrote its telemetry and session files to
+  `inst\<id>\inst\<id>`; they now go to `inst\<id>`, where the library's are.
+* **A faction's claimant and title.** The `factions` and `faction_threat`
+  reads give `special_character_id` and `special_title_id`: whom a claimant
+  faction presses for, and the title claimed. On Windows both were read
+  in the 1.21.2 game's own code.
+* **Windows log lines print 64-bit values whole.** The bridge's log formats
+  use the `<cinttypes>` conversions (`PRIxPTR`, `PRIx64`, `PRIu64`), so a
+  Windows build logs an address or a 64-bit count in full where it logged
+  the low 32 bits (`base=0x40000000` for `0x140000000`); a narrowing
+  conversion is a build error on the Windows targets. On Linux this logging change alters nothing.
+
+**Launch**
+
+* **A Steam client that has exited no longer crashes the game.** When
+  `~/.steam` names no running Steam (its `SteamPID` and `steam.pid` are not a
+  live Steam process), `ck3agent launch` starts the game with its own empty
+  home directory under `$XDG_STATE_HOME/ck3agent/home`, so the game's Steam
+  library does not attach to the dead client and the game does not crash on
+  start. Settings, data and caches stay where they were (`XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `XDG_CACHE_HOME` are pinned to what your home implied), and
+  the launch record names the home used (`game_home`). With Steam running, or
+  no `~/.steam`, nothing changes. Nothing under `~/.steam` or `/dev/shm` is
+  written.
 
 ## 2026.12.12 — 2026-11-27
 
@@ -1485,7 +1988,7 @@ the documentation. The surface is still thirteen tools.
 
 The toolkit fixes from the review of the November pilots' transcripts. The
 agents read the refusals right; the tools lost them the ground. The first
-`set_phase` holds (12 of 32 seats had it undone at the first tick), the action
+`set_phase` holds (in recorded games it was undone at the first tick), the action
 log says what an action did (42 rows said a war failed; 39 of those wars were
 declared), an argument a tool does not take is refused instead of dropped (174
 `pass_turn(character_id=...)` calls), `plan_war`'s claim rows can be declared,
@@ -1514,7 +2017,7 @@ still thirteen tools.
   public run used them. The server registers the same 13 tools in every
   process.
 * **The first `set_phase` holds, and the reply says whether it does.** In the
-  first test runs the first `set_phase` of 12 of 32 seats was undone at the
+  first test runs the first `set_phase` was often undone at the
   first tick: the bridge first saw the world after unpause and set aside, as
   a reload, the personality written while paused at the start date. The
   bridge now samples the world at every drain, before any queued action.
@@ -1563,7 +2066,7 @@ still thirteen tools.
   118,000 characters). `query(domain="conquest_targets")` returns 25 rows,
   the conquerable first, with the counts (`max_results` or `verbose` for
   more).
-* **A surrender says it is your defeat.** Six of twelve budget-pilot seats
+* **A surrender says it is your defeat.** In recorded games rulers
   surrendered right after a refused white peace, believing it free; each paid
   15 to 350 prestige and up to 590 gold. `do(intent="make_peace",
   terms="surrender")` warns `surrender_is_your_defeat`, and

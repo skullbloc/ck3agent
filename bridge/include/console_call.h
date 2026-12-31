@@ -26,6 +26,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -84,6 +85,18 @@ inline std::string message_libstdcxx(const std::uint64_t w[4], std::size_t cap) 
     const char* p = reinterpret_cast<const char*>(static_cast<std::uintptr_t>(w[0]));
     if (size == 0 || !p) return std::string();
     return std::string(p, size < cap ? static_cast<std::size_t>(size) : cap);
+}
+// The same string where a game function returned it into raw storage, freed after the
+// read unless it is inline (+0 points at the words themselves). The length is +8; +16 is
+// the capacity, or the first characters of an inline string: read as the length it was
+// right only because AI_TRY_DECISION_CORE's messages are all 16 characters or longer and
+// built at exact capacity. A shorter one would have freed an address on the stack.
+inline std::string take_message_libstdcxx(std::uint64_t w[4], std::size_t cap) {
+    std::string out = message_libstdcxx(w, cap);
+    char* p = reinterpret_cast<char*>(static_cast<std::uintptr_t>(w[0]));
+    if (p && p != reinterpret_cast<char*>(&w[2])) std::free(p);   // libstdc++'s operator new is malloc
+    w[0] = 0;
+    return out;
 }
 
 #ifdef _WIN32

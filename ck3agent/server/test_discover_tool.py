@@ -23,6 +23,7 @@ Rows:
 """
 
 import asyncio
+import json
 import re
 import sys
 from pathlib import Path
@@ -249,20 +250,20 @@ def test_cb_scopes_the_declare_war_verdict_and_title_is_echoed(bridge):
                           cb="de_jure_cb", title="d_york", target_id=7))
     r = env["result"]
     assert r["cb"] == "de_jure_cb" and r["title"] == "d_york"
-    assert r["valid"] is False and r["reason"] == "outer:target_in_truce"
+    assert r["valid"] is False and "does not pass" in r["reason"]
     env = run(ms.discover(what="interaction_validity", interaction="declare_war",
                           cb="claim_cb", target_id=7))
-    assert env["result"]["valid"] is True and env["result"]["cb_index"] == 11
+    assert env["result"]["valid"] is None and "cbs(" in env["result"]["not_settled"]
     env = run(ms.discover(what="interaction_validity", interaction="declare_war",
                           cb="no_such_cb", target_id=7))
-    assert env["result"]["reason"] == "cb_not_in_db"
+    assert "no casus belli of that name" in env["result"]["reason"]
 
 
 def test_control_without_cb_the_verdict_is_the_aggregate(bridge):
     _strict(bridge)
     r = run(ms.discover(what="interaction_validity", interaction="declare_war",
                         target_id=7))["result"]
-    assert "cb" not in r and r["valid"] is True and r["valid_cbs"] == ["claim_cb"]
+    assert "cb" not in r and r["valid"] is None and r["valid_cbs"] == ["claim_cb"]
     assert r["title"] is None
 
 
@@ -275,13 +276,6 @@ def test_the_trigger_cascade_fails_on_a_hard_gate_slot_only(bridge):
                         target_id=7))["result"]
     assert r["valid"] is False and r["failing_slots"] == ["can_send"]
     assert r["interaction"] == "befriend"
-
-
-def test_decision_type_picks_the_shield_decision(bridge):
-    bridge.replies["query_realm"] = {"title_tier": 2, "war_count": 0}
-    bridge.replies["query_character"] = {"id": 30853, "top_liege_id": 30853, "prestige": 2500.0}
-    env = run(ms.discover(what="decision_why_blocked", decision_type="found_kingdom"))
-    assert env["ok"] is True and env["result"]["decision"] == "found_kingdom_decision"
 
 
 def test_every_parameter_is_described():
@@ -310,11 +304,6 @@ def test_a_targets_action_it_cannot_enumerate_is_unknown_verb(bridge, action):
     b = refused(run(ms.discover(what="targets", action=action)), "unknown_verb")
     assert "war" in b["summary"] and "claim" in b["summary"]
     assert bridge.sent == []
-
-
-def test_an_unmodelled_decision_is_unknown_subject(bridge):
-    refused(run(ms.discover(what="decision_why_blocked", decision_type="become_pope")),
-            "unknown_subject")
 
 
 @pytest.mark.parametrize("what", ["valid_cbs_strict"])   # war_targets: test_ireland_walk_replies.py
@@ -432,187 +421,90 @@ def test_targets_revoke_title_is_the_bare_vassal_roster(bridge):
 
 
 # ── decision_why_blocked ──────────────────────────────────────────────────────
+DANELAW = "negotiate_the_danelaw_decision"
 
-def test_danelaw_with_a_failed_title_read_reports_the_duchy_clause_unmeasured(bridge):
-    bridge.replies["query_realm"] = {"title_tier": 3, "war_count": 0}
+
+def _why(bridge, row, asked=DANELAW, **reply):
     bridge.replies["query_character"] = {"id": 30853, "top_liege_id": 30853}
-    bridge.replies["query_title_hierarchy"] = TimeoutError("late")
-    env = run(ms.discover(what="decision_why_blocked", decision_type="negotiate_the_danelaw"))
-    assert env["ok"] is True
-    r = env["result"]
-    assert r["decision"] == "negotiate_the_danelaw_decision"
-    (duchy,) = [c for c in r["clauses"] if c["clause"] == "controlled_duchies"]
-    assert "UNMEASURED" in duchy["label"] and "note" in duchy["measured"], duchy
-    assert "complete" not in duchy["measured"], "a failed read is not a count of 0"
-    assert duchy["pass"] is None and "controlled_duchies" in r["unmeasured"], duchy
-    assert r["all_structural_pass"] is False, "an unmeasured clause is not a pass"
-    assert bridge.params_of("query_dejure_progress") == []
+    bridge.replies["list_decisions_annotated"] = {"valid_only": False, "considered": 1, "decisions": [row] if row else [], **reply}
+    return run(ms.discover(what="decision_why_blocked", decision_type=asked, actor_id=30853))
 
 
-def test_danelaw_with_a_clamped_title_list_reports_the_duchy_clause_unmeasured(bridge):
-    """Witness n6: an empty held_titles while query_realm counts titles was the
-    emitter's >500 clamp, not "holds no duchy". RED without the rule (counted 0). The
-    emitter now answers an error; this is the second line of defence."""
-    bridge.replies["query_realm"] = {"title_tier": 3, "war_count": 0, "held_title_count": 612}
-    bridge.replies["query_character"] = {"id": 30853, "top_liege_id": 30853}
-    bridge.replies["query_title_hierarchy"] = {"character_id": 30853, "held_titles": [],
-                                               "held_title_count": 0}
-    env = run(ms.discover(what="decision_why_blocked", decision_type="negotiate_the_danelaw"))
-    (duchy,) = [c for c in env["result"]["clauses"] if c["clause"] == "controlled_duchies"]
-    assert "UNMEASURED" in duchy["label"] and duchy["pass"] is None, duchy
-    assert "complete" not in duchy["measured"], duchy
+def test_a_decision_the_game_does_not_show_gets_that_word_and_no_condition(bridge):
+    r = _why(bridge, {"id": DANELAW, "shown": False, "available": False, "failures": ["is_tribal"], "cost": {"gold": 300}})["result"]
+    assert r["available"] is False and r["blocked"]["gate"] == "decision_not_shown", r
+    do = run(ms.do(action_class="decisions", candidates=[DANELAW], character_id=30853))["result"]
+    assert do["unavailable"][0]["blocked"] == r["blocked"]              # one answer, whichever door asks
+    text = json.dumps(r)
+    assert not any(w in text for w in ("is_tribal", "300", "duchies", "Fallback", "duchy_control", "prestige", "window_lists")), text
 
 
-@pytest.mark.parametrize("hier", [
-    {"character_id": 30853, "error": "title_count_clamped", "count_field": "held_title_count",
-     "raw_count": 612, "max_count": 500},
-    {"character_id": 30853, "error": "title_lookup_failed", "title_id": 4242, "index": 1,
-     "raw_count": 3},
-], ids=["clamped", "lookup_failed"])
-def test_danelaw_with_the_emitted_title_error_reports_the_duchy_clause_unmeasured(bridge, hier):
-    """The emitter's own error shape (query_handlers.cpp title_count_clamped,
-    do_query_title_hierarchy's lookup failure) is unmeasured, never a count."""
-    bridge.replies["query_realm"] = {"title_tier": 3, "war_count": 0,
-                                     "held_title_count": hier["raw_count"]}
-    bridge.replies["query_character"] = {"id": 30853, "top_liege_id": 30853}
-    bridge.replies["query_title_hierarchy"] = dict(hier)
-    env = run(ms.discover(what="decision_why_blocked", decision_type="negotiate_the_danelaw"))
-    (duchy,) = [c for c in env["result"]["clauses"] if c["clause"] == "controlled_duchies"]
-    assert "UNMEASURED" in duchy["label"] and duchy["pass"] is None, duchy
-    assert "complete" not in duchy["measured"], duchy
+def test_a_shown_decision_answers_with_the_games_own_failed_words(bridge):
+    r = _why(bridge, {"id": DANELAW, "shown": True, "valid": False, "available": False, "failures": ["must_be_at_peace"]},
+             asked="negotiate_the_danelaw")["result"]
+    assert r["decision"] == DANELAW and "must_be_at_peace" in r["blocked"]["summary"]
+    assert bridge.params_of("list_decisions_annotated")[0]["decisions"] == ["negotiate_the_danelaw", DANELAW]
+    r = _why(bridge, {"id": "found_kingdom_decision", "shown": True, "valid": True, "available": True},
+             asked="found_kingdom_decision")["result"]
+    assert r["available"] is True and "blocked" not in r and "take_decision" in json.dumps(r["do_call"])
 
 
-def _held(key, tid, parent_key, tier=3):
-    """One held_titles row as emit_title_info writes it (query_handlers.cpp:
-    title_id :2893, key :2910, tier/tier_name :2935, holder_id :2943,
-    de_jure_parent_id/_key :2957/:2964; sub_titles/sub_title_count from the
-    held-title loop :3062/:3075). A parent_key of None leaves the key out, as the
-    emitter does when the parent's type did not read."""
-    row = {"title_id": tid, "name": key[2:].title(), "key": key, "tier": tier,
-           "tier_name": {2: "county", 3: "duchy"}[tier], "holder_id": 30853,
-           "holder_name": "Halfdan", "de_jure_parent_id": tid + 1000,
-           "sub_titles": [], "sub_title_count": 0}
-    if parent_key is not None:
-        row["de_jure_parent_key"] = parent_key
-    return row
+def test_a_decision_that_is_none_or_did_not_read_is_said_so(bridge):
+    refused(_why(bridge, None, asked="become_pope", unmatched=["become_pope", "become_pope_decision"]), "unknown_decision")
+    refused(_why(bridge, None), "read_timeout")
+    refused(run(ms.discover(what="decision_why_blocked", actor_id=30853)), "missing_required_argument")
 
 
-def _danelaw(bridge, held, progress=None):
-    """discover(decision_why_blocked) for the danelaw with these held titles; every
-    query_dejure_progress reply is 3/3 unless `progress` names the key's reply."""
-    bridge.replies["query_realm"] = {"title_tier": 3, "war_count": 0}
-    bridge.replies["query_character"] = {"id": 30853, "top_liege_id": 30853}
-    bridge.replies["query_title_hierarchy"] = {"character_id": 30853, "held_titles": held,
-                                               "held_title_count": len(held)}
-    progress = progress or {}
-    bridge.replies["query_dejure_progress"] = lambda p: progress.get(
-        p["title_key"], {"character_id": 30853, "title_key": p["title_key"], "title_id": 1,
-                         "held": 3, "total": 3, "fraction": 1.0})
-    env = run(ms.discover(what="decision_why_blocked", decision_type="negotiate_the_danelaw"))
-    assert env["ok"] is True, env
-    (duchy,) = [c for c in env["result"]["clauses"] if c["clause"] == "controlled_duchies"]
-    return duchy
+# ── what stands on the lists of names ─────────────────────────────────────────
+def test_the_lists_of_names_hold_what_a_call_takes(bridge):
+    import ai_terms
+    shut = sorted(ai_terms.SHUT_DECISIONS)[:3]
+    bridge.replies["list_decisions"] = {"decisions": [{"name": n} for n in (*shut, DANELAW)], "count": 4}
+    r = run(ms.discover(what="decisions"))["result"]
+    assert r["decisions"] == [DANELAW] and r["count"] == 1 and not any(n in json.dumps(r) for n in shut)
+    bridge.replies["list_interactions"] = {"interactions": [{"name": n} for n in ("debug_kill_interaction", "blackmail_interaction",
+                                                                                  "gift_interaction")]}
+    r = run(ms.discover(what="interactions"))["result"]
+    assert r["interactions"] == ["gift_interaction"] and "debug" not in json.dumps(r) and "blackmail" not in json.dumps(r)
+    d = run(ms.do(action_class="interactions", candidates=["debug", "gift"], character_id=30853))
+    assert "debug_kill" not in json.dumps(d)
 
 
-def test_danelaw_counts_only_the_duchies_whose_de_jure_parent_is_k_england(bridge):
-    """The reader filtered on "de_jure_kingdom"/"de_jure_liege_key", which
-    the bridge never writes (it writes de_jure_parent_key, query_handlers.cpp:2964),
-    so the k_england filter never ran and a Scottish duchy counted. RED without
-    the rule: complete 2, pass True."""
-    duchy = _danelaw(bridge, [_held("d_lothian", 70, "k_scotland"),
-                              _held("d_essex", 80, "k_england"),
-                              _held("c_colchester", 81, "d_essex", tier=2)])
-    assert duchy["measured"]["complete"] == 1, duchy
-    assert [d["key"] for d in duchy["measured"]["complete_duchies"]] == ["d_essex"]
-    assert duchy["pass"] is False, duchy
-    assert [p["title_key"] for p in bridge.params_of("query_dejure_progress")] == ["d_essex"]
+STRICT = {"status": "ok", "declarable_count": 1, "inner_valid_count": 1,
+          "gates_evaluated": ["stage1_bilateral"], "gates_unchecked": ["valid_to_start"],
+          "summary": {"inner_valid": 1, "total_cbs": 98, "disabled_cb_names": ["debug_war"]},
+          "results": [
+              {"cb_name": "claim_cb", "cb_index": 1, "outer_status": "pass", "inner_status": "pass", "declarable": True},
+              {"cb_name": "duchy_conquest_cb", "outer_status": "pass", "inner_status": "fail", "declarable": False,
+               "cull_reason": "not_realm_adjacent"},
+              {"cb_name": "mongol_realm_invasion_war", "outer_status": "dropped", "inner_status": "unrun"}]}
 
 
-def test_danelaw_a_duchy_whose_kingdom_did_not_read_is_unmeasured(bridge):
-    """A held duchy with no de_jure_parent_key may be an English one: short of the
-    count, the clause is UNMEASURED, not a fail, and the duchy is not counted.
-    RED without the rule (counted: complete 2, pass True)."""
-    duchy = _danelaw(bridge, [_held("d_essex", 80, "k_england"),
-                              _held("d_kent", 90, None)])
-    assert duchy["measured"]["complete"] == 1
-    assert [d["key"] for d in duchy["measured"]["unmeasured_duchies"]] == ["d_kent"]
-    assert duchy["pass"] is None and duchy["unmeasured"], duchy
+@pytest.mark.parametrize("args", [{"what": "valid_cbs_strict"}, {"what": "interaction_validity", "interaction": "declare_war"}])
+def test_a_war_check_lists_what_passes_and_no_other_name_or_status(bridge, args):
+    bridge.replies["query_cb_validity_strict"] = STRICT
+    r = run(ms.discover(target_id=9, actor_id=30853, **args))["result"]
+    text = json.dumps(r)
+    assert "claim_cb" in text and "not_settled" in r
+    assert not any(w in text for w in ("duchy_conquest", "mongol", "debug_war", "gates_", "inner", "outer", "cull", "valid_to_start")), text
 
 
-def test_danelaw_a_failed_meter_read_is_unmeasured_not_incomplete(bridge):
-    duchy = _danelaw(bridge, [_held("d_essex", 80, "k_england"),
-                              _held("d_kent", 90, "k_england")],
-                     progress={"d_kent": {"character_id": 30853, "title_key": "d_kent",
-                                          "title_id": -1, "held": 0, "total": 0,
-                                          "fraction": 0.0, "error": "character_unresolved"}})
-    assert [d["key"] for d in duchy["measured"]["unmeasured_duchies"]] == ["d_kent"]
-    assert duchy["measured"]["incomplete_candidates"] == []
-    assert duchy["pass"] is None, duchy
+def test_a_war_check_that_did_not_read_is_no_refusal(bridge):
+    r = T.shape_interaction_validity_response({"interaction": "declare_war"}, {"status": "timeout", "error": "cb_query_timeout"})
+    assert r["valid"] is None and "did not read" in r["not_settled"]
 
 
-def test_danelaw_two_complete_english_duchies_pass(bridge):
-    """The non-discriminating control (green without the rule too)."""
-    duchy = _danelaw(bridge, [_held("d_essex", 80, "k_england"),
-                              _held("d_kent", 90, "k_england")])
-    assert duchy["pass"] is True and duchy["measured"]["complete"] == 2, duchy
-
-
-def _clauses(realm, character, decision="found_kingdom_decision"):
-    r = T.shield_decision_why_blocked(decision, realm=realm, character=character)
-    return {c["clause"]: c for c in r["clauses"]}, r
-
-
-def test_a_vassal_duke_is_graded_from_the_fields_the_bridge_writes():
-    """The tier came from primary_title_tier/tier and
-    independence from is_independent/liege_id, none of which query_realm writes:
-    the tier read 0 ("<= duke" FAILED for every ruler) and independence
-    defaulted to True (PASSED for every vassal). Now: query_realm title_tier
-    (do_query_realm), query_character id/top_liege_id (build_char_profile),
-    query_realm war_count. RED without the rule (tier fails, independent passes)."""
-    c, r = _clauses({"title_tier": 3, "war_count": 0},
-                    {"id": 501, "top_liege_id": 12618, "is_imprisoned": False, "prestige": 900.0})
-    assert c["highest_title_le_duke"]["pass"] is True, c["highest_title_le_duke"]
-    assert c["independent"]["pass"] is False, c["independent"]
-    assert c["at_peace"]["pass"] is True and c["not_imprisoned"]["pass"] is True
-    assert "independent" in r["blocking"] and r["all_structural_pass"] is False
-
-
-def test_an_independent_king_fails_the_tier_and_passes_independence():
-    c, _ = _clauses({"title_tier": 4, "war_count": 2}, {"id": 12618, "top_liege_id": 12618})
-    assert c["highest_title_le_duke"]["pass"] is False
-    assert c["independent"]["pass"] is True
-    assert c["at_peace"]["pass"] is False and c["at_peace"]["measured"] == {"war_count": 2}
-
-
-def test_the_tier_falls_back_to_query_characters_ruler_tier_the_same_read():
-    c, _ = _clauses({}, {"id": 7, "top_liege_id": 7, "ruler_tier": 2})
-    assert c["highest_title_le_duke"]["pass"] is True
-    assert c["highest_title_le_duke"]["measured"] == {"primary_title_tier": 2}
-
-
-def test_what_no_read_carries_is_unmeasured_never_a_pass():
-    """Nobody looked is not a pass: an empty reply leaves the tier, independence,
-    the peace and the prison unmeasured; prestige_level and the tribal era are
-    in no reply at all."""
-    c, r = _clauses({}, {}, decision="negotiate_the_danelaw_decision")
-    for k in ("highest_title_le_duke", "independent", "at_peace", "not_imprisoned",
-              "prestige_level", "tribal_era", "controlled_duchies"):
-        assert c[k]["pass"] is None and c[k]["unmeasured"], c[k]
-    assert r["blocking"] == [] and r["all_structural_pass"] is False
-    assert sorted(r["unmeasured"]) == sorted(c)
-    # a top_liege_id of 0 is a failed liege walk, not a liege
-    c, _ = _clauses({}, {"id": 7, "top_liege_id": 0})
-    assert c["independent"]["pass"] is None
-
-
-def test_a_shield_fix_names_no_lever_that_does_nothing():
-    """A fix that sends the player to steer would name a lever that does not
-    reach a decision's gates; the clauses name what does."""
-    clauses = T.shield_decision_why_blocked(
-        "found_kingdom_decision", realm={"title_tier": 4, "war_count": 1},
-        character={"id": 1, "top_liege_id": 2, "is_imprisoned": True})["clauses"]
-    for c in clauses:
-        assert "steer" not in str(c.get("fix") or ""), c
+def test_war_validity_tells_only_the_conditions_that_were_looked_at(bridge):
+    conds = [{"id": "A1", "condition": "no_sworn_peace", "pass": True, "detail": "unchecked, flags not accessible"},
+             {"id": "A4", "condition": "no_raised_armies", "pass": True},
+             {"id": "A5", "condition": "has_valid_cb", "pass": True, "detail": "2/98 CBs valid (strict; outer_dropped=70)"}]
+    r = T.shape_discover_response({"what": "war_validity"}, {"success": True, "valid": True, "conditions": conds})
+    assert r["valid"] is None and [c["condition"] for c in r["conditions"]] == ["no_raised_armies", "has_valid_cb"]
+    assert "98" not in json.dumps(r) and "unchecked" not in json.dumps(r)
+    conds[1]["pass"] = False
+    assert T.shape_discover_response({"what": "war_validity"}, {"conditions": conds})["valid"] is False
+    conds[1]["pass"], conds[2] = True, {"condition": "has_valid_cb", "pass": False, "detail": "cb_validity_check_unavailable (busy)"}
+    assert T.shape_discover_response({"what": "war_validity"}, {"conditions": conds})["valid"] is None
 
 
 #: discover enumerations deleted -> the do door that owns each.

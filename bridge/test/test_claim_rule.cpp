@@ -113,8 +113,8 @@ int main(int argc, char** argv) {
     const std::string q = strip_comments(read_file(dir + "/src/query_handlers.cpp"));
     const std::string w = strip_comments(read_file(dir + "/src/intent_dispatch.cpp"));
     check(!q.empty() && !w.empty(), "the two product sources were read");
-    check(count(q, "claim_rule::claim_usable(") >= 5,
-          "query_handlers calls claim_usable at the two own-claim walkers, query_claims, "
+    check(count(q, "claim_rule::claim_usable(") == 4,
+          "query_handlers calls claim_usable at the one own-claim walker, query_claims, "
           "the valid war targets and the title claimants");
     check(count(q, "PRESSED) == 0) continue;") == 0,
           "no own-claim walker skips an unpressed claim");
@@ -125,8 +125,8 @@ int main(int argc, char** argv) {
           w.find("if (!pressed_claim) return reject(\"claim_not_pressed\");") == std::string::npos,
           "the native declare_war path refuses claim_not_pressed only by claim_usable");
 
-    check(count(q, "claim_holder_in_realm(holder, defender_id)") == 2,
-          "both own-claim walkers match a title anywhere in the defender's realm ");
+    check(count(q, "claim_holder_in_realm(holder, defender_id)") == 1,
+          "the one own-claim walker matches a title anywhere in the defender's realm ");
     check(q.find("if (holder == defender_id)") == std::string::npos,
           "no own-claim walker matches the holder alone ");
     check(count(q, "claim_war_defender_for(c, holder_char_id)") == 1 &&

@@ -187,14 +187,17 @@ def test_1b_an_unvetoed_law_the_ai_raises_reads_the_row_with_its_last_price():
     assert row["price"]["prestige"] == 101.0 and row["next"] == news.ai_veto_call("law")
 
 
-def test_1b_CONTROL_vetoed_or_within_the_limit_no_row():
+def test_1b_CONTROL_vetoed_no_row_and_the_domain_limit_does_not_decide_it():
     s = snap("1076.05.14", chr_sect={"gold": 4.81, "prestige": 353.0, "piety": 0.0, "ruler_tier": 2},
              ai_veto=veto_raw(MURCHAD, ["law", "create_title"]), realm={"domain_size": 5, "domain_limit": 4},
              laws={"active_laws": [{"name": "crown_authority_0"}]})
     assert news.veto_unset(s) is None
     s = snap("1076.05.14", chr_sect={"gold": 4.81, "prestige": 353.0, "piety": 0.0, "ruler_tier": 2},
              ai_veto=veto_raw(MURCHAD, ["law"]), realm={"domain_size": 3, "domain_limit": 4})
-    assert news.veto_unset(s) is None
+    # when his AI would is its own: the row stands below the limit as above it, with the same words
+    over = dict(s, domain={"held": 5, "limit": 4})
+    low, high = (news.veto_unset(x)["create_title"] for x in (s, over))
+    assert low["why"] == high["why"] and low["next"] == high["next"]
     # the vetoes not read: no row, never a guess
     assert news.veto_unset(snap("1076.05.14", realm={"domain_size": 5, "domain_limit": 4})) is None
 
@@ -238,7 +241,7 @@ def test_2_with_army_orders_on_the_refusal_names_the_disband_call(monkeypatch):
     import test_raised_army_declaration_rule as T18
     monkeypatch.setenv("CK3_BRIDGE_ARMY_ORDERS", "1")
     gw = _declare_gw(_armies([257]), marks=["WHY_RAISED_ARMIES"])
-    b = run(R.declare_war_impl(gw, 31506, declare_args=dict(DA_MAYO), confirm_straddle=True))["blocked"]
+    b = run(R.declare_war_impl(gw, 31506, declare_args=dict(DA_MAYO)))["blocked"]
     assert b["gate"] == "armies_raised" and "no tool" not in b["summary"] and not T18.SA.scripts_sent(gw)
     assert "do army action=disband" in b["summary"]
     assert b["fix"] == {"tool": "do", "args": {"intent": "army", "args": {"action": "disband", "army_id": 257}}}
@@ -247,8 +250,8 @@ def test_2_with_army_orders_on_the_refusal_names_the_disband_call(monkeypatch):
 def test_2_CONTROL_with_the_switch_off_the_sentence_stays_true():
     from test_raised_army_declaration_rule import DA_MAYO, _declare_gw
     gw = _declare_gw(_armies([257]), marks=["WHY_RAISED_ARMIES"])
-    b = run(R.declare_war_impl(gw, 31506, declare_args=dict(DA_MAYO), confirm_straddle=True))["blocked"]
-    assert "no tool disbands them" in b["summary"] and b["fix"] == {"tool": "inspect", "args": {"subject": "armies"}}
+    b = run(R.declare_war_impl(gw, 31506, declare_args=dict(DA_MAYO)))["blocked"]
+    assert "this toolkit has no call that disbands them" in b["summary"] and b["fix"] == {"tool": "inspect", "args": {"subject": "armies"}}
 
 
 def test_2_the_cbs_row_carries_the_disband_call_when_listed(monkeypatch):
@@ -279,7 +282,7 @@ def test_2_sweep_no_text_says_no_tool_does_what_a_listed_lever_does():
         except Exception:                      # noqa: BLE001 — a module that needs a live process
             continue
         for k, v in vars(mod).items():
-            if isinstance(v, str) and re.search(r"no tool (disbands|moves|holds)", v, re.I):
+            if isinstance(v, str) and re.search(r"no (tool|call that) (disbands|moves|holds)", v, re.I):
                 hits.append(f"{f.stem}.{k}")
     assert hits == ["declare_gates.ARMIES_RAISED_FIX"], hits
     assert DG.armies_raised_fix([1], environ=ON)[0] == DG.ARMIES_RAISED_FIX_ON
@@ -364,6 +367,15 @@ def _check(p):
     return {"success": True, "rows": rows}
 
 
+def test_the_empty_slots_are_the_slots_less_the_buildings_listed_or_not():
+    built = {"slot": 0, "type": "castle_01", "level": 1}
+    new = {"building_slots_total": 4, "buildings": [built]}                                        # only what stands
+    old = {"building_slots_total": 4, "buildings": [built, {"slot": 1}, {"slot": 2}, {"slot": 3}]}  # empty places as rows
+    for h in (new, old):
+        got = _br().holding_row(h)
+        assert (got["slots"], got["built"], got["empty_slots"]) == (4, ["castle_01"], 3)
+
+
 def test_4_with_a_county_the_reply_is_its_holdings_and_what_can_be_built_there_priced():
     assert len(json.dumps(_types())) > 120_000          # the whole database, as the run read it
     gw = Gw({"query_building_types": _types(), "query_county_details": _county(), "construction_check": _check})
@@ -420,49 +432,15 @@ def test_5_recorded_the_gate_named_no_slot():
     assert b["fix"]["args"]["args"]["location_id"] == "<your capital's barony>"
 
 
-def test_5_the_branch_that_holds_and_the_seat_are_named_with_the_read():
-    gw = ScriptGw(dict(COUNT, query_realm={"capital_barony_id": 464}),
-                  marks={"activity": ["BUILD_FOCUS", "BF_FREE_SLOT", "BF_SEAT_IS_CAPITAL", "RAN"]})
-    env = run(R.do_impl(gw, action_class="activities", character_id=MURCHAD))
-    feast = next(r for r in env["result"]["unavailable"] if r["activity"] == "feast")
-    g = next(x for x in feast["gates"] if x["condition"] == "build_focus")
-    assert "free building slot" in g["game_says"] and g["seat"]["barony_title_id"] == 464
-    assert g["fix"]["args"] == {"domain": "buildings", "title_id": 464}
-    assert "<your capital" not in json.dumps(feast)
-
-
-def test_5_an_innovation_branch_says_what_level_clears_it_and_finds_the_seat_by_county():
-    gw = ScriptGw(dict(COUNT, query_realm={"capital_barony_id": 465}, query_county_details=_county()),
-                  marks={"activity": ["BUILD_FOCUS", "BF_LEDGER", "RAN"]})
-    env = run(R.do_impl(gw, action_class="activities", character_id=MURCHAD))
-    g = next(x for x in env["result"]["unavailable"][0]["gates"] if x["condition"] == "build_focus")
-    assert "innovation_ledger" in g["game_says"] and "past 4" in g["game_says"]
-    assert g["seat"]["barony_title_id"] == 464 and g["seat"]["county"] == "c_dublin"
-
-
-def test_5_CONTROL_an_old_bridge_with_no_branch_mark_says_unknown():
-    gw = ScriptGw(dict(COUNT, query_realm={"capital_barony_id": 464}),
-                  marks={"activity": ["BUILD_FOCUS", "RAN"]})
-    env = run(R.do_impl(gw, action_class="activities", character_id=MURCHAD))
-    g = next(x for x in env["result"]["unavailable"][0]["gates"] if x["condition"] == "build_focus")
-    assert "unknown" in g["game_says"]
-
-
-def test_5_the_branches_are_the_files_words():
-    src = (HERE / ".." / ".." / "bridge" / "include" / "script_templates.h").read_text()
-    for w in A.BF_BRANCHES:
-        assert f'"{w}"' in src, w
-    game = Path.home() / ".local/share/Steam/steamapps/common/Crusader Kings III/game"
-    f = game / "common" / "scripted_triggers" / "00_ai_value_triggers.txt"
-    if not f.exists():
-        pytest.skip("the game's files are not here")
-    body = f.read_text()
-    body = body[body.index("ai_should_focus_on_building_in_their_capital = {"):][:1400]
-    for inn, lvl in (("innovation_ledger", 4), ("innovation_baliffs", 6), ("innovation_guilds", 9),
-                     ("innovation_cranes", 12)):
-        assert inn in body and f"combined_building_level <= {lvl}" in body
-        assert f"has_innovation = {inn} }} scope:ck3a_bfp = {{ combined_building_level <= {lvl} }}" in src
-    assert "capital_county.title_province.free_building_slots > 0" in body
+def test_5_whichever_of_his_ais_conditions_fails_the_row_is_the_same():
+    rows = []
+    for marks in (["BUILD_FOCUS", "BF_FREE_SLOT", "BF_SEAT_IS_CAPITAL", "RAN"], ["BUILD_FOCUS", "BF_LEDGER", "RAN"],
+                  ["BUILD_FOCUS", "RAN"]):
+        gw = ScriptGw(dict(COUNT, query_realm={"capital_barony_id": 464}), marks={"activity": marks})
+        env = run(R.do_impl(gw, action_class="activities", character_id=MURCHAD))
+        rows.append(next(r for r in env["result"]["unavailable"] if r["activity"] == "feast"))
+    assert rows[0] == rows[1] == rows[2]
+    assert [g["condition"] for g in rows[0]["gates"]] == ["his_ai"] and "slot" not in json.dumps(rows[0]["gates"])
 
 
 # ── What a war can cost in prestige ────────────────────────────────────────────
@@ -479,11 +457,11 @@ def test_6_each_declarable_option_carries_the_prestige_on_each_outcome():
     p = opt["prestige_if"]
     cost = opt["checked"]["prestige"]["cost"]
     assert p["have"] == 177.0 and p["declare"] == -cost and p["after_declare"] == round(177.0 - cost, 2)
-    # The outcomes: claim_cb's are 5 / 10 x the war's prestige factor, which the engine sets and no read gives
-    assert "-150 duchy" in p["each_ally_joining"] and "-5 x" in p["white_peace"] and "-10 x" in p["defeat"]
-    assert "factor" in p["outcome_basis"]
+    # The outcomes: claim_cb's are worked out for each war, and the war's window shows them
+    assert "-150 duchy" in p["each_ally_joining"] and p["white_peace"] == p["defeat"] == DG.LOSS_SHOWN
+    assert p["outcome_basis"] == DG.OUTCOME_NOTE
     assert "below 0" in p["floor"] and p["monthly"] == "unread"
-    assert len(json.dumps(p)) < 560          # the two factor rules in words, where numbers stood
+    assert len(json.dumps(p)) < 640          # two losses in words, where numbers stood
 
 
 # ── The 1093 gold fall ─────────────────────────────────────────────────────────
@@ -520,7 +498,7 @@ def test_7_an_ai_hire_reads_as_acted_with_its_price_and_the_veto():
 
 def test_7_the_hire_recorded_in_the_step_is_priced_though_the_company_was_named_before():
     merc = {"companies": [{"company_id": 536, "hired_by": FELIC, "label": "Mercenary company from Lanarkshire",
-                           "troops": 835, "regiments": []}]}
+                           "troops": 835, "regiments": [{"maa_type": "levies", "men": 835}]}]}
     gw = Gw({"query_hireable_mercenaries": merc, "query_realm": {"realm_total_counties": 7},
              "query_maa_types": {"types": []}, "query_county_details": {"counties": []}})
     news._MERC_SEEN[FELIC] = {536}

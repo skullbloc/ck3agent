@@ -143,10 +143,10 @@ def test_A5_a_profile_without_the_family_fields_is_UNREAD_never_not_married(monk
     assert env["pending"]["drains_when"] == "readback", env["pending"]
 
 
-def test_A6_a_send_naming_no_pair_reads_nothing_back(monkeypatch):
+def test_A6_a_send_naming_no_pair_is_not_sent(monkeypatch):
     gw = MarriageGateway(UNMARRIED, MARRIED, paused=True)
     env = _send(gw, monkeypatch, secondary_actor_id=0, secondary_recipient_id=0, target_id=BRIDE)
-    assert env["verdict"] == "pending", env
+    assert env["verdict"] == "rejected" and env["blocked"]["raw_reason"] == "pair_required", env
 
 
 def test_A7_the_lever_row_names_the_readback_and_its_evidence():
@@ -177,10 +177,21 @@ def test_B1_the_bridges_republic_count_is_a_not_listed_reason():
     assert "skipped_republics" not in out and "republics" not in out
 
 
+def test_B1b_a_ruler_under_age_is_offered_a_betrothal():
+    def boy(**k):
+        async def read(action, params):
+            return {RULER: dict({"id": RULER, "name": "B", "is_female": False, "age": 9, "spouses": [], "children": []}, **k),
+                    900: {"id": 900, "name": "F", "is_female": True, "age": 30, "spouses": [], "dynasty_id": 9}}.get(int(params.get("character_id") or 0), {})
+        return run(R.marriage_rows(dict(LISTING), read))
+    (row,) = boy()["candidates"]
+    assert row["tie"] == "betrothal" and row["pair"]["id"] == RULER
+    assert boy(age=30)["candidates"][0]["tie"] == "marriage"
+
+
 def test_B2_an_older_bridge_that_did_not_filter_says_so():
     """Superseded bridge reply (no skipped_republics): never a silent pass."""
     out = run(R.marriage_rows(dict(LISTING), _reader()))
-    assert out["republics"] == R.MARRIAGE_REPUBLIC_UNFILTERED, out
+    assert out["republics"] == R.MARRIAGE_REPUBLIC_LEFT_OUT, out
 
 
 def test_B3_a_filter_that_did_not_run_carries_the_bridges_reason():

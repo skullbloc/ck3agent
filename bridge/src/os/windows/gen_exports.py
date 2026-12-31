@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the export list of the proxy version.dll from a real version.dll.
+"""Generate the export list of the proxy msacm32.dll from the real one.
 
 The list is read from the export table of the DLL the proxy stands in for (the
 Wine/Proton builtin, or a Windows System32 copy), never typed by hand, so a
@@ -7,7 +7,7 @@ missing export is a difference between two binaries and not a typo. Readers:
 ck3_bridge_win (bridge/CMakeLists.txt generates proxy.def from it; proxy.cpp
 has one forward per name) and the P3 stub (../win/proxy_stub/).
 
-    python3 -I gen_exports.py <path/to/version.dll> > version_exports.h
+    python3 -I gen_exports.py <path/to/msacm32.dll> > acm_exports.h
     python3 -I gen_exports.py --check <built.dll> <list.h>...
 
 --check compares the named exports of a BUILT proxy with the union of the

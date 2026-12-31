@@ -31,6 +31,7 @@
 #include "action_dispatch_internal.h"
 
 #include <atomic>
+#include <cinttypes>
 #include <algorithm>
 #include <mutex>
 
@@ -96,10 +97,10 @@ void init_offgoal_war_veto_hook() {
     g_orig_ai_war_post_decl =
         install_hook(target, reinterpret_cast<void*>(on_ai_war_post_decl));
     if (g_orig_ai_war_post_decl)
-        ADLOG("offgoal_war_veto_hook: installed at 0x%lx (trampoline=%p, default OFF)\n",
+        ADLOG("offgoal_war_veto_hook: installed at 0x%" PRIxPTR " (trampoline=%p, default OFF)\n",
               target, g_orig_ai_war_post_decl);
     else
-        ADLOG("offgoal_war_veto_hook: FAILED to install at 0x%lx "
+        ADLOG("offgoal_war_veto_hook: FAILED to install at 0x%" PRIxPTR " "
               "(off-goal veto disabled; behavior unchanged)\n", target);
 }
 

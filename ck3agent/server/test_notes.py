@@ -148,7 +148,7 @@ def _probe(env: dict) -> subprocess.CompletedProcess:
             "'instr': 'discover(what=' + chr(39) + 'notes' in (m.mcp.instructions or ''), "
             "'names': sorted(t['name'] for t in m.registered_tool_definitions())}))")
     return subprocess.run([sys.executable, "-c", code], cwd=str(HERE), capture_output=True, text=True,
-                          timeout=180, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **env})
+                          timeout=180, env={**{k: v for k, v in os.environ.items() if k in ("SYSTEMROOT", "USERPROFILE", "CK3_BRIDGE_ENDPOINT")}, "PATH": os.environ.get("PATH", "/usr/bin:/bin"), **env})
 
 
 def test_off_removes_every_pointer_and_a_bad_switch_refuses_the_boot():

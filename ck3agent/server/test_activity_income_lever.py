@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 LIVE = json.loads(gzip.open(HERE / "fixtures" / "activity_income_replies.json.gz", "rt").read())
 ME = 31506
 #: the game's script, where a local install has it (the rule tests skip without it)
-GAME = Path.home() / ".local" / "share" / "Steam" / "steamapps" / "common" / "Crusader Kings III" / "game"
+GAME = Path(__import__("os").environ["CK3_GAME_DIR"])
 ECHRAD = 64514
 
 
@@ -87,7 +87,8 @@ def two_reads(gw, a, b):
 COUNT = {"query_character": {"id": ME, "name": "Murchad", "alive": True, "gold": 84.0, "ruler_tier": 2,
                              "age": 41},
          "query_ai_budget": {"success": True, "buckets": {"reserved": 0.0, "war_chest": 50.0, "long_term": 0.0,
-                                                          "short_term": 34.0}, "reserved_max": 0}}
+                                                          "short_term": 34.0}, "reserved_max": 0},
+         "query_maa_types": {"success": True, "government": "feudal_government"}}
 
 
 # ── W1: activities ─────────────────────────────────────────────────────────────
@@ -98,7 +99,7 @@ def test_w1_income_levers_names_the_activity_lever_and_its_class():
     assert "host_activity" in rows and "activities" in R.ACTION_CLASSES
 
 
-def test_w1_the_listing_names_each_gate_the_game_reads_at_the_1066_start():
+def test_w1_the_listing_says_his_ai_will_not_and_not_why_at_the_1066_start():
     marks = ["EARLY", "BUILD_FOCUS", "COUNT_TIER", "FEAST_AXIS_BELOW_100", "HUNT_AXIS_BELOW_100",
              "PILGRIMAGE_AXIS_BELOW_100", "RAN"]
     gw = ScriptGw(COUNT, marks={"activity": marks})
@@ -109,18 +110,17 @@ def test_w1_the_listing_names_each_gate_the_game_reads_at_the_1066_start():
     assert res["available"] == [] and [r["activity"] for r in res["unavailable"]] == ["feast", "hunt", "pilgrimage"]
     feast = res["unavailable"][0]
     conds = [g["condition"] for g in feast["gates"]]
-    assert conds == ["early", "build_focus", "ai_sociability_below_100"]
-    assert feast["blocked"]["gate"] == "ai_potential_not_met" and "3 years" in feast["blocked"]["summary"]
-    assert feast["gates"][2]["fix"] == {"tool": "steer", "args": {"personality": {"sociability": 100}}}
-    assert feast["gold"]["gold"] == 30 and feast["gold"]["short_term_gold"] == 34.0
+    # the date, his AI's saving and the temper steer sets: each told as a player could know it, no weight and no number
+    assert conds == ["his_ai"] * 3 and "fix" not in feast["gates"][0]
+    assert feast["blocked"]["gate"] == "ai_potential_not_met" and "first years" in feast["blocked"]["summary"]
+    assert "ai_score" not in feast and "sociability" not in str(res) and "3 years" not in str(res)
+    assert feast["gold"]["gold"] == 10 and "34" not in json.dumps(feast["gold"])
     assert feast["do_call"] == {"tool": "do", "args": {"intent": "host_activity", "args": {"activity": "feast"}}}
-    assert "225" in feast["gives"] and "5 years" in feast["cooldown"]
-    pil = res["unavailable"][2]
-    assert "build_focus" not in [g["condition"] for g in pil["gates"]]
+    assert "prestige" in feast["gives"] and "5 years" in feast["cooldown"]
     assert "event_rule" in res["events"]
 
 
-def test_w1_short_term_gold_below_the_base_price_is_a_gate_with_the_reserve_lever():
+def test_w1_too_little_free_gold_is_a_gate_with_the_reserve_lever():
     gw = ScriptGw(dict(COUNT, query_ai_budget={"success": True, "buckets": {"reserved": 80.0, "war_chest": 0.0,
                                                                             "long_term": 0.0, "short_term": 4.0},
                                                "reserved_max": 200}),
@@ -129,6 +129,24 @@ def test_w1_short_term_gold_below_the_base_price_is_a_gate_with_the_reserve_leve
     hunt = next(r for r in env["result"]["unavailable"] if r["activity"] == "hunt")
     assert hunt["blocked"]["gate"] == "insufficient_gold"
     assert hunt["gates"][0]["fix"]["args"] == {"intent": "gold_reserve", "args": {"amount": 0}}
+    assert "4.0" not in json.dumps(hunt)             # how his AI divides his gold is on no window
+    _, (row, *_), _ = A._rows(["RAN"], {"short_term": 4.0, "reserved_max": 0}, 2)
+    assert "fix" not in row["gates"][0]              # no reserve is set: letting it go frees nothing
+
+
+def test_w1_the_least_price_is_the_games_own_file_for_each_government():
+    """standard_activity_base_gold_cost: 20 a rank above the county, halved for a tribal ruler and halved in the first era."""
+    import activities as A
+    want = {("feudal_government", 2): 10, ("feudal_government", 3): 20, ("feudal_government", 4): 30,
+            ("tribal_government", 2): 5, ("tribal_government", 3): 10, ("tribal_government", 4): 15,
+            (None, 3): 10}
+    assert {k: A.base_price(k[1], k[0])["gold"] for k in want} == want
+    assert "did not read" in A.base_price(3)["basis"] and "did not read" not in A.base_price(3, "clan_government")["basis"]
+    # a tribal duke with 15 gold covers it; a feudal one does not
+    marks = ["FEAST_CAN_HOST_NOT", "RAN"]
+    for gov, gate in (("tribal_government", False), ("feudal_government", True)):
+        _, no, _ = A._rows(marks, {"short_term": 15.0}, 3, gov)
+        assert ("insufficient_gold" == no[0]["blocked"]["gate"]) is gate, gov
 
 
 def test_w1_a_type_the_game_allows_is_available_with_its_call():
@@ -137,7 +155,7 @@ def test_w1_a_type_the_game_allows_is_available_with_its_call():
                   marks={"activity": ["FEAST_CAN_HOST", "HUNT_AXIS_BELOW_100", "RAN"]})
     env = run(R.do_impl(gw, action_class="activities", character_id=ME))
     (f,) = env["result"]["available"]
-    assert f["activity"] == "feast" and f["game_can_host"] is True and f["gold"]["gold"] == 60
+    assert f["activity"] == "feast" and f["game_can_host"] is True and f["gold"]["gold"] == 20
 
 
 def test_w1_host_puts_the_type_to_the_ai_and_is_pending_until_it_hosts():
@@ -146,7 +164,7 @@ def test_w1_host_puts_the_type_to_the_ai_and_is_pending_until_it_hosts():
     (sent,) = [p for a, p in gw.writes if a == "script_action"]
     assert sent == {"actor_id": ME, "template": "activity", "activity": "activity_feast", "host": True}
     assert env["verdict"] == "pending" and env["pending"]["drains_when"] == "clock_advances"
-    assert "chance" in env["pending"]["why_pending"] and "event_rule" in env["result"]["events"]
+    assert "may not host it" in env["pending"]["why_pending"] and "event_rule" in env["result"]["events"]
     (act,) = news._ACTS[ME]
     assert act["what"].startswith("host_activity feast") and act["cost_known"] is False
 
@@ -155,7 +173,7 @@ def test_w1_host_refused_by_the_game_names_the_gate():
     gw = ScriptGw(COUNT, marks={"activity": ["EARLY", "BUILD_FOCUS"]}, guard={"activity": "refused"})
     env = run(R.do_impl(gw, intent="host_activity", character_id=ME, args={"activity": "hunt"}))
     assert env["verdict"] == "rejected" and env["blocked"]["gate"] == "ai_potential_not_met"
-    assert [g["condition"] for g in env["result"]["gates"]][:2] == ["early", "build_focus"]
+    assert [g["condition"] for g in env["result"]["gates"]] == ["his_ai"] * 2
     assert ME not in news._ACTS
 
 
@@ -176,7 +194,7 @@ def test_w1_the_names_are_the_bridges_set():
 
 def test_w2_every_source_row_is_a_call_this_surface_takes():
     env = run(R.do_impl(ScriptGw(COUNT), action_class="income_levers", character_id=ME))
-    rows = env["result"]["available"] + env["result"]["unavailable"]
+    rows = env["result"]["available"] + env["result"]["unchecked"] + env["result"]["unavailable"]
     by = {r["lever"]: r for r in rows}
     for k in ("host_activity", "commission_epic_decision", "sale_of_titles_decision", "ransom", "hof_gold"):
         assert k in by, k
@@ -190,7 +208,7 @@ def test_w2_every_source_row_is_a_call_this_surface_takes():
             assert en["action_class"] in R.ACTION_CLASSES, r
     assert "ransom_interaction" in R.DIRECT_DISPATCH_INTERACTIONS
     assert "demand_payment_interaction" not in R.DIRECT_DISPATCH_INTERACTIONS
-    assert by["demand_payment"]["blocked"]["gate"] == "ai_path_no_target"
+    assert by["demand_payment"]["blocked"]["gate"] == "custom_scope_bridge_cannot_fire"
 
 
 # ── the declare gate's price ────────────────────────────────────────────
@@ -296,7 +314,7 @@ def test_w3d_recorded_four_refusals_named_no_requirement():
         assert 11 <= e["result"]["war_score"] <= 37
 
 
-def test_w3d_the_refusal_states_the_games_rule_with_the_score():
+def test_w3d_the_refusal_states_what_the_window_shows_with_the_score():
     war = {"war_id": 301989948, "name": "Ormond", "primary_attacker": ECHRAD, "primary_defender": 73537,
            "attackers": [ECHRAD], "defenders": [73537]}
     gw = Gw({"query_wars": {"wars": [war]}, "get_active_wars": {"wars": [war]},
@@ -312,10 +330,10 @@ def test_w3d_the_refusal_states_the_games_rule_with_the_score():
     env = run(R._do_war_intent(gw, "make_peace", {"war_id": 301989948, "terms": "enforce_demands"}, ECHRAD,
                                {"id": ECHRAD}))
     tn = env["result"]["term_needs"]
-    assert tn["your_war_score"] == 37 and tn["acceptance_from_score"] == -62 and "100" in tn["needs"]
-    peace_white = R.peace_term_needs("white_peace", 37, 400)
-    assert peace_white["acceptance_from_score_and_length"] == -30 + 37 + 4
-    assert R.peace_term_needs("surrender", None)["needs"].startswith("nothing")
+    assert tn["your_war_score"] == 37 and "100" in tn["needs"] and "acceptance_from_score" not in tn
+    assert R.peace_term_needs("white_peace", 37) == {"needs": "the enemy's yes", "your_war_score": 37,
+                                                     "his_answer": R.PEACE_ANSWER_READ}
+    assert R.peace_term_needs("surrender", None)["needs"].startswith("neither a war score nor the enemy's yes")
 
 
 def test_w3d_the_rule_is_the_files():
@@ -342,11 +360,11 @@ def test_w4_a_child_ruler_row_states_the_war_rule_the_price_multipliers_and_thei
     b = snap("1078.02.03", actor_id=ECHRAD, chr_sect={"gold": 0.0, "prestige": 200.0, "piety": 2.2, "age": 2})
     out = two_reads(gw, a, b)
     c = out["ruler_changed"]["child_ruler"]
-    assert c["war_declaration"].startswith("allowed")
+    assert c["war_declaration"].startswith("not barred by age or regency")
     xs = [(m["x"], m["ends"]) for m in c["claim_price_multipliers"]]
     assert xs[0][0] == 1.5 and "1091 or 1092" in xs[0][1]
     assert xs[1] == (1.25, "never: not age")
-    assert "CB_COST_ATTACKER_IS_CHILD" in c["source"]
+    assert c["source"] == news.CHILD_FACTS_SOURCE and "x1.5 for a child" in c["source"]
 
 
 def test_w4_an_adult_successor_gets_no_child_row():
@@ -370,11 +388,11 @@ def test_w1_live_the_games_can_host_stands_over_the_price_estimate():
     # A live check, 1069.09.18, ruler 29803: can_host_activity said yes for the feast while the estimate of
     # the base price (tier only; the game's own value is rooted at the ruler) read short-term gold below it
     gw = ScriptGw(dict(COUNT, query_character=dict(COUNT["query_character"], ruler_tier=5),
-                       query_ai_budget={"success": True, "buckets": {"short_term": 40.0}, "reserved_max": 0}),
+                       query_ai_budget={"success": True, "buckets": {"short_term": 30.0}, "reserved_max": 0}),
                   marks={"activity": ["FEAST_CAN_HOST", "RAN"]})
     env = run(R.do_impl(gw, action_class="activities", character_id=ME))
     (f,) = env["result"]["available"]
     assert f["activity"] == "feast" and "gates" not in f
-    assert "can_host_activity" in f["gold"]["estimate_below"]
+    assert "the game says he can host it" in f["gold"]["estimate_below"]
     hunt = next(r for r in env["result"]["unavailable"] if r["activity"] == "hunt")
     assert hunt["blocked"]["gate"] == "insufficient_gold"     # the game said no: the estimate is a reason

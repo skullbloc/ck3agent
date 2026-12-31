@@ -163,12 +163,14 @@ def test_the_smoke17_reply_from_a_bridge_without_the_witness_says_the_rows_are_u
     assert not [x for x in env["warnings"] if x["code"] == "unknown_decision"]
 
 
-def test_control_an_available_decision_is_an_available_row():
+def test_control_an_available_decision_is_a_row_with_what_was_not_asked():
+    """Its file has a wait of five years, which the bridge's verdict leaves out."""
     reply = _reply([{"name": ASK[0], "hash": 1, "shown": True, "valid": True, "cost_ok": True,
                      "afford_ok": True, "available": True, "failures": [], "cost": {}}], unmatched=[])
     _, env = _do(reply)
-    assert [r["label"] for r in env["result"]["available"]] == ASK
-    assert env["result"]["available"][0]["blocked"] is None and env["warnings"] == []
+    assert [r["label"] for r in env["result"]["unchecked"]] == ASK and not env["result"]["available"]
+    row = env["result"]["unchecked"][0]
+    assert row["blocked"] is None and "wait" in row["not_checked"] and [w["code"] for w in env["warnings"]] == ["unchecked"]
 
 
 def test_an_unwitnessed_dtor_is_its_own_typed_state_not_a_reasonless_row():

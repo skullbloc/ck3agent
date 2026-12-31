@@ -8,15 +8,15 @@ THE TRANSCRIPTS. A recorded seat (Charles 12015, 0867.05.28):
       {"label":"favored_movement_consults_heaven_decision", ... "blocked":{"gate":
       "gate_introspection_unavailable", ... "summary":"blocked behind the frozen gate
       path (O3)"}}, ... every decision in the game ...]}}
-budget0 e1/s1 (Cui 13191, 0867.11.25): discover(what="decisions_annotated",
+Recorded (Cui 13191, 0867.11.25): discover(what="decisions_annotated",
 decisions=[6 keys]) and discover(what="valid_decisions", decisions=[8 keys]) both
 answered the same 26,285-character {"decisions":[{"name":..,"hash":..}, ...]} that
 discover(what="decisions") answers.
 
 THE CAUSE (bridge). The bridge log has the request framed as every MCP call is:
   Action: list_valid_decisions params: {"action":"list_valid_decisions","params":
-  {"character_id":11329,"decisions":["visit_local_shrine_decision"]},...}
-(budget0 e1 bridge-full.log line 143872). submit_decision_eval read
+  {"character_id":11329,"decisions":["visit_local_shrine_decision"]},...}.
+submit_decision_eval read
 d["decisions"] at the top level only, found none, and served enumerate_decisions():
 the light name+hash list of every decision, no `available`, no `failures`. The
 server then printed each light row as "blocked behind the frozen gate path".

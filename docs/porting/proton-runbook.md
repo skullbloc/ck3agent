@@ -131,21 +131,22 @@ What happened, run by run:
 
 ## 4. Load the bridge DLL  [verified 2026-10-19 on Fedora 44, Proton experimental-11.0-20261014: match on 1.18.3.1, REFUSED on 1.20.1.1]
 
-The bridge DLL is `ck3_bridge_win`, built as `version.dll` (`ck3.exe` imports
-`VERSION.dll` and `WINMM.dll`; it calls `GetFileVersionInfoA`,
-`GetFileVersionInfoSizeA` and `VerQueryValueA` from it). Build it with the
+The bridge DLL is `ck3_bridge_win`, built as `msacm32.dll` since 2026.12.13
+(the game's `fmod.dll` imports `MSACM32.dll`; `bridge/src/os/windows/proxy.cpp`
+says why). It was `version.dll` when the runs recorded below were made, so their
+logs show that name. Build it with the
 clang-cl/xwin toolchain (or MSVC) and put it next to `ck3.exe`, telling Wine to
 prefer it over the builtin:
 
 ```bash
 cmake -S bridge -B bridge/build/win -G Ninja -DCK3_PLATFORM=windows \
       -DCMAKE_TOOLCHAIN_FILE=$PWD/bridge/cmake/toolchains/clang-cl-xwin.cmake
-cmake --build bridge/build/win --target ck3_bridge_win     # -> bridge/build/win/version.dll
-cp bridge/build/win/version.dll "$DEPOT/binaries/"   # refuse if a version.dll is already there
-export WINEDLLOVERRIDES="version=n,b"      # native first, builtin as fallback
+cmake --build bridge/build/win --target ck3_bridge_win     # -> bridge/build/win/msacm32.dll
+cp bridge/build/win/msacm32.dll "$DEPOT/binaries/"   # refuse if a msacm32.dll is already there
+export WINEDLLOVERRIDES="msacm32=n,b"      # native first, builtin as fallback
 export WINEDEBUG=+loaddll                  # logs which DLL was actually loaded
 # start as in step 3, then:
-grep -i 'loaddll.*version.dll' "$PROTON_LOG_DIR/steam-1158310.log"
+grep -i 'loaddll.*msacm32.dll' "$PROTON_LOG_DIR/steam-1158310.log"
 cat "$PFX/pfx/drive_c/users/steamuser/AppData/Local/ck3agent/bridge.log"
 ```
 
@@ -163,7 +164,7 @@ proxy back to itself. Without the DLL, thread `0144` loads the builtin instead.
 
 What the DLL does (`bridge/src/os/windows/dll_main.cpp`, `proxy.cpp`):
 `DllMain` records the module and starts one thread, nothing else. That thread
-resolves the forwards to `<System32>\version.dll` (a forward called earlier
+resolves the forwards to `<System32>\msacm32.dll` (a forward called earlier
 resolves on its own thread, lock-free), checks that the host is `ck3.exe`,
 then runs the identity gate: the CodeView GUID+age and `SizeOfImage` of the
 running image against the pinned 1.18.3.1 constants
@@ -195,10 +196,8 @@ The 1.20.1.1 depot (public branch):
 Both reached the main menu with the DLL in place, and neither game process
 had a TCP or UDP listener (`ss -ltnup`; its only listening socket is the
 NVIDIA driver's `@cuda-uvmfd-...` abstract socket, present without the DLL
-too). The export list is generated from Wine's builtin `version.dll` (16
-names) plus `GetFileVersionInfoByHandle`, which Windows' own exports and Wine's
-lacks (`bridge/src/os/windows/version_exports_extra.h`); regenerate from a real
-System32 copy before the Windows run (P7). Do not chain over an existing
+too). The export list (`bridge/src/os/windows/acm_exports.h`) is generated from
+the `msacm32.dll` of Windows 11. Do not chain over an existing
 proxy DLL.
 
 The P3 load-check stub (`bridge/src/os/win/proxy_stub/`, forwards only, logs to
@@ -278,7 +277,7 @@ Remove both files afterwards.
 
 ## 7. Talk to the bridge (observe only)  [verified 2026-10-19 on Fedora 44, Proton experimental-11.0-20261014: 1.18.3.1, the 867 save, every query_* answered]
 
-With the bridge core in `version.dll` (§4), a `match` starts the bridge with no
+With the bridge core in the DLL (§4), a `match` starts the bridge with no
 hooks and an IPC listener on TCP loopback. It writes the endpoint into the
 per-user state directory, where a client finds the address and the token:
 

@@ -81,11 +81,16 @@ def test_1_every_line_read_in_the_bridge_goes_through_title_line():
     fn = src.index("static std::vector<uint32_t> cached_heir_line(")
     end = src.index("\n}\n", fn)
     assert reads and all(fn < r < end for r in reads), "a handler reads the raw cache"
-    for h in ("do_query_succession(", "do_query_title_succession_map(", "do_query_title_succession(",
-              "do_query_succession_simulation(", "do_query_partition_preview("):
+    for h in ("do_query_succession(", "do_query_title_succession_map(", "do_query_title_succession("):
         body = src[src.index("bool " + h):]
         body = body[:body.index("\n}\n")]
         assert "title_line(" in body, h
+    # the two that say who gets which title share one reader, and it takes the line from there
+    split = src[src.index("static Split read_split("):]
+    assert "title_line(" in split[:split.index("\n}\n")]
+    for h in ("do_query_succession_simulation(", "do_query_partition_preview("):
+        body = src[src.index("bool " + h):]
+        assert "read_split(" in body[:body.index("\n}\n")], h
 
 
 # ── 2. two readers, one answer ────────────────────────────────────────────────

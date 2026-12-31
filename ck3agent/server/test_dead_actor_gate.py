@@ -201,7 +201,7 @@ def test_the_bridge_answers_a_missing_actor_and_a_dead_one_apart():
     assert R.RAW_REASON_TO_GATE["no_actor"] == "character_not_found"
     assert R.RAW_REASON_TO_GATE["actor_not_found"] == "character_not_found"
     assert R.RAW_REASON_TO_GATE["actor_not_alive"] == "character_dead"
-    assert R.map_raw_reason("actor_not_found")["retry"] == "never"
+    assert R.map_raw_reason("actor_not_found")["retry"] == R.RETRY_ARGS
 
 
 def test_no_bridge_site_answers_the_word_that_said_both():

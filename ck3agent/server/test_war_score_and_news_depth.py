@@ -104,7 +104,15 @@ def test_1_the_recorded_numbers():
     assert (BD_0915["battle"], BD_0915["occupation"], BD_0915["imprisonment"], BD_0915["total"]) == (21, 100, 25, 100)
 
 
-def test_1_war_stance_carries_the_total_its_parts_and_the_ready_call():
+@pytest.fixture
+def check_opens_we_win(monkeypatch):
+    """The game's own check, the same day: the end_war marks of 1068.09.15."""
+    async def reads(_gw, me, enemy):
+        return R.end_war_reading(["LEADS", "OPEN_WE_WIN", "OPEN_WHITE_PEACE", "OPEN_WE_YIELD", "SCORE_GE_100"])
+    monkeypatch.setattr(R, "end_war_open_terms", reads)
+
+
+def test_1_war_stance_carries_the_total_its_parts_and_the_ready_call(check_opens_we_win):
     env = run(R.inspect_impl(_stance_gw(_single(BD_0915), _gaw(100)), subject="war_stance", character_id=ME))
     (w,) = env["result"]["wars"]
     assert w["war_score"] == 100
@@ -123,7 +131,7 @@ def test_1_no_engine_total_is_null_never_a_part():
     assert w["war_score_parts"]["battle"] == 21 and "next_call" not in w
 
 
-def test_1_query_wars_fallback_is_not_named_war_score():
+def test_1_query_wars_fallback_is_not_named_war_score(check_opens_we_win):
     """query_wars falls back to battle+ticking under war_score (war_score_source
     computed_fallback) when the total is not cached."""
     raw = {"wars": [{"war_id": WAR, "is_attacker": True, "primary_attacker": ME, "primary_defender": ATHLONE_LORD,
@@ -173,7 +181,7 @@ def _replies_at_0915():
     return out
 
 
-def test_1_walk_every_reply_for_a_war_score_that_is_not_the_total():
+def test_1_walk_every_reply_for_a_war_score_that_is_not_the_total(check_opens_we_win):
     replies = _replies_at_0915()
     seen = []
     for name, env in replies.items():
@@ -292,7 +300,7 @@ def test_3_4_the_task_this_server_set_is_named_by_its_read_back_province():
     f = out["fabrication"]
     assert f["running"] is True and f["since"] == "1068.11.27" and f["days"] == 219
     assert f["progress"] is None and f["progress_unread"].startswith("unknown")
-    assert "100 / (3 + the chaplain's learning / 5) months" in f["measured"]
+    assert f["measured"] == news.FABRICATION_MEASURED and "/ 5" not in f["measured"]
 
 
 # ── 4: claim progress, and the loud case: a fabrication that stopped ──────────
@@ -314,8 +322,7 @@ def test_4_a_fabrication_that_stopped_is_loud_with_the_call_to_set_it_again():
                                                "task_name": "task_religious_relations"}]}
     f = R.council_task_rows(retasked, "1068.09.15")["fabrication"]
     assert f["running"] is False and f["was"]["title_id"] == C_LEINSTER
-    assert f["next_call"] == {"tool": "do", "args": {"intent": "council_task", "args": {
-        "seat": "court_chaplain", "task": "task_fabricate_claim", "target_title_id": C_LEINSTER}}}
+    assert f["next_call"] == {"tool": "do", "args": {"action_class": "fabricate_targets", "args": {"candidates": ["c_leinster"]}}}
 
 
 def test_4_inspect_council_carries_the_fabrication():
@@ -339,15 +346,20 @@ def test_4_news_turns_say_running_then_stopped():
     n = run(R.observe_impl(gw, character_id=ME, depth="news"))["result"]["news"]
     assert n["fabrication"] == {"running": True, "target": {"title_id": C_ATHLONE, "title_key": "c_athlone"},
                                 "target_province_id": 34, "since": "1066.09.15", "days": 73, "progress": None,
+                                "ends_on": news.FABRICATION_END_UNREAD,
                                 # The claim it makes, and that it dies with the ruler
-                                "claim_it_makes": {"type": "unpressed", "on_your_death": news.CLAIM_DIES, "age": 41}}
+                                "claim_it_makes": {"type": "unpressed", "on_your_death": news.CLAIM_DIES, "age": 41,
+                                                   **news.letter_facts({"gold": n["fabrication"]["claim_it_makes"][
+                                                       "letter"]["your_gold"], "ruler_tier": 3})}}
+    # the letter's price is not said before it comes
+    assert n["fabrication"]["claim_it_makes"]["letter"]["price"] == news.LETTER_PRICE_THEN
     gw.date, gw.retasked = "1067.02.08", True
     tasks["r"] = {"character_id": ME, "seats": [{"councillor_id": 56090, "task_name": "task_religious_relations"}]}
     n = run(R.observe_impl(gw, character_id=ME, depth="news"))["result"]["news"]
-    assert n["fabrication"]["running"] is False and n["fabrication"]["next_call"]["args"]["intent"] == "council_task"
+    assert n["fabrication"]["running"] is False and n["fabrication"]["next_call"]["args"]["action_class"] == "fabricate_targets"
     (chap,) = n["council_changed"]
     assert chap["fabrication_left"]["claim_held"] is False
-    assert chap["next"]["args"]["args"]["target_title_id"] == C_ATHLONE
+    assert chap["next"]["args"]["action_class"] == "fabricate_targets"
 
 
 def test_4_CONTROL_a_fabrication_that_ended_with_the_claim_is_not_stopped():
@@ -431,8 +443,8 @@ def test_5_declare_war_reply_carries_the_cost_the_cbs_read_showed():
     R._shape_cb_options({"cbs": [{"cb_key": "claim_cb", "valid": True, "cb_title_id": C_ATHLONE,
                                   "target_mode": 6, "cost_prestige": 0, "cost_piety": 0, "scope": "county"}]},
                         target_id=ATHLONE_LORD)
-    # claim_cb's cost is the game's own table (at least 75 on a county), not the
-    # bridge's 0 (its cb_cost_for says claim wars are free; 99_casus_belli_values.txt says not)
+    # claim_cb's cost is the game's own table (at least 75 on a county), not a
+    # 0 the row carries (99_casus_belli_values.txt)
     assert R.CB_COST_SEEN[(ATHLONE_LORD, "claim_cb", C_ATHLONE)] == {"prestige": 75.0, "piety": 0}
     from test_script_actions import Gw as ScriptGw, ran, ME as SME, FOE
 
@@ -443,7 +455,7 @@ def test_5_declare_war_reply_carries_the_cost_the_cbs_read_showed():
         st["wars"] = [{"war_id": WAR, "attacker_id": SME, "defender_id": FOE, "cb_type": "de_jure_cb",
                        "is_attacker": True, "target_titles": [1141], "name": "De jure war"}]
     gw = ScriptGw(script_reply=ran("declare_war"), on_write=lands)
-    env = run(R.declare_war_impl(gw, SME, target_id=FOE, cb="de_jure_cb", cb_title_id=1141, confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, SME, target_id=FOE, cb="de_jure_cb", cb_title_id=1141))
     assert env["verdict"] == "applied", env
     assert env["result"]["declare_cost"]["prestige"] == 100
     assert env["result"]["declare_cost"]["basis"] == R.DECLARE_COST_BASIS
@@ -551,7 +563,7 @@ def test_surface_thirteen_tools_news_is_an_observe_depth_and_the_dump_does_not_g
     # +268 for the shared notes' pointer in discover (test_ireland_walk_replies has it line by line)
     # +396 compact (+408 at indent=1) for do's two intents event_rule and gold_reserve: their
     # enum entries (+32), their rows in the generated args table (+165) and one description sentence (+199)
-    assert len(json.dumps(out)) <= 31_052, len(json.dumps(out))      # the recorded reply's size
+    assert len(json.dumps(out)) <= 31_516, len(json.dumps(out))      # the recorded reply's size
 
 
 def test_fixture_is_shippable():

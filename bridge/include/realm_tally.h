@@ -1,19 +1,22 @@
-// realm_tally.h — query_realm's `realm_total_counties` for MANY rulers from ONE
-// walk of the character table.
+// realm_tally.h — the counties of a ruler's realm, for MANY rulers from ONE
+// walk of the character table: query_realm's `realm_total_counties` and the
+// characters listing's `realm_counties`, one count under two names.
 //
-// count_realm_counties(R) (query_handlers.cpp) is R's own demesne counties plus
-// the demesne counties of every OTHER living, landed, AI-enabled character whose
-// independent top liege is R; a holder whose liege walk cannot be made (top 0)
-// is counted as unresolved. It does not walk the whole character table (~63,000
-// entries, ~0.9 s on the game thread in a recorded game's trace) for EVERY read, so
-// a king's observe that read his 32 vassals' realms paid 32 walks for one paused
-// world. The walk is now taken
-// once into a Tally and every ruler's count is answered from it; a single read
-// builds its own Tally, the batched read (query_realm `character_ids`) builds one
-// for the whole batch. One definition: both paths call total() / unresolved_for().
+// A ruler's realm is his own counties and those of everyone below him, at any
+// depth. Each living holder's counties are credited to himself and to every
+// liege above him, so the count is a vassal's as well as a king's. (query_realm
+// credited a holder to his independent TOP liege alone, so a vassal's total was
+// his own land without his vassals', and it walked only characters whose AI is
+// enabled, so a vassal played by a person was in nobody's realm.) A holder whose
+// liege walk cannot be finished is credited as far as it went and counted as
+// unresolved for everybody it did not reach.
 //
-// Engine-free so a host test reaches it (bridge/test/test_realm_tally.cpp), which
-// checks it against the per-ruler loop it replaced.
+// One walk of the table (~63,000 entries, ~0.9 s on the game thread in a
+// recorded game's trace) answers every ruler: a single read builds its own
+// Tally, the batched read (query_realm `character_ids`) builds one for the
+// whole batch.
+//
+// Engine-free so a host test reaches it (bridge/test/test_realm_tally.cpp).
 #pragma once
 
 #include <cstdint>
@@ -31,38 +34,35 @@ namespace realm_tally {
 constexpr int kBatchMax = 64;
 
 struct Tally {
-    //: counties of the walked holders whose top liege is the key
-    std::unordered_map<uint32_t, int> by_top;
-    //: the part of by_top[id] that is id's OWN entry (an independent holder walks to himself)
-    std::unordered_map<uint32_t, int> self_in_top;
-    //: how many of id's own entries could not be walked (top 0)
-    std::unordered_map<uint32_t, int> self_unresolved;
-    int unresolved = 0;   // walked holders whose top liege could not be made
+    std::unordered_map<uint32_t, int> by_ruler;     // counties held by him or anybody below him
+    std::unordered_map<uint32_t, int> own;          // the part of it he holds himself
+    std::unordered_map<uint32_t, int> cut_below;    // the unfinished walks that did reach him
+    int unresolved = 0;   // holders whose liege walk could not be finished
     int walks = 0;        // character-table walks this Tally took (1 when built)
 
-    void add(uint32_t id, int counties, uint32_t top) {
-        id &= 0xFFFFFF;
-        top &= 0xFFFFFF;
-        if (top == 0) {
-            unresolved++;
-            self_unresolved[id]++;
-            return;
+    // `up`: the holder first, then every liege above him; `whole`: up to the one who has none.
+    void add(int counties, const std::vector<uint32_t>& up, bool whole) {
+        if (up.empty()) return;
+        own[up.front()] += counties;
+        if (!whole) unresolved++;
+        for (uint32_t r : up) {
+            by_ruler[r] += counties;
+            if (!whole) cut_below[r]++;
         }
-        by_top[top] += counties;
-        if (top == id) self_in_top[id] += counties;
     }
 
-    // R's realm county total, given R's own demesne count: R's demesne plus every
-    // OTHER walked holder whose top liege is R (R's own entry is his demesne,
-    // already counted).
+    // R's realm, by the walk alone.
+    int of(uint32_t ruler_id) const { return at(by_ruler, ruler_id & 0xFFFFFF); }
+
+    // R's realm, given R's own counties as the caller reads them (his own walked entry is the same land).
     int total(uint32_t ruler_id, int demesne) const {
         ruler_id &= 0xFFFFFF;
-        return demesne + at(by_top, ruler_id) - at(self_in_top, ruler_id);
+        return demesne + at(by_ruler, ruler_id) - at(own, ruler_id);
     }
 
-    // The walked holders OTHER than R whose top liege could not be made.
+    // The holders whose walk did not finish and did not reach R: they may be his.
     int unresolved_for(uint32_t ruler_id) const {
-        return unresolved - at(self_unresolved, ruler_id & 0xFFFFFF);
+        return unresolved - at(cut_below, ruler_id & 0xFFFFFF);
     }
 
 private:
@@ -72,20 +72,20 @@ private:
     }
 };
 
-// One walk. `each(cb)` calls cb(id, alive, has_realm, handle) for every character
-// the count considers (the bridge: enumerate_ai_characters, alive AI-enabled
-// characters); `demesne_of(handle)` its directly-held county count;
-// `top_of(handle)` its independent top liege (0: the walk could not be made).
-// A holder of no county is skipped before its liege walk, as before.
-template <class Each, class DemesneOf, class TopOf>
-Tally build(Each each, DemesneOf demesne_of, TopOf top_of) {
+// One walk. `each(cb)` calls cb(handle) for every living character with a realm; `demesne_of(handle)` is the number of
+// counties he holds himself; `lieges_of(handle, up)` fills the chain above him, himself first, and says whether it is whole.
+// A holder of no county is skipped before his liege walk.
+template <class Each, class DemesneOf, class LiegesOf>
+Tally build(Each each, DemesneOf demesne_of, LiegesOf lieges_of) {
     Tally t;
     t.walks = 1;
-    each([&](uint32_t id, bool alive, bool has_realm, auto handle) {
-        if (!alive || !has_realm) return;
+    std::vector<uint32_t> up;
+    each([&](auto handle) {
         const int counties = demesne_of(handle);
-        if (counties == 0) return;
-        t.add(id, counties, top_of(handle));
+        if (counties <= 0) return;
+        up.clear();
+        const bool whole = lieges_of(handle, &up);
+        t.add(counties, up, whole);
     });
     return t;
 }

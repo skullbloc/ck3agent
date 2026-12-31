@@ -112,7 +112,7 @@ uint64_t personality_quarantine_epoch();   // 0 = nothing has ever been quaranti
 // Where one character's steering stands, for the readback. `locked`
 // alone could say only "live" or nothing, and nothing read the same whether the
 // lock was never written or was written and then quarantined by a world reset —
-// the second is what 12 of 32 pilot seats' first set_phase met. Masked like
+// the second is what a first set_phase in a paused new game met. Masked like
 // every lock-map site (24-bit id).
 enum class PersonalityLockState { None, Live, Quarantined };
 PersonalityLockState personality_lock_state(uint32_t character_id);

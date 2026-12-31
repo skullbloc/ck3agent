@@ -8,10 +8,8 @@ per-system findings (wars, councils and so on), Ghidra projects or decompiler
 dumps. See ADR 0001: the 34 Linux signatures are the list of what to re-derive,
 not bytes to reuse.
 
-The export drops the research tree's internal tracking labels from the
-comments of these files (and of all shipped code); code and line numbers are
-unchanged. The input shas in the generated Windows headers are those of the
-research files before that pass. Comments cite per-system findings by name
+The input shas in the generated Windows headers are those of the files in the
+research tree. Comments cite per-system findings by name
 (`re_<system>.md`); those are in the private research tree, not here.
 
 | Path | What |
@@ -19,8 +17,10 @@ research files before that pass. Comments cite per-system findings by name
 | `offsets/ck3_offsets.h` | struct offsets and function addresses, each with confidence and evidence |
 | `offsets/signatures.h` | 34 prologue byte patterns resolved at load; its header gives the wildcard rules |
 | `offsets/observer_data_functions.h` | GUI data-function callbacks for observer actions |
-| `offsets/offset_version.h` | the one supported BuildID; the bridge refuses any other |
-| `offsets/windows/ck3_offsets.generated.h` | GENERATED at export: the Windows build's offsets under the Linux names; its header lists the input shas and the pinned ck3.exe |
+| `offsets/offset_version.h` | the BuildID of the reference build, 1.18.3.1, that the two headers above are for |
+| `offsets/targets/1_21_2/linux/` | GENERATED at export: the headers of the supported game on Linux, what `-DCK3_TARGET=1_21_2` compiles; its `offset_version.h` has the one BuildID the bridge accepts |
+| `offsets/targets/1_21_2/windows/` | GENERATED at export: the same for the Windows game; `pinned_identity_target.h` names the one `ck3.exe` it accepts. A name with no reading on that build has a value that is refused |
+| `offsets/windows/ck3_offsets.generated.h` | GENERATED at export: the reference build's Windows offsets under the Linux names; its header lists the input shas and the pinned ck3.exe |
 | `offsets/windows/ck3_offsets_win.h` | GENERATED at export: the Windows-only names (`ck3_win::`), values without the research annotations |
 | `rtti/rtti_scanner.py` | ELF Itanium RTTI scan: typeinfo, vtables, class names to CSV |
 | `scripts/ghidra/start.sh` | starts `ghserver.py` detached; configuration in its header |

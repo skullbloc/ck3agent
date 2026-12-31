@@ -371,7 +371,7 @@ def test_CONTROL_each_rule_reds_on_its_planted_defect():
     assert story_problems(_planted(lambda d: d["notes"][i].update(text="Unvetoed, the AI hired a company.")))
     assert story_problems(_planted(lambda d: d["notes"][i].update(text="Prestige fell to -305 (recorded games).")))
     assert not story_problems(_planted(lambda d: d["notes"][i].update(text="+10 once, never again if it is lost.")))
-    spend = _planted(lambda d: d["notes"][0].update(text="Before step 1: do ai_veto what=spending (sets eight)."))
+    spend = _planted(lambda d: d["notes"][0].update(text="First: do ai_veto what=spending (sets eight)."))
     assert count_problems(spend) and not count_problems(_planted(lambda d: d["notes"][0].update(
         text=f"do ai_veto what=spending (sets {len(AI_VETO_PRESETS['spending'])}).")))
     assert count_problems(_planted(lambda d: d["sets"]["francia867"]["add"][-1].update(id="ai-spends-eight")))
@@ -414,7 +414,9 @@ def test_CONTROL_the_rules_read_what_is_served():
     """The start-specific notes are in the file's pool: the default-set rule reds on them when default_drop is
     emptied, so it reads the served set, not the file."""
     assert default_problems(_planted(lambda d: d.update(default_drop=[])))
-    assert json.dumps(DOC["sets"]["ireland1066"]["drop"]) == "[]"
+    # the Ireland set is the pool whole but three general notes that came after its served bytes were at the limit
+    assert DOC["sets"]["ireland1066"]["drop"] == ["title-price-beside-land", "weak-heir-vs-faction",
+                                                  "demand-terms-vs-war"]
 
 
 #: per observed-case class: a planted served string it reds on, and the ordinary text beside it that it reads as none

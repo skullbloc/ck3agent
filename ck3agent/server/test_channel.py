@@ -8,6 +8,7 @@ the delivery path is not. A static row pins that `channel.deliver` has exactly
 one caller in the server and that caller is `observe`'s hook.
 """
 
+import os
 import ast
 import asyncio
 import json
@@ -514,7 +515,7 @@ def test_msg_send_is_registered_under_a_guard_never_by_decorator():
 def test_the_boot_refusal_is_typed_on_stderr_and_exits_3(tmp_path):
     import subprocess
     r = subprocess.run([sys.executable, "-c", "import mcp_server"], cwd=str(HERE),
-                       env={"PATH": "/usr/bin:/bin", "CK3_EPISODE_ARM": "orders_hom"},
+                       env={**{k: v for k, v in os.environ.items() if k in ("SYSTEMROOT", "USERPROFILE", "CK3_BRIDGE_ENDPOINT")}, "PATH": "/usr/bin:/bin", "CK3_EPISODE_ARM": "orders_hom"},
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 3
     assert json.loads(r.stderr.strip().splitlines()[-1])["reason"] == C.R_TOPOLOGY_UNDECLARED
@@ -535,7 +536,7 @@ def _cell(monkeypatch, **over):
 
 
 def test_a_send_before_the_first_wait_of_a_resumed_session_lands_in_the_episodes_cycle(seat, monkeypatch):
-    """seat-review.md problem 3: a resumed session is a NEW server
+    """a resumed session is a NEW server
     process, whose counter starts at 0 and moves only at its first wait, so every
     send before that wait was stamped cycle 0 and shared cycle 0's bucket for the
     whole episode (two recorded dukes at 874.xx refused quota_exceeded in "cycle 0").

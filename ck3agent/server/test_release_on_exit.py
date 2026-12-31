@@ -3,7 +3,7 @@ the session it claims through on disk so `ck3agent run` can resume it when the
 server is SIGKILLed first.
 
 The end-to-end tests live in release/overlay/tests/test_cli.py and run only on
-an exported tree; these run under `mise run test`. They pin:
+an exported tree; these run under `python -m pytest`. They pin:
 
 - _record_session_at_handshake: opt-in, 0600, rewritten at EVERY handshake;
 - _try_reconnect: re-records the new session (CK3_SESSION_OUT must name the
@@ -102,7 +102,7 @@ def test_record_is_0600_and_rewritten_at_every_handshake(armed):
     c = _Client()
     mcp_server._record_session_at_handshake(c)
     a1 = _run(c.handshake(client_name="ck3agent"))
-    assert stat.S_IMODE(ses.stat().st_mode) == 0o600
+    assert os.name == "nt" or stat.S_IMODE(ses.stat().st_mode) == 0o600
     rec = json.loads(ses.read_text())
     assert rec["session_id"] == a1["session_id"] and rec["resume_token"] == a1["resume_token"]
     assert rec["pid"] == os.getpid()

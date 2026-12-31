@@ -32,6 +32,13 @@ import redesign  # noqa: E402
 import seat_lineage  # noqa: E402
 import seat_reservations as resv  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _campaign_mode(monkeypatch):
+    """These rows grade control/add mechanics on arbitrary characters: the setting for
+    several rulers is on. Without it: test_player_parity."""
+    monkeypatch.setenv("CK3_CAMPAIGN_MULTI_REALM", "1")
+
 #: redesign.py without the reservation rule.
 PRE_FIX_REDESIGN_BLOB = "8f3fe8f7695bd45703fee2f3a370e2ccfe0197bc"
 
@@ -271,6 +278,8 @@ def test_NEGATIVE_CONTROL_without_the_env_add_is_byte_for_byte_the_pre_fix(monke
     for mod in (old, redesign):
         gw, out = _claim(mod, action, cid)
         outs.append((json.dumps(out, sort_keys=True, default=str), gw.writes))
+    # the older server said "never" of a call that lacked its character
+    outs[0] = (outs[0][0].replace('"retry": "never"', f'"retry": {json.dumps(redesign.RETRY_ARGS)}'), outs[0][1])
     assert outs[0] == outs[1]
     assert list(tmp_path.iterdir()) == []
 

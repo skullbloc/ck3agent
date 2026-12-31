@@ -1,6 +1,7 @@
 ck3agent: let Claude play Crusader Kings III (Linux x86_64, single-player).
 
   1. ./install.sh                  installs the bridge and the ck3agent command, runs setup
+                                  CK3 not in a Steam library? ./install.sh --ck3 PATH/binaries/ck3
   2. ck3agent launch --continue    starts CK3 with the bridge and waits for the game
   3. cd ~/ck3agent-play && claude  Claude cannot play your own character: bind an AI ruler
 

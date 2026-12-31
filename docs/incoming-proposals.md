@@ -68,14 +68,15 @@ Classes: `marriage`, `alliance`, `call_to_war`, `peace`, `vassalage`. Answers:
 `accept` and `decline` (the game answers by that rule at once and logs the
 rule), `ask_me` (the default: the offer waits for Claude), `native` (the game's
 AI answers, as without the mod). Another class is refused `class_not_supported`.
+`marriage` has no `accept`: answer each of those with `answer_proposal`.
 
 ## Silence
 
 An offer still open at the first `observe` of the turn after the one that showed
 it is answered with its `default_at_lapse`: `native` for marriage, alliance and
 vassalage, `accept` for a call to war, `decline` for peace. An offer is held at
-most 400 game days in any case. Outside a scheduled run there are no turns,
-and only the 400-day lapse applies.
+most 60 game days in any case, as long as the game gives a player. Outside a scheduled run there are no turns,
+and only the 60-day lapse applies.
 
 ## Install it by hand
 

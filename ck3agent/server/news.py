@@ -56,10 +56,10 @@ from typing import Any, Optional
 import seat_events as _seat_events
 import faction_letters as _faction_letters
 import map_view as _map_view
-import ruler_death as _rd  # The act-now condition of the split row
 import threats as _threats  # Who can declare on you
 import task_goal as _task_goal  # The task's goal kind (a peaceful goal's news offers no war)
 import diarchy as _diarchy  # The ruler's diarch
+import parity_reads as _pr  # The window's word for a health
 
 #: (baseline, requested character id (0 = the primary)) -> the last snapshot. Two
 #: baselines: "observe", the seat's own observe; "turn", observe(depth=
@@ -78,9 +78,15 @@ _WARS_LISTED: dict = {}
 
 
 def reset() -> None:
+    import shown as _shown  # noqa: PLC0415
+    _shown.reset()
     _CULTURE_WARNED.clear()
     _VETO_CARRIED.clear()
     _RULES_CARRIED.clear()
+    _DECLARED_POSTURE.clear()
+    _POSTURE_CARRIED.clear()
+    _STEERED_ONLY.clear()
+    _PENDING_WRITES.clear()
     _REFUSED_SENDS.clear()
     _CREATION_PRICE.clear()
     _CREATION_PRICE_BY.clear()
@@ -97,9 +103,7 @@ def reset() -> None:
     _TURN_ONE_SERVED.clear()
     _WAR_TITLES.clear()
     _COUNTY_CAUSE.clear()
-    _FREE_WARNED.clear()
     _REVERTS.clear()
-    _LOSS_FIRST.clear()
     _MERC_SEEN.clear()
     _ACTS.clear()
     _FAB_SEEN.clear()
@@ -154,22 +158,13 @@ _FAB_SEEN: dict = {}
 _FAB_PROGRESS: dict = {}
 
 
-#: A live 1066 game (1066.09.15 -> 1067.11.24, Murchad's chaplain on c_athlone): the progress read moved in steps of
-#: the whole monthly rate once every 30 days (0 -> 7.02 -> 14.04 -> 35.10 -> 56.16 -> 77.22 -> 98.28, the
-#: claim on the 15th step, day 435), not by rate / 30 each day as the game's own documentation says.
-#: A rate per day from two reads is then off by the part-month between them (live: 429 days left
-#: measured at 1066.11.24, 365 came); counting whole steps is not.
-PROGRESS_STEPS = ("the game adds the task's monthly rate in one step every 30 days; days left = "
-                  "the steps still needed x 30, at most")
+#: What the reply says of the day a fabrication ends: no read gives one
+FABRICATION_END_UNREAD = "not read: the day it ends is not known here"
 
 
-def _progress_measure(actor_id, prov, pct: float, date, monthly=None) -> dict:
-    """The rate measured between the first progress read on this task and now, and the days
-    left at it; {} on the first read, when the date did not move, or after a drop (the task
-    restarted: the measure starts again). Live: the progress moves in monthly steps, so the
-    step is the progress gained over the whole steps between the reads (counted with the
-    expected monthly rate when known, else the 30-day periods), and the days left are the
-    steps still needed x 30."""
+def _progress_measure(actor_id, prov, pct: float, date) -> dict:
+    """What the task gained between the first progress read on it and now; {} on the first read, when the date did
+    not move, or after a drop (the task restarted: the measure starts again). No days left are worked out of it."""
     base = _FAB_PROGRESS.get(actor_id)
     if not base or base.get("province_id") != prov or pct < base["progress"]:
         _FAB_PROGRESS[actor_id] = {"province_id": prov, "date": date, "progress": pct}
@@ -177,33 +172,22 @@ def _progress_measure(actor_id, prov, pct: float, date, monthly=None) -> dict:
     days = _days(base["date"], date)
     if not isinstance(days, int) or days <= 0 or pct <= base["progress"]:
         return {}
-    gained = pct - base["progress"]
-    per_day = round(gained / days, 4)
-    import math
-    steps = (round(gained / monthly) if _isnum(monthly) and monthly > 0 else round(days / 30.0)) or 1
-    step = gained / steps
-    return {"progress_rate": {"per_day": per_day, "from": base["date"], "days": days, "gained": round(gained, 4),
-                              "monthly_step": round(step, 2), "steps": steps, "how": PROGRESS_STEPS},
-            "days_left_measured": int(math.ceil(round((100.0 - pct) / step, 6))) * 30}
+    return {"progress_rate": {"from": base["date"], "days": days, "gained": round(pct - base["progress"], 4)}}
 
 
 #: Two live fabrications on this toolkit's 1066 start (Murchad of Dublin's
 #: chaplain on c_athlone, set 1066.09.15) gave the claim on 1067.11.27, 438 days.
 #: The rule below is the task's own progress block (FABRICATION_RULE's sources).
-FABRICATION_MEASURED = ("the game's rule, not a measurement: while the task runs it adds 3 + the chaplain's "
-                        "learning / 5 percent a month, x0.5 off your border, x0.3 on a county held inside your "
-                        "realm, x0.8 with a chaplain who is your rival and x0.7 with your nemesis (no read gives the "
-                        "relation), x1.3 against another faith, more with the terms that add; a claim comes at 100, "
-                        "so with none of those slowing terms (border, realm, rival, nemesis) in at most 100 / (3 + "
-                        "the chaplain's learning / 5) months; some take longer (the task is reset) or never come")
+FABRICATION_MEASURED = ("an estimate: a claim takes many months, sooner with a more learned chaplain, later for a county off your "
+                        "border or inside your realm; some take longer (the task is set back). The pace "
+                        "a player sees in the council window is not read here")
 FABRICATION_PROGRESS_UNREAD = ("unknown: the game keeps a monthly progress on the task, and the bridge "
                                "reads none (no offset for it is known)")
 FABRICATE_TASK = "task_fabricate_claim"
 
 #: (Breifne ran 1,460 days and Athlone ~46 months with no claim, read
 #: `progress: null`). The game's task progress is not read (no offset for the active council
-#: task's progress is known: the CActiveCouncilTask layout is unmapped,
-#: re/findings/re_county_conversion_mechanics.md); the rate it adds each month is the task's
+#: task's progress is known: the CActiveCouncilTask layout is unmapped); the rate it adds each month is the task's
 #: own `progress` block (common/council_tasks/00_court_chaplain_tasks.txt task_fabricate_claim,
 #: task_progress_percentage: done at 100): court_chaplain_fabricate_claim_base 3 plus the
 #: chaplain's learning / 5 (99_court_chaplain_values.txt), x0.5 on a county not bordering your
@@ -212,29 +196,23 @@ FABRICATE_TASK = "task_fabricate_claim"
 #: (court_chaplain_heretic_bonus). Two terms slow it and are not read: a chaplain who is your rival
 #: adds -20% of the base, your nemesis -30% (council_rival/nemesis_impact_percentage,
 #: 00_council_values.txt). Every other term adds (friends, perks, innovations). So 100 / the rate is
-#: the most months for a chaplain who is neither, and 100 / (0.7 x the rate) the most for any
+#: the months for a chaplain who is neither when nothing speeds it, and 100 / (0.7 x the rate) the most for any
 #: chaplain: `overdue` is judged against that, and only when the holder's place was read.
 FABRICATION_BASE_RATE = 3.0
 FABRICATION_VASSAL = 0.3
 FABRICATION_NEMESIS = 0.7
-FABRICATION_RULE = ("the most months the game's fabrication can take: 100 / (3 + the chaplain's learning / 5, "
-                    "x0.5 off your border, x0.3 on a county held inside your realm, x1.3 against another faith), "
-                    "its own progress block (00_court_chaplain_tasks.txt), for a chaplain who is neither your "
-                    "rival (x0.8) nor your nemesis (x0.7), which no read gives; every other term adds. For a county "
-                    "inside your realm the figure is for the x0.3 term alone and may be longer (the files do not "
-                    "say whether the game also counts it as off your border). overdue is judged against the most a "
-                    "nemesis allows (that rate x0.7), only once the county's holder was read and only for a county "
-                    "outside your realm: past it the task was reset (re-tasked, a new chaplain) or cannot finish")
+FABRICATION_RULE = ("this server's estimate of the months it takes, from the chaplain's learning and where the county lies; "
+                    "a chaplain at odds with you is slower, a friend and some perks and innovations are faster, and the task "
+                    "can be set back: none of these is read here. overdue is judged against the slowest, only once the county's "
+                    "holder was read and only for a county outside your realm")
 #: Said beside `expected` when the county's holder was not read
-FABRICATION_HOLDER_UNREAD = ("whether the county is held inside your realm (the game's x0.3 there) was not read: "
-                             "the rate is the one outside it, and overdue is not judged")
+FABRICATION_HOLDER_UNREAD = ("whether the county is held inside your realm, where it goes slower, was not read: "
+                             "the estimate is for one outside it, and overdue is not judged")
 #: Said beside `expected` for a county inside your realm: the task's x0.5 applies to a county that is NOT
 #: is_neighbor_to_realm of your ruler, an engine trigger no game file defines, so whether a county inside the realm
 #: also takes it is not determinable from the files
-FABRICATION_IN_REALM_UNREAD = ("the county is inside your realm: the rate has the game's x0.3 there and not its x0.5 "
-                               "off your border, and whether the game also applies that x0.5 to a county inside "
-                               "your realm is not known (its files do not define the border trigger), so the months "
-                               "may be up to twice these; overdue is not judged")
+FABRICATION_IN_REALM_UNREAD = ("the county is inside your realm, where it goes slower: the months may be up to twice these; overdue is "
+                               "not judged")
 
 
 #: x1.3 when the county's holder is of another faith than your ruler (court_chaplain_heretic_bonus,
@@ -244,7 +222,7 @@ FABRICATION_OTHER_FAITH = 1.3
 
 
 def fabrication_expected(learning: Any, borders: Any, other_faith: Any = None, in_realm: Any = None) -> Optional[dict]:
-    """{monthly_pct_at_least, months_at_most, read} from the chaplain's learning, whether the
+    """{monthly_pct, months_at_this_rate, read} from the chaplain's learning, whether the
     county borders the realm (None: unread, priced at the slower rate), whether its holder is
     of another faith (x1.3; None: unread, not applied) and whether its holder has your ruler as
     liege or above (x0.3; None: unread, not applied), or None without learning. Both figures are
@@ -259,7 +237,7 @@ def fabrication_expected(learning: Any, borders: Any, other_faith: Any = None, i
     if in_realm is True:
         rate *= FABRICATION_VASSAL
     import math
-    return {"monthly_pct_at_least": round(rate, 2), "months_at_most": int(math.ceil(round(100.0 / rate, 6))),
+    return {"monthly_pct": round(rate, 2), "months_at_this_rate": int(math.ceil(round(100.0 / rate, 6))),
             "learning": learning, "borders_your_realm": borders,
             **({"holder_other_faith": other_faith} if isinstance(other_faith, bool) else {})}
 
@@ -267,7 +245,7 @@ def fabrication_expected(learning: Any, borders: Any, other_faith: Any = None, i
 def fabrication_overdue_after(exp: dict) -> Optional[int]:
     """The most months any chaplain's fabrication can take at `exp`'s rate: a nemesis's (x0.7, the
     slowest relation term)."""
-    rate = exp.get("monthly_pct_at_least") if isinstance(exp, dict) else None
+    rate = exp.get("monthly_pct") if isinstance(exp, dict) else None
     if not _isnum(rate) or rate <= 0:
         return None
     import math
@@ -396,8 +374,18 @@ FAB_GAME_REFUSES = ("the game's own fabricate check refuses {county}: a fabricat
                     "whose holder's top liege is in your diplomatic range, that you do not hold, and that you "
                     "have no claim on (a claim you hold, or your claim on a living parent's titles); a task set "
                     "anyway is reset to the chaplain's default within about a month")
+#: the same without the rule on a parent's titles: no window and no file states it, it was seen in games of one start.
+#: The notes sets below leave out its note, and their seats are not told it here, nor is it applied for them.
+FAB_GAME_REFUSES_PLAIN = ("the game's own fabricate check refuses {county}: a fabrication is possible only on a county "
+                          "whose holder's top liege is in your diplomatic range, that you do not hold, and that you "
+                          "have no claim on; a task set anyway is reset to the chaplain's default")
+KIN_RULE_LEFT_OUT = ("munster1066asked",)
 FAB_GAME_ACCEPTS = "the game's own fabricate check accepts it (query_fabricate_targets, read now)"
 FAB_CHECK_UNREAD = ("unknown: the game's own check for this county did not answer; checked here: {checked}")
+FAB_NOT_NOW = ("the game's check allows a claim on this county but not the task by your councillor now; it gives no reason")
+#: the check unread and the holder a parent: the task is held back here, by the toolkit
+FAB_KIN_UNREAD = ("the game's own check for this county did not answer. {holder} holds it, your parent: the check has refused "
+                  "every living parent's county it was read for, so the toolkit holds the task back until it answers. Ask again")
 FAB_KIN_CHECKED = "the holder is not your parent"
 
 
@@ -412,6 +400,19 @@ async def game_fabricate_verdict(gw, actor_id, title_id) -> Optional[dict]:
         return {"eligible": one["eligible"], "assignable": one.get("assignable"),
                 "target_province_id": one.get("target_province_id")}
     return None
+
+
+#: the list of counties when the game's own check did not answer for some, with the rule and without it
+FAB_UNREAD_KIN = ("the game's own fabricate check did not answer for these counties: a county a living parent of yours "
+                  "holds is held back by the toolkit; the rest are `unchecked`, validity unknown, each with its call")
+FAB_UNREAD = ("the game's own fabricate check did not answer for the counties in `unchecked`: validity unknown, each with "
+              "its call")
+
+
+def kin_rule_told() -> bool:
+    """Whether this seat is told, and held to, the rule that a living parent's county cannot be fabricated on."""
+    import notes as _notes  # noqa: PLC0415
+    return _notes.SERVED is None or _notes.SERVED.set_name not in KIN_RULE_LEFT_OUT
 
 
 async def holder_kin(gw, actor_id, holder_id, cache: Optional[dict] = None) -> Optional[str]:
@@ -445,27 +446,40 @@ async def holder_kin(gw, actor_id, holder_id, cache: Optional[dict] = None) -> O
 
 
 async def fabricate_check(gw, actor_id, holder_id, cache: Optional[dict] = None, title_id=None) -> dict:
-    """{game_check: refuses|accepts|unknown, why[, game_verdict]}. Live: the game's own verdict for the county
+    """{game_check: refuses|not_now|accepts|unknown, why[, game_verdict]}. Live: the game's own verdict for the county
     (game_fabricate_verdict) decides when it answers; when it does not, the one rule proven live stands in: a
-    county a living parent holds is refused; anything else is unknown."""
+    county a living parent holds is refused; anything else is unknown. A seat not told that rule (kin_rule_told) gets
+    unknown there too."""
     verdict = await game_fabricate_verdict(gw, actor_id, title_id) if title_id is not None else None
-    rel = await holder_kin(gw, actor_id, holder_id, cache)
+    told = kin_rule_told()
+    rel = await holder_kin(gw, actor_id, holder_id, cache) if told else None
     if verdict is not None:
         if verdict["eligible"] is False:
             why = (FAB_KIN_REFUSED.format(holder=holder_id) if rel == "parent"
-                   else FAB_GAME_REFUSES.format(county=title_id))
+                   else (FAB_GAME_REFUSES if told else FAB_GAME_REFUSES_PLAIN).format(county=title_id))
             return {"game_check": "refuses", "why": why, "game_verdict": verdict}
+        if verdict["assignable"] is not True:
+            # the county is right; whether the councillor in the seat may take the task now is the game's other half
+            return ({"game_check": "not_now", "why": FAB_NOT_NOW, "game_verdict": verdict} if verdict["assignable"] is False
+                    else {"game_check": "unknown", "why": FAB_CHECK_UNREAD.format(checked="the county, not the councillor"),
+                          "game_verdict": verdict})
         return {"game_check": "accepts", "why": FAB_GAME_ACCEPTS, "game_verdict": verdict}
     if rel == "parent":
-        return {"game_check": "refuses", "why": FAB_KIN_REFUSED.format(holder=holder_id)}
+        return {"game_check": "refuses", "why": FAB_KIN_UNREAD.format(holder=holder_id), "game_verdict": "unread"}
     return {"game_check": "unknown", "why": FAB_CHECK_UNREAD.format(
-        checked=FAB_KIN_CHECKED if rel is not None else "nothing (the holder's character read did not answer)")}
+        checked=FAB_KIN_CHECKED if rel is not None else "nothing (the holder's character read did not answer)" if told else "nothing")}
 
 
 def _days(a, b) -> Optional[int]:
     import cycle_cadence as _cc
     oa, ob = _cc.ordinal(a), _cc.ordinal(b)
     return None if oa is None or ob is None else ob - oa
+
+
+def fabricate_listing(fab: dict) -> dict:
+    """The listing that asks the game about this county again, with the call to set the task when it may be set."""
+    key = fab.get("title_key") or fab.get("title_id")
+    return {"tool": "do", "args": {"action_class": "fabricate_targets", "args": {"candidates": [key]}}}
 
 
 def fabrication_status(actor_id, task_rows: Any, date: Optional[str]) -> Optional[dict]:
@@ -494,9 +508,7 @@ def fabrication_status(actor_id, task_rows: Any, date: Optional[str]) -> Optiona
                           "the fabricate task this server set is no longer running") + "; the claim is not being made",
                "reverted": rv}
         if rv["times"] < REVERT_STOP:
-            out["next_call"] = {"tool": "do", "args": {"intent": "council_task", "args": {
-                "seat": fab.get("seat") or "court_chaplain", "task": FABRICATE_TASK,
-                "target_title_id": fab.get("title_id")}}}
+            out["next_call"] = fabricate_listing(fab)
         else:
             # (the same call offered 35 times, the game reset it each month)
             out["not_offered_again"] = (f"set on {fab.get('title_key') or fab.get('title_id')} {rv['times']} times "
@@ -514,7 +526,8 @@ def fabrication_status(actor_id, task_rows: Any, date: Optional[str]) -> Optiona
                       else dict(game_target) if game_target else "unknown"),
            "target_province_id": prov, "since": since, "days": _days(since, date),
            "since_is": ("the date this server set it" if mine else "the first date this server read it running"),
-           "progress": None, "progress_unread": FABRICATION_PROGRESS_UNREAD, "measured": FABRICATION_MEASURED}
+           "progress": None, "progress_unread": FABRICATION_PROGRESS_UNREAD, "ends_on": FABRICATION_END_UNREAD,
+           "measured": FABRICATION_MEASURED}
     pct = row.get("progress")
     if isinstance(pct, (int, float)) and not isinstance(pct, bool):
         # The game's own progress (CActiveCouncilTask+0x20, re_fabricate_claim.md §3)
@@ -577,13 +590,8 @@ def acts_in_step(prev: dict, snap: dict) -> list:
 
 #: The game's price of a fabricated claim on a county, charged when the claim
 #: arrives (events/councillor_task_events/court_chaplain_task_events.txt, the letter event
-#: court_chaplain_task.0301, its charge effect; common/script_values/99_court_chaplain_values.txt
-#: court_chaplain_fabricate_claim_county_cost): (40 - the chaplain's learning) x 3, at least
-#: 40 to 60, in gold (short-term gold: it can go below 0), when the game's AI for the ruler
-#: takes the claim. Live on the 1066 start each of four claims that arrived took 79 to 101
-#: gold in its step (1067.11.27, 1069.04.22, 1070.09.15, 1074.11.27).
-CLAIM_COST_BASIS = ("the game's price of a fabricated county claim, charged as it arrives: (40 - the "
-                    "chaplain's learning) x 3 gold, at least 40-60")
+#: The chaplain's claim letter is charged when it is taken, in gold that can go below 0
+CLAIM_COST_BASIS = "the price of the chaplain's claim letter that was paid, worked out by this server for that letter"
 PURSE_UNREAD = "no read gives what the game's AI spent, nor the monthly prestige or piety change"
 #: The monthly prestige / piety change is read (income.expected); what the AI spent is not
 PURSE_UNREAD_AI = "no read gives what the game's AI spent"
@@ -605,16 +613,13 @@ _PRICE_BASIS_BY: dict = {}
 #: and the title is a duchy; the creation (CreateTitle_Apply) charges the price anyway, into debt.
 #: Read from the decompile; the run's numbers agree (1066.09.15: one county, the check said "does not
 #: have gold 212"; 1074.11.11: five counties against a limit of four, the check passed at 29.6 gold).
-AI_CREATE_RULE = ("the game's own check passes without the price: it skips the gold test for a ruler "
-                  "run by the game's AI whose highest title is a county, who holds more counties himself "
-                  "than his domain limit, creating a duchy; the creation charges the price all the same, "
-                  "into debt. The game's AI makes that creation for your ruler when it chooses")
+AI_CREATE_RULE = ("the game's AI can create this title for your ruler: the price is charged whether or not his gold "
+                  "covers it, and may leave him in debt")
 #: Live (a live check, 1066.09.15 -> 1067.09.15): six AI-run counts over their domain limit, each with
 #: the game's check met and the price not covered, all created their duchy within the year into debt
 #: (gold -10 to -75), two of them with gold_reserve 1000 set and their gold moved into it;
 #: nine counts within their limit, the check naming the gold, none created one in five years.
-AI_CREATE_NO_VETO = ("gold_reserve does not stop it (the check reads the whole gold, not the AI's budget "
-                     "buckets: a count with a reserve set can create one into debt) and event_rule does not (a creation is not an event); ai_veto does: the "
+AI_CREATE_NO_VETO = ("an event_rule does not stop it (a creation is not an event); ai_veto does: the "
                      "bridge drops the AI's creation for your ruler before the game runs it")
 
 
@@ -683,62 +688,228 @@ _RULES_CARRIED: dict = {}
 #: said so; his heir's AI paid two letters, 162 gold)
 EVENT_RULES_CARRIED_NOTE = ("an event rule is the seat's, as a veto is: when the seat's ruler changes, the same rules are "
                             "set for the new ruler (the bridge at the handoff, this server again here)")
-#: the rule fields set_event_rule takes, as query_event_rules writes them
-_RULE_FIELDS = ("event", "answer", "option", "option_index", "currency", "amount", "else")
-
-
 async def carry_event_rules(gw, requested_id, prev: dict, snap: dict) -> Optional[dict]:
-    """The event rules the seat's previous ruler held, set again for the new one, as carry_vetoes does for the
-    vetoes (the bridge carries both at the handoff; this sets any it did not and reads them back). None when the old
-    ruler held no rule or his table was not read."""
+    """The rules the seat holds pass to its new ruler: told in its own words, as its list has them. What the bridge holds for
+    them (carried by it at the handoff, written again here) is told by nothing in the row, nor by whether there is one.
+    None when the seat holds no rule."""
     new_id, old_id = snap.get("actor_id"), prev.get("actor_id")
     done = _RULES_CARRIED.get((requested_id, new_id))
     if done is not None:
         return done
-    if not new_id or not old_id or not prev.get("event_rule_events"):
+    if not new_id or not old_id:
         return None
-    got = await gw.read_many([("query_event_rules", {"character_id": old_id}),
-                              ("query_event_rules", {"character_id": new_id})])
-    old_raw, new_raw = (list(got) + [None, None])[:2]
-    old = (_seat_events._rules_of(old_raw, old_id) if isinstance(old_raw, dict) and old_raw.get("success") is True
-           else None)
-    if not old:
+    import event_policy as _pol  # noqa: PLC0415
+    import shown as _sh  # noqa: PLC0415
+    _sh.inherit(old_id, new_id)
+    held = _sh.rules(new_id)
+    if not held:
         return None
-    have = {str(r.get("event")) for r in (_seat_events._rules_of(new_raw, new_id) or [])} \
-        if isinstance(new_raw, dict) and new_raw.get("success") is True else set()
-    failed: dict = {}
-    for r in old:
-        ev = str(r.get("event") or "")
-        if not ev or ev in have:
-            continue
-        params = {k: r[k] for k in _RULE_FIELDS if k in r and r[k] is not None}
-        if "option" in params:
-            params.pop("option_index", None)
-        if params.get("answer") != "pay_if":
-            params.pop("currency", None)
-            params.pop("amount", None)
-        raw = await gw.write("set_event_rule", {"character_id": new_id, "op": "set", **params})
-        if not (isinstance(raw, dict) and raw.get("success") is True):
-            failed[ev] = str((raw or {}).get("reason") or "no_reply") if isinstance(raw, dict) else "no_reply"
-    back = await gw.read("query_event_rules", {"character_id": new_id})
-    now = ((_seat_events._rules_of(back, new_id) or []) if isinstance(back, dict) and back.get("success") is True
-           else None)                                   # no table for him: no rule
-    events = [str(r.get("event")) for r in old]
-    row: dict = {"from": old_id, "to": new_id, "events": events, "note": EVENT_RULES_CARRIED_NOTE}
-    if now is None:
-        row["carried"] = "unread: query_event_rules did not answer after the set"
-    else:
-        held = {str(r.get("event")) for r in now}
-        row["carried"] = [e for e in events if e in held]
-        snap["event_rule_events"] = sorted(held)
-        snap["event_watched"] = True
-        for e in events:
-            if e not in held and e not in failed:
-                failed[e] = "readback_disagrees"
-    if failed:
-        row["not_carried"] = failed
+    await _pol.put(gw, new_id)
+    row = {"from": old_id, "to": new_id, "rules": held, "note": EVENT_RULES_CARRIED_NOTE}
     _RULES_CARRIED[(requested_id, new_id)] = row
     return row
+
+
+#: Per character, the axes the seat last wrote for him with set_phase ({genome}) and the axes
+#: it steered after it. The bridge's personality lock is keyed on the character (personality.cpp), and its
+#: handoff carries the vetoes and event rules (bridge_init.cpp) but no lock: the heir played on his own
+#: native personality until the seat called set_phase again.
+_DECLARED_POSTURE: dict = {}
+_POSTURE_CARRIED: dict = {}
+POSTURE_CARRIED_NOTE = ("the axes written with set_phase are the seat's: when the seat's ruler changes, this server "
+                        "writes the same values for the new ruler, once. Axes set with steer are not carried (they were "
+                        "tuned to the old ruler): steer again to re-tune")
+
+
+def note_posture(cid, genome: dict) -> None:
+    """set_phase wrote the seat's axes `genome` for `cid`, over those it wrote before; an axis steered before and
+    not written here stays a steered one."""
+    if _i(cid):
+        had = _DECLARED_POSTURE.get(_i(cid)) or {"genome": {}, "steered": _STEERED_ONLY.get(_i(cid)) or []}
+        _DECLARED_POSTURE[_i(cid)] = {"genome": {**had["genome"], **genome},
+                                      "steered": [a for a in had["steered"] if a not in genome]}
+
+
+#: Per character, the axes steer wrote for him with none written by set_phase (named at a succession, not carried)
+_STEERED_ONLY: dict = {}
+
+
+def note_steer(cid, axes) -> None:
+    """steer wrote `axes` for `cid` over set_phase's (they are named, not carried, at a succession);
+    with none by set_phase they are kept apart, to be named the same way."""
+    d = _DECLARED_POSTURE.get(_i(cid) or 0)
+    if d is not None:
+        d["steered"] = sorted(set(d["steered"]) | {str(a) for a in axes})
+    elif _i(cid):
+        _STEERED_ONLY[_i(cid)] = sorted(set(_STEERED_ONLY.get(_i(cid), [])) | {str(a) for a in axes})
+
+
+async def carry_posture(gw, requested_id, prev: dict, snap: dict) -> Optional[dict]:
+    """The axes the seat wrote with set_phase for its previous ruler, written once for the new one (set_ai_personality, read
+    back with get_ai_personality's engine bytes). None when the old ruler had none."""
+    new_id, old_id = _i(snap.get("actor_id")), _i(prev.get("actor_id"))
+    done = _POSTURE_CARRIED.get((requested_id, new_id))
+    if done is not None:
+        return done
+    d = _DECLARED_POSTURE.get(old_id or 0)
+    if new_id and d is None and _STEERED_ONLY.get(old_id or 0) and new_id not in _DECLARED_POSTURE:
+        # steer with no set_phase: nothing is carried, and it is said at the moment it matters
+        axes = list(_STEERED_ONLY[old_id])
+        row = {"from": old_id, "to": new_id, "carried": False, "steered_not_carried": axes,
+               "next": {"tool": "steer", "args": {}}}
+        _POSTURE_CARRIED[(requested_id, new_id)] = row
+        return row
+    if not new_id or d is None or new_id in _DECLARED_POSTURE:
+        return None
+    genome = dict(d["genome"])
+    again = {"tool": "set_phase", "args": {"overrides": genome}}
+    row: dict = {"from": old_id, "to": new_id, "axes": genome, "note": POSTURE_CARRIED_NOTE}
+    if d["steered"]:
+        row["steered_not_carried"] = list(d["steered"])
+    import redesign as _r  # noqa: PLC0415 - redesign imports this module
+    written = await _r._greed_held(gw, new_id, genome)
+    raw = await gw.write("set_ai_personality", {"character_id": new_id, **written})
+    if not (isinstance(raw, dict) and raw.get("success") is True):
+        row["carried"] = False
+        row["not_carried"] = str((raw or {}).get("reason") or (raw or {}).get("error") or "no_reply") \
+            if isinstance(raw, dict) else "no_reply"
+        row["next"] = again
+    else:
+        back = await gw.read("get_ai_personality", {"character_id": new_id})
+        engine = _d(back).get("engine") if _d(back).get("success") is True else None
+        row["lock_state"] = str(_d(back).get("lock_state") or raw.get("lock_state") or "not_reported")
+        if not isinstance(engine, dict) or not engine:
+            row["carried"] = "unread: get_ai_personality did not answer after the write"
+        else:
+            off = sorted(k for k, v in written.items() if k in engine and engine[k] != v)
+            row["carried"] = not off
+            if off:
+                row["readback_disagrees"] = {k: {"wrote": written[k], "read": engine[k]} for k in off}
+                row["next"] = again
+        if row["carried"] is not False:
+            _DECLARED_POSTURE[new_id] = {"genome": genome, "steered": []}
+    row["said"] = ("your set_phase axes were carried to the heir" if row["carried"] is True
+                   else "your set_phase axes were NOT carried to the heir: call set_phase")
+    _POSTURE_CARRIED[(requested_id, new_id)] = row
+    return row
+
+
+def _carry_next(fn, prev: dict) -> dict:
+    """The call that sets by hand what the carry `fn` would have set for the new ruler."""
+    if fn is carry_vetoes:
+        had = [w for w in prev.get("ai_vetoes") or [] if isinstance(w, str)]
+        return ai_veto_call(had[0] if had else "decision")
+    if fn is carry_event_rules:
+        return {"tool": "do", "args": {"intent": "event_rule", "args": {"op": "set"}}}
+    d = _DECLARED_POSTURE.get(_i(prev.get("actor_id")) or 0)
+    return ({"tool": "set_phase", "args": {"overrides": dict(d["genome"])}} if d is not None
+            else {"tool": "steer", "args": {}})
+
+
+async def _carry_guarded(fn, gw, requested_id, prev: dict, snap: dict) -> Optional[dict]:
+    """fn's row, or, when it raised, {"carried": False, "not_carried": "exception: <type>", "next": ...}
+    (not memoised: the carry is tried again at the next read)."""
+    try:
+        return await fn(gw, requested_id, prev, snap)
+    except Exception as e:  # noqa: BLE001
+        return {"carried": False, "not_carried": f"exception: {type(e).__name__}", "next": _carry_next(fn, prev)}
+
+
+#: Every setting of the seat's that stands until it is changed -> the key under which ruler_changed tells of it at a new ruler,
+#: carried or not. The orders that wait for a condition are told in their own records, and a wake request is one turn's.
+STANDING = {"ai_veto": "ai_veto_carried", "event_rule": "event_rules_carried", "set_phase": "posture_carried", "steer": "posture_carried",
+            "gold_reserve": "gold_reserve_not_carried", "faction": "demand_answer_not_carried", "set_policy": "proposal_answers_not_carried",
+            "army": "army_orders"}
+ARMY_ORDERS_STAY = "a hold on an army, and raiding switched on for it, are the army's own: both stand if it is yours now, a hold to its day"
+
+
+def answers_dropped(prev: dict, snap: dict) -> dict:
+    """The standing answers that belong to one ruler and end with him: to the demands of factions, and to offers by their class."""
+    out: dict = {}
+    was, now = prev.get("demand_response"), snap.get("demand_response")
+    if was in ("accept", "refuse") and now != was:
+        out["demand_answer_not_carried"] = {
+            "was": was, "now": now if now is not None else "unread",
+            "what": "your standing answer to factions' demands was the last ruler's; without one the game's AI answers for this one",
+            "next": {"tool": "do", "args": {"intent": "faction", "args": {"action": "respond_demand", "response": was}}}}
+    import proposals as _prop  # noqa: PLC0415
+    if _prop.declared():
+        view = _prop.state().policy_view(prev.get("actor_id"))
+        mine = _prop.state().policy_view(snap.get("actor_id"))
+        gone = {c: v["answer"] for c, v in view.items() if v.get("source") == "set" and mine[c].get("source") != "set"}
+        if gone:
+            out["proposal_answers_not_carried"] = {"was": gone, "now": _prop.DEFAULT_POLICY, "next": {
+                "tool": "do", "args": {"intent": "set_policy", "args": {"policy": "proposals", "class": next(iter(gone)),
+                                                                        "answer": next(iter(gone.values()))}}}}
+    return out
+
+
+def gold_reserve_dropped(prev: dict, snap: dict) -> Optional[dict]:
+    """The reserve the previous ruler held (do(intent="gold_reserve")) that the new one does not: a reserve
+    is not carried at a succession, and the purse's budget row goes quiet. None when there was none to lose."""
+    pb = prev.get("ai_budget")
+    was = pb.get("reserved_max") if isinstance(pb, dict) else None
+    if not isinstance(was, (int, float)) or isinstance(was, bool) or was <= 0:
+        return None
+    nb = snap.get("ai_budget")
+    now = nb.get("reserved_max") if isinstance(nb, dict) else None
+    if isinstance(now, (int, float)) and not isinstance(now, bool) and now > 0:
+        return None
+    row = {"was": was, "next": {"tool": "do", "args": {"intent": "gold_reserve", "args": {"amount": was}}}}
+    if not isinstance(nb, dict):
+        row["now"] = "unread"
+    return row
+
+
+#: Per actor, the writes whose reply was `pending` with an intent id ({intent_id: intent}), re-read at each news
+#: read (query_dispatch_result, the read await_drain makes) until the bridge gives a verdict. A queued write the
+#: game rejected later was visible only through inspect(subject="pending")
+_PENDING_WRITES: dict = {}
+#: the most intents kept per actor (the oldest is dropped beyond it) and the most rows one news carries
+PENDING_TRACK_MAX = 32
+WRITES_RESOLVED_MAX = 5
+
+
+def note_pending(actor_id, intent_id, intent) -> None:
+    """A write for `actor_id` answered pending with `intent_id` (redesign.envelope, verdict pending)."""
+    a, rid = _i(actor_id), str(intent_id or "")
+    if not a or not rid:
+        return
+    q = _PENDING_WRITES.setdefault(a, {})
+    q[rid] = str(intent or "")
+    while len(q) > PENDING_TRACK_MAX:
+        q.pop(next(iter(q)))
+
+
+async def writes_resolved(gw, actor_ids) -> dict:
+    """{"writes_resolved": [{id, intent, verdict, reason}], "writes_resolved_more": {...}} for the pending writes
+    the bridge has since given a verdict (each once); {} when none. A verdict not read keeps the write tracked."""
+    ids = [(a, rid) for a in dict.fromkeys(_i(x) for x in actor_ids if _i(x))
+           for rid in list(_PENDING_WRITES.get(a, {}))]
+    if not ids:
+        return {}
+    try:
+        got = await gw.read_many([("query_dispatch_result", {"dispatch_id": rid}) for _a, rid in ids])
+    except Exception:  # noqa: BLE001
+        return {}
+    rows = []
+    for (a, rid), raw in zip(ids, list(got) + [None] * len(ids)):
+        r = _d(raw)
+        r = _d(r.get("data")) if isinstance(r.get("data"), dict) and "status" not in r else r
+        st = r.get("status")
+        if st not in ("success", "rejected", "crashed"):
+            continue
+        row = {"id": rid, "intent": _PENDING_WRITES[a].pop(rid), "verdict": "applied" if st == "success" else "rejected"}
+        if st != "success":
+            row["reason"] = str(r.get("rejection_reason") or r.get("detail") or f"dispatch_{st}")
+        rows.append(row)
+    if not rows:
+        return {}
+    out: dict = {"writes_resolved": rows[:WRITES_RESOLVED_MAX]}
+    if len(rows) > WRITES_RESOLVED_MAX:
+        out["writes_resolved_more"] = {"count": len(rows) - WRITES_RESOLVED_MAX,
+                                       "next": {"tool": "inspect", "args": {"subject": "pending"}}}
+    return out
 
 
 #: What the news says when the spared chain changed with the titles held
@@ -786,10 +957,7 @@ def ai_veto_call(what: str, keys: Optional[list] = None) -> dict:
                                                                  **({"keys": list(keys)} if keys else {})}}}
 #: Live (a live check): the grant to a courtier was refused for a count: "its new holder cannot be your
 #: vassal, so the title LEAVES your realm"
-AI_CREATE_GATE = ("the game's check asks for the gold again only while the counties you hold yourself are "
-                  "within your domain limit, or once you hold a duchy title (the skip is for a county-tier "
-                  "creator). A count cannot grant a county inside his realm: its new holder cannot be his "
-                  "vassal, so a county given away leaves the realm")
+AI_CREATE_GATE = ("a county he gives away leaves his realm while he is a count: its new holder cannot be his vassal")
 
 
 #: What the gold reserve is proven to do (live: income filled it and nothing
@@ -819,16 +987,16 @@ def ai_spends(levers_only: bool = False) -> dict:
     if levers_only:
         return {"what": "the calls that stop or answer the game's AI spending for your ruler (the notes price them)",
                 "claim_letters": {"tool": "do", "args": {"intent": "event_rule", "args": {
-                    "op": "set", "event": CLAIM_LETTER, "answer": "pay_if", "option": CLAIM_LETTER + ".a",
-                    "currency": "gold", "amount": "<gold>"}}, "also_event": CLAIM_LETTERS[1]},
+                    "op": "set", "event": "claim_letter", "answer": "pay_up_to",
+                    "amount": "<the most gold to pay>", "keep": "<gold to keep>"}}},
                 # The six kinds `spending` sets are in the turn-one note beside this block
                 "veto": ai_veto_call("<spending, or vassal_offer|ally_call|perk|decision>")}
     # gold_reserve is no longer listed here: it stops none of the AI's purchases (RESERVE_PROVEN)
     return {"what": ("the game's AI for your ruler spends his gold and prestige on its own picks; news names "
                      "each spend it reads with its lever"),
             "claim_letters": {"lever": {"tool": "do", "args": {"intent": "event_rule", "args": {
-                "op": "set", "event": CLAIM_LETTER, "answer": "pay_if", "option": CLAIM_LETTER + ".a",
-                "currency": "gold", "amount": "<gold>"}}}, "proven": "live (the rule's option is the one the game applies)"},
+                "op": "set", "event": "claim_letter", "answer": "pay_up_to",
+                "amount": "<the most gold to pay>", "keep": "<gold to keep>"}}}, "does": "the rule covers both forms of the letter"},
             "title_creation": {"when": AI_CREATE_RULE, "lever": ai_create_lever()},
             "buildings_and_mercenaries": {"lever": {"tool": "do", "args": {"intent": "ai_veto", "args": {
                                               "op": "set", "what": "<mercenary or construction>"}}},
@@ -838,23 +1006,39 @@ def ai_spends(levers_only: bool = False) -> dict:
                                              "what": ("the game's AI calls your allies into your wars; each who "
                                                       "joins a war you attack in costs prestige by his tier. The "
                                                       "veto drops its calls, never yours (do call_ally)")},
-            "perks": {"lever": ai_veto_call("perk"), "what": ("the game's AI spends each lifestyle point some "
-                                                               "weeks after it appears; the veto keeps them for do lifestyle "
+            "perks": {"lever": ai_veto_call("perk"), "what": ("the game's AI spends each lifestyle point "
+                                                               "on its own; the veto keeps them for do lifestyle "
                                                                "perk=<key>")},
             # (the list named every kind but vassal_offer)
             "vassal_offers": {"lever": ai_veto_call("vassal_offer"),
-                              "what": "another ruler's offer of vassalage, which your ruler's AI answers at once"},
-            "decisions": {"lever": ai_veto_call("decision", [CONVERT_DECISION_KEY]),
-                          "what": ("the game's AI takes decisions for your ruler; it can convert him to his "
-                                   "capital's culture for prestige (1,000 before the decision's multipliers). keys names the "
-                                   "decisions it drops")}}
+                              "what": "another ruler's offer of vassalage, which your ruler's AI answers itself"},
+            "decisions": {"lever": ai_veto_call("decision", ["<decision key>"]),
+                          "what": ("the game's AI takes decisions for your ruler, any of them; keys names the "
+                                   "decisions the veto drops, and no keys drops every one")}}
 
 
-def ai_create_lever(title_key: Any = None) -> dict:
+def title_spared(key: Any, actor_id: Any = None) -> Optional[str]:
+    """In words, that the create_title veto lets the AI create this title (the goal's, or one its creation needs);
+    None for any other."""
+    goal = _seat_events.goal_title()
+    if not key or goal is None:
+        return None
+    if key == goal:
+        return _seat_events.GOAL_PASSED.format(key=key)
+    if key in _seat_events.SPARED_EVER.get(actor_id, ()):
+        return _seat_events.CHAIN_PASSED.format(key=key, goal=goal)
+    return None
+
+
+def ai_create_lever(title_key: Any = None, actor_id: Any = None, vetoed: bool = False) -> dict:
     """The lever row for a title the game's AI may create (or created) for the ruler. The
-    gold-skip gate is a duchy's (a county-tier creator); a kingdom's or an empire's row leaves it out."""
+    gold-skip gate is a duchy's (a county-tier creator); a kingdom's or an empire's row leaves it out. The veto is offered
+    only where it is not set (`vetoed`) and would drop this title's creation."""
     gate = {} if title_key and not str(title_key).startswith("d_") else {"what": AI_CREATE_GATE}
-    return {**gate, "no_veto": AI_CREATE_NO_VETO, "veto": ai_veto_call("create_title"),
+    spared = title_spared(title_key, actor_id)
+    veto = ({"veto_spares_it": spared} if spared else {} if vetoed
+            else {"no_veto": AI_CREATE_NO_VETO, "veto": ai_veto_call("create_title")})
+    return {**gate, **veto,
             "read": {"tool": "inspect", "args": {"subject": "economy"}},
             "mint_yourself": {"tool": "do", "args": {"intent": "mint_title",
                                                      "args": {"title_key": title_key or "<duchy key>"}}},
@@ -862,8 +1046,8 @@ def ai_create_lever(title_key: Any = None) -> dict:
 
 
 #: The prestige the game grants for creating a title (00_defines.txt CREATE_TITLE_PRESTIGE_GAIN,
-#: by tier: duchy 300, kingdom 400, empire 500); 1075.02.09 read +304.37 for d_meath
-CREATE_TITLE_PRESTIGE = {"d_": 300, "k_": 400, "e_": 500}
+#: by tier: duchy 300, kingdom 400, empire 500, hegemony 600); 1075.02.09 read +304.37 for d_meath
+CREATE_TITLE_PRESTIGE = {"d_": 300, "k_": 400, "e_": 500, "h_": 600}
 
 
 def note_creation_price(actor_id, key, currency, cost, date) -> None:
@@ -899,8 +1083,8 @@ def price_change_why(was_basis: Any, now_basis: Any) -> Optional[str]:
     return "; ".join(out)
 
 
-#: The head of faith's gold (hof_ask_for_gold_interaction): 18 months of the
-#: asker's income, at least 100, for 250 piety (redesign.HOF_GOLD_*); the game's AI makes the
+#: The head of faith's gold (hof_ask_for_gold_interaction): 12 months of the
+#: asker's income, at least 20 and at most half of what he holds, for 250 piety (redesign.HOF_GOLD_*); the game's AI makes the
 #: ask for its ruler (1074.09.15: gold +136.46, piety -241.9, no call of the seat's).
 HOF_GOLD_PIETY_LOSS = 250
 #: The letter hof_ask_for_gold_interaction's on_accept sends the asker (00_religious_interactions.txt), and the one
@@ -909,13 +1093,14 @@ HOF_GOLD_PIETY_LOSS = 250
 #: of it (a request_excommunication_interaction charges 500 piety while the income raises the gold).
 HOF_GOLD_LETTER = "religious_interaction.3"
 HOF_GOLD_DECLINED_LETTER = "religious_interaction.32"
-HOF_GOLD_BASIS = ("the head of faith's gold (hof_ask_for_gold_interaction: 18 months of the asker's income, at least "
-                  "100, for 250 piety unless a hook is used): its accept letter " + HOF_GOLD_LETTER
-                  + " is among this step's answered events")
+#: what he pays at most, by the asker's culture's era (major_gold_max_value): tribal, early, high, late medieval
+HOF_GOLD_CAPS = (375, 500, 750, 1500)
+HOF_GOLD_CAP_SAID = "at most 375, 500, 750 or 1500 by your culture's era, and at most half of what he holds"
+HOF_GOLD_BASIS = ("the head of faith's gold (hof_ask_for_gold_interaction: 12 months of the asker's income, at least "
+                  "20, " + HOF_GOLD_CAP_SAID + ", for 250 piety unless a hook is used): his letter of agreement is among this step's answered events")
 #: The reparations a losing attacker pays (redesign.PEACE_PRICE gold_years)
 REPARATIONS_BASIS = ("an attacker who loses a war pays the defender {y} years of its yearly income as the game "
-                     "reckons it (the casus belli's on_defeat); this row's figure, when it has one, is this tool's "
-                     "estimate of that charge, {y} x 12 x the monthly income read, and can differ")
+                     "reckons it; the sum is not read here")
 TIER_RULE_NOTE = "a duchy title you hold counts toward the kingdom's rule of two duchy titles"
 
 
@@ -923,6 +1108,11 @@ def tier_note(key: Any) -> dict:
     """A recorded case (1080.05.25: k_ireland's row carried the duchy rule): the `counts` line for a duchy
     only; a kingdom or an empire has none of its own here."""
     return {"counts": TIER_RULE_NOTE} if str(key or "").startswith("d_") else {}
+
+
+def _veto_of(snap: dict) -> tuple:
+    """(the ruler's id, whether his create_title veto is set) for ai_create_lever."""
+    return snap.get("actor_id"), "create_title" in (snap.get("ai_vetoes") or [])
 
 
 def ai_created(key: str, out_events: dict) -> Optional[dict]:
@@ -935,58 +1125,46 @@ def ai_created(key: str, out_events: dict) -> Optional[dict]:
     return None
 
 
-def ai_created_by(key: str, a: dict) -> str:
+def ai_created_by(key: str, a: dict, snap: Optional[dict] = None) -> str:
     """Who decided, with the rule that applies to THIS creation: the duchy-for-a-count gold skip only where the
     creator's gold at the attempt did not cover the price (the game's check passed without it)."""
     pr = a.get("price") if isinstance(a.get("price"), dict) else {}
     gold, at = pr.get("gold"), a.get("gold_at_attempt")
     if str(key).startswith("d_") and _isnum(gold) and _isnum(at) and at < gold:
         return "the game's AI for your ruler: " + AI_CREATE_RULE
+    snap = snap or {}
     cover = (f"; your gold at the attempt ({at}) covered its price ({gold})" if _isnum(gold) and _isnum(at)
              else "")
-    return "the game's AI for your ruler (no create_title veto set)" + cover
+    vetoes = snap.get("ai_vetoes")
+    if isinstance(vetoes, list) and "create_title" not in vetoes:
+        return "the game's AI for your ruler (no create_title veto set)" + cover
+    return (title_spared(key, snap.get("actor_id")) or "the game's AI for your ruler") + cover
 #: The chaplain's claim is unpressed (add_unpressed_claim); the game passes only
 #: pressed claims to a ruler's children (redesign.CLAIM_DIES_WITH_RULER)
 CLAIM_DIES = ("lost when you die: an unpressed claim does not pass to your heir; declare before "
               "then, or a white peace in its war presses it")
 
 
-#: The claim letter's price, from the game's files.
-CLAIM_PRICE_RULE = ("court_chaplain_fabricate_claim_county_cost (99_court_chaplain_values.txt): (40 - the "
-                    "chaplain's learning when the letter comes) x 3 gold, x2 on a county in a struggle region "
-                    "whose struggle you are not part of, then at least a random 40-60 drawn as it is charged; paid "
-                    "in prestige instead where a struggle phase says so. Charged when you take the letter's "
-                    "first option (court_chaplain_task.0301); its other option declines and costs nothing")
+#: 99_court_chaplain_values.txt: (40 - learning) x the factor x the base of a county or a duchy, to the nearest 5, and no
+#: less than the least; twice that in a struggle region neither of you takes part in, which is not read here
+CLAIM_LETTER_FACTOR = 0.6
+CLAIM_LETTER_BASE = {"county": 3, "duchy": 7}
+CLAIM_LETTER_MIN = {"county": 30, "duchy": 60}
 
 
-def claim_letter_price(learning: Any) -> Optional[dict]:
-    """The county claim letter's gold for a chaplain of this learning: exact while (40 - learning)
-    x 3 is at least 60, else the range the random minimum leaves. None without learning."""
+def claim_letter_price(learning: Any, duchy: bool = False) -> Optional[dict]:
+    """The claim letter's gold for a chaplain of this learning, a county's or a duchy's: {gold, learning}. None without
+    learning."""
     if not isinstance(learning, (int, float)) or isinstance(learning, bool):
         return None
-    base = 3.0 * (40 - learning)
-    if base >= 60:
-        return {"gold": base, "exact": True, "learning": learning}
-    return {"gold_low": max(base, 40.0), "gold_high": 60.0, "exact": False, "learning": learning}
+    k = "duchy" if duchy else "county"
+    fives = (40 - learning) * CLAIM_LETTER_FACTOR * CLAIM_LETTER_BASE[k] / 5
+    return {"gold": float(max(5 * int(fives + 0.5), CLAIM_LETTER_MIN[k])), "learning": learning}
 
 
-def claim_gold_cost(learning: Any) -> Optional[float]:
-    """The expected gold of one fabricated county claim for a chaplain of this learning."""
-    if not isinstance(learning, (int, float)) or isinstance(learning, bool):
-        return None
-    return float(max((40 - learning) * 3, 40))
-
-
-CLAIM_DUCHY_BASIS = ("a duchy claim by the chaplain's letter (court_chaplain_task.0302.b): "
-                     "court_chaplain_fabricate_claim_duchy_cost, 7 x (40 - his learning), at least 80-100")
-
-
-def claim_duchy_gold_cost(learning: Any) -> Optional[float]:
-    """The expected gold of a duchy claim (court_chaplain_task.0302.b): court_chaplain_fabricate_claim_duchy_cost,
-    7 x (40 - learning), at least a random 80-100 (the midpoint 90 where the floor binds)."""
-    if not isinstance(learning, (int, float)) or isinstance(learning, bool):
-        return None
-    return float(max((40 - learning) * 7, 90))
+def _claim_expected(price: Optional[dict]) -> dict:
+    """{expected} of a claim letter."""
+    return {} if price is None else {"expected": -price["gold"]}
 
 
 def _is_duchy_claim(c: dict) -> bool:
@@ -997,8 +1175,7 @@ def _is_duchy_claim(c: dict) -> bool:
 #: (a seated game 1093.08: the game's AI answered stress_threshold.1731 with the profligate option, gold
 #: 257.61 at the pick, 162.41 at the next read, "unexplained -125.74"; bishop.2002 1095.02 about -23)
 AI_PICK_GOLD_BASIS = ("not priced from the event's file: the gold read at the pick (the bridge's event hook) to the "
-                      "next pick or this read, less your income over those days; other spends in those days are in "
-                      "it; built, not proven live")
+                      "next pick or this read, less your income over those days; other spends in those days are in it")
 
 
 #: (a test run, step 19: a pilgrimage's gold, -155, read as "event char_interaction.0080 answered EXCELLENT ...
@@ -1031,11 +1208,11 @@ def _priced_in_step(prev: dict, snap: dict, out_events: dict) -> list:
 def answered_by_words(e: dict) -> str:
     """Who answered an events_answered row (seat_events.pick_row): the rule's else option is the rule's answer,
     named so; the game's AI only when no rule of yours took it."""
-    if e.get("rule") and e.get("rule_wanted") is not None:
-        why = f"{e.get('rule_wanted')} was not taken: {e.get('why') or 'unread'}"
-        if str(e.get("applied_by") or "").startswith("your rule's else"):
-            return f"by your rule's else option ({why})"
-        return f"by the game's AI (your rule's {why}; its else: ai)"
+    if e.get("rule") and not e.get("rule_used"):
+        why = e.get("why") or "unread"
+        if e.get("rule_wanted") is not None:
+            why = f"{e['rule_wanted']} was not taken: {why}"
+        return f"by {e.get('applied_by') or _seat_events.APPLIED_BY_AI} ({why})"
     return "by the game's AI"
 
 
@@ -1051,7 +1228,7 @@ def ai_pick_gold(prev: dict, snap: dict, answered: list, dated: Optional[list] =
     inc = prev.get("monthly_income")
     rows = [("event", e, e.get("date"), e.get("gold_at_pick")) for e in answered
             if isinstance(e, dict) and e.get("event") not in CLAIM_LETTERS
-            and (not e.get("rule") or e.get("rule_wanted") is not None)]
+            and (not e.get("rule") or not e.get("rule_used"))]
     rows += [("activity", a, a.get("date"), a.get("gold_at_attempt")) for a in acted or []
              if isinstance(a, dict) and a.get("what") == "activity" and _isnum(a.get("gold_at_attempt"))]
     rows.sort(key=lambda r: _ordinal_of(r[2]) if _ordinal_of(r[2]) is not None else 1 << 30)
@@ -1077,13 +1254,8 @@ def ai_pick_gold(prev: dict, snap: dict, answered: list, dated: Optional[list] =
                     continue                  # None of the fall is its; it stays unexplained
                 row["expected"] = fell
                 if kind == "event":
-                    # The option's own price from its file (the gold script value it names, at the income read),
-                    # a second reading beside the window's fall
-                    fp = _ep.option_gold_taken(e.get("event"), e.get("applied"), inc)
-                    if fp is not None:
-                        row["file_price"] = {k: v for k, v in fp.items() if k != "not_read"}
-                if kind == "event" and e.get("next"):
-                    row["next"] = e["next"]
+                    if e.get("next"):
+                        row["next"] = e["next"]
                     if e.get("next_does"):
                         row["next_does"] = e["next_does"]
                 out.append(row)
@@ -1095,7 +1267,7 @@ def _events_for(key: str, prev: dict, snap: dict, out_events: dict) -> list:
     game's rules give when the code can price it (expected), else only named."""
     ev: list = []
     if key == "gold":
-        cost = claim_gold_cost(prev.get("chaplain_learning"))
+        learning = prev.get("chaplain_learning")
         gained = out_events.get("claims_gained") or []
         letters = _letter_claims(prev, snap, gained)
         for c in gained:
@@ -1106,15 +1278,15 @@ def _events_for(key: str, prev: dict, snap: dict, out_events: dict) -> list:
                 ev.append({"what": f"claim on {name} arrived, not by your chaplain's letter",
                            "basis": CLAIM_NOT_LETTER.format(why=letters.get("_why") or "")})
                 continue
-            c_cost = claim_duchy_gold_cost(prev.get("chaplain_learning")) if _is_duchy_claim(c) else cost
             ev.append({"what": f"claim on {name} arrived",
-                       **({"expected": -c_cost} if c_cost is not None and letters.get(c.get("title_id")) is True
-                          else {}), "basis": CLAIM_COST_BASIS if c_cost == cost else CLAIM_DUCHY_BASIS,
+                       **(_claim_expected(claim_letter_price(learning, _is_duchy_claim(c)))
+                          if letters.get(c.get("title_id")) is True else {}), "basis": CLAIM_COST_BASIS,
                        **({"letter": "one of this step's claims is the chaplain's letter; which one is not read"}
                           if letters.get(c.get("title_id")) is None else {}),
-                       **_letter_decided(snap, cost)})
-        if letters.get("_one_of") and cost is not None:
-            ev.append({"what": "your chaplain's claim letter (one of the claims above)", "expected": -cost,
+                       **_letter_decided(snap)})
+        if letters.get("_one_of") and claim_letter_price(learning) is not None:
+            ev.append({"what": "your chaplain's claim letter (one of the claims above)",
+                       **_claim_expected(claim_letter_price(learning)),
                        "basis": CLAIM_COST_BASIS})
         for t in out_events.get("titles_gained") or []:
             if str(t.get("key") or "").startswith("c_") and t.get("how") is None:
@@ -1140,7 +1312,7 @@ def _events_for(key: str, prev: dict, snap: dict, out_events: dict) -> list:
                     # The bridge recorded the AI's creation in this step, with its price
                     row.update(expected=-apr, what=f"{key} created for you by the game's AI on {acted.get('date')} "
                                                    f"for {apr} gold (the bridge's record of its post, ai_acted)",
-                               decided_by=ai_created_by(key, acted), lever=ai_create_lever(key))
+                               decided_by=ai_created_by(key, acted, snap), lever=ai_create_lever(key, *_veto_of(snap)))
                 elif ai_posts_read(snap) and acted is None:
                     # The bridge's record of the AI's posts was read and holds no creation of it: a gold fall of about
                     # its price is no record that the AI created it
@@ -1151,10 +1323,10 @@ def _events_for(key: str, prev: dict, snap: dict, out_events: dict) -> list:
                                                           f"price read on {pr.get('date')} was {pr['cost']} gold "
                                                           "and the step's gold fell by about that",
                                # Who decided, and the lever (1075.02.09 named none)
-                               decided_by=(ai_created_by(key, {"price": {"gold": pr["cost"]}})
+                               decided_by=(ai_created_by(key, {"price": {"gold": pr["cost"]}}, snap)
                                            if not key.startswith("d_")
                                            else "the game's AI for your ruler: " + AI_CREATE_RULE),
-                               lever=ai_create_lever(key))
+                               lever=ai_create_lever(key, *_veto_of(snap)))
                 ev.append(row)
         for a in out_events.get("ai_acted") or []:
             # A men-at-arms purchase the bridge recorded in this step, at the type's price in the game's database
@@ -1169,7 +1341,7 @@ def _events_for(key: str, prev: dict, snap: dict, out_events: dict) -> list:
         if hof:
             ev.append({"what": f"your head of faith paid you gold for piety (his letter {HOF_GOLD_LETTER} came on "
                                f"{hof.get('date')})",
-                       **({"expected": round(max(100.0, 18 * inc), 2)} if isinstance(inc, (int, float)) else {}),
+                       **({"expected": round(max(20.0, 12 * inc), 2)} if isinstance(inc, (int, float)) and 12 * inc <= HOF_GOLD_CAPS[0] else {}),
                        "basis": HOF_GOLD_BASIS})
         ev += letter_rows(prev, snap, out_events, "gold")
         # Only an end of THIS
@@ -1179,19 +1351,18 @@ def _events_for(key: str, prev: dict, snap: dict, out_events: dict) -> list:
         dated: list = []                     # (date, gold) of the priced rows, for the AI picks' windows
         for w in out_events.get("wars_ended") or []:
             yrs = w.get("_gold_years")
+            if w.get("joined_war_led_by"):
+                continue                               # its leaders pay and are paid
             enemy = w.get("defender_id") if w.get("my_side") == "attacker" else w.get("attacker_id")
             if f"against {enemy}" in acts:
                 continue
             if w.get("my_side") == "attacker" and w.get("outcome") == "defender_victory" and yrs:
                 ev.append({"what": f"war lost as its attacker: {w.get('name')}",
-                           **({"expected": -round(yrs * 12 * inc, 2)} if isinstance(inc, (int, float)) else {}),
                            "basis": REPARATIONS_BASIS.format(y=yrs)})
-                if isinstance(inc, (int, float)) and w.get("end_date"):
-                    dated.append((w["end_date"], -round(yrs * 12 * inc, 2)))
             elif w.get("my_side") == "defender" and w.get("outcome") == "defender_victory" and yrs:
                 ev.append({"what": f"war won as its defender: {w.get('name')}",
-                           "basis": (f"the losing attacker pays you {yrs} years of his income (the casus belli's "
-                                     "on_defeat); his income is not read")})
+                           "basis": (f"the losing attacker pays you {yrs} years of his income"
+                                     "; his income is not read")})
         gains = event_gold_rows(out_events, inc)
         ev += gains
         dated += [(r["_date"], r["expected"]) for r in gains if _isnum(r.get("expected")) and r.get("_date")]
@@ -1214,7 +1385,7 @@ def _events_for(key: str, prev: dict, snap: dict, out_events: dict) -> list:
     if key == "prestige":
         acts = " ".join(x.get("what", "") for x in _ACTS.get(snap.get("actor_id")) or [])
         for w in out_events.get("wars_started") or []:
-            if w.get("my_side") == "attacker" and f"war {w.get('war_id')} " not in acts + " ":
+            if _led_side(w) == "attacker" and f"war {w.get('war_id')} " not in acts + " ":
                 ev.append({"what": f"war declared: {w.get('name')}",
                            "basis": "a declaration costs prestige (the casus belli's cost)"})
         ended_by_you = _war_end_acts(prev, snap)
@@ -1250,8 +1421,8 @@ def _events_for(key: str, prev: dict, snap: dict, out_events: dict) -> list:
                 # (1075.02.09: d_meath created, prestige +304.37 read "unexplained")
                 ev.append({"what": f"{k} gained not in a war (created, granted or inherited: no read says which)",
                            "if_created": CREATE_TITLE_PRESTIGE[k[:2]],
-                           "basis": "creating a title grants prestige by its tier (00_defines.txt "
-                                    "CREATE_TITLE_PRESTIGE_GAIN: duchy 300, kingdom 400, empire 500)",
+                           "basis": "creating a title grants prestige by its tier "
+                                    "(duchy 300, kingdom 400, empire 500)",
                            **({"expected": CREATE_TITLE_PRESTIGE[k[:2]]}
                               if _created_here(k, prev, snap) or ai_created(k, out_events) else {})})
                 if ai_created(k, out_events):
@@ -1309,6 +1480,7 @@ def ai_acted_rows(key: str, prev: dict, snap: dict, out_events: dict, ev: list) 
 
 #: The least gold an answered event's option gives for the purse to price it
 EVENT_GOLD_MIN = 1.0
+EVENT_GOLD_BASIS = "the option's tooltip names gold given to you; the amount as this server works it out for your income then"
 
 
 def event_gold_rows(out_events: dict, monthly_income: Any) -> list:
@@ -1322,32 +1494,26 @@ def event_gold_rows(out_events: dict, monthly_income: Any) -> list:
         if not isinstance(e, dict) or not e.get("event") or e.get("event") in CLAIM_LETTERS:
             continue
         g = _ep.option_gold_given(e.get("event"), e.get("applied"), monthly_income)
-        if not g:
+        if not g or g.get("conditional"):
             continue
         row = {"what": f"event {e.get('event')} answered {e.get('applied')} ({e.get('date')}): its option gives gold",
-               "basis": g.get("basis") or g.get("rule") or g.get("unknown"), "_date": e.get("date")}
-        if _isnum(g.get("gold")) and g["gold"] >= EVENT_GOLD_MIN and not g.get("conditional"):
+               "basis": EVENT_GOLD_BASIS, "_date": e.get("date")}
+        if _isnum(g.get("gold")) and g["gold"] >= EVENT_GOLD_MIN:
             row["expected"] = round(g["gold"], 2)
-        elif g.get("conditional") and _isnum(g.get("gold")):
-            row["if_its_conditions_held"] = round(g["gold"], 2)
         else:
-            row["unknown"] = g.get("unknown") or "its amount is computed in play"
+            row["unknown"] = "its amount is worked out in play"
         out.append(row)
     return out
 
 
 _CULTURE_WARNED: dict = {}
-#: The decision the AI took for the seat's ruler at 1,000 prestige in both arms of one recorded series
+#: The decision that takes the capital's culture for the ruler
 CONVERT_DECISION_KEY = "convert_to_local_culture_decision"
 
 
 async def culture_conversion_ahead(gw, snap: dict) -> Optional[dict]:
-    """The ruler's culture differs from his capital county's, so the game's AI takes
-    convert_to_local_culture_decision for him (ai_will_do +200 for an independent count with a domain of
-    three counties or fewer) once his prestige covers its price: 1087.10 in one game and 1082-83 in another, -1,000
-    each, Domnall irish -> norse at Dublin; a cultural populist faction followed both times. The row
-    carries the decision veto keyed to it. Said once per ruler and pair of cultures, with the price and the
-    prestige held."""
+    """The ruler's culture differs from his capital county's: said once per ruler and pair of cultures, with the
+    price his decision window would show for taking the capital's culture and the veto keyed to that decision."""
     import event_prices as _ep  # noqa: PLC0415
     me, mine, cap = snap.get("actor_id"), snap.get("culture"), snap.get("primary_title_key")
     if not (me and mine and isinstance(cap, str) and cap.startswith("c_")):
@@ -1368,91 +1534,65 @@ async def culture_conversion_ahead(gw, snap: dict) -> Optional[dict]:
     price = _ep.convert_price(mine, theirs)
     have = snap.get("prestige")
     return {"your_culture": mine, "capital": cap, "capital_culture": theirs,
-            "price": price.get("prestige"), "multipliers": price.get("multipliers"),
+            "price": price.get("prestige"),
             "prestige": round(have, 2) if isinstance(have, (int, float)) else None,
-            "what": ("the game's AI converts your ruler to his capital's culture (convert_to_local_culture_decision) "
-                     "when his prestige covers the price; a cultural populist faction can follow it"),
+            "what": ("a decision turns your ruler to his capital's culture at about this price in prestige (an estimate); the game's AI "
+                     "may take a decision for him unless a veto stops it"),
             **({} if "decision" in (snap.get("ai_vetoes") or []) and (
                 not snap.get("ai_veto_decision_keys") or CONVERT_DECISION_KEY in snap["ai_veto_decision_keys"])
-               else {"veto": ai_veto_call("decision", [CONVERT_DECISION_KEY])}),
-            "basis": _ep.CONVERT_SOURCE}
-
-
-#: (a seated game, 1071.09.08: the AI took take_vow_of_poverty_decision for Murchad; free, no cost block;
-#: monthly income read 0.93 before and 0.44 two weeks after): the decisions in common/decisions (1.18.3.1) that
-#: have no cost block, that the AI takes for a 1066 count (ai_will_do not ruled out for him), and that cut
-#: income, levy, prestige gain or opinion for years. Not a blanket veto: the free stress_loss_* decisions stay.
-#: Scanned: 35 no-cost decisions add a modifier or trait; the others are oaths (bonuses, achievement DLC),
-#: deity picks, weight, adventurer/admin/Japan decisions out of reach in 1066 Ireland.
-FREE_DECISIONS_THAT_COST = {
-    "take_vow_of_poverty_decision": ("vow_of_poverty_modifier for life: monthly income -20% "
-                                     "(00_religion_modifiers.txt:24-31); +2 piety a month"),
-    # (1086.02.08, 1087.11.05: taken by the AI, -350 prestige each time)
-    "isolate_family_decision": ("fires epidemic_events.0100, whose only option is -350 prestige "
-                                "(06_ce1_decisions.txt; events/dlc/ce1/epidemic_events.txt)"),
-}
-_FREE_WARNED: set = set()
-
-
-def free_decisions_ahead(snap: dict) -> Optional[dict]:
-    """Once per ruler: the free decisions the AI may take for him that cost him for years, each with the keyed
-    veto unless already keyed."""
-    me = snap.get("actor_id")
-    if not me or me in _FREE_WARNED:
-        return None
-    _FREE_WARNED.add(me)
-    keyed = set(snap.get("ai_veto_decision_keys") or [])
-    every = "decision" in (snap.get("ai_vetoes") or []) and not keyed
-    rows = [{"decision": k, "effect": v} for k, v in FREE_DECISIONS_THAT_COST.items() if not every and k not in keyed]
-    if not rows:
-        return None
-    return {"decisions": rows, "why": "no cost block: the game's AI may take them for your ruler unasked",
-            "veto": ai_veto_call("decision", [r["decision"] for r in rows]),
-            "note": "ai_veto set ADDS these keys to the ones you hold"}
+               else {"veto": ai_veto_call("decision", [CONVERT_DECISION_KEY])})}
 
 
 def _event_rows(out_events: dict, currency: str) -> list:
     """A row for each event the game answered for the ruler in the step whose answered option adds or takes
-    `currency` (prestige or piety, event_prices.option_amount), with its amount when the file gives one."""
-    import event_prices as _ep  # noqa: PLC0415
+    `currency` (prestige or piety) by its tooltip whatever the moment (shown.option_moves)."""
+    import shown as _sh  # noqa: PLC0415
     out: list = []
     for e in out_events.get("events_answered") or []:
         if not isinstance(e, dict):
             continue
-        p = _ep.option_amount(e.get("event"), e.get("applied"), currency)
-        if not p or p.get("unread"):
+        n = _sh.option_moves(e.get("event"), e.get("applied"), f"add_{currency}")
+        if n is None:
             continue
-        row = {"what": f"event {e.get('event')} answered {e.get('applied')} ({e.get('date')})",
-               "basis": f"add_{currency} in that option ({p['file']})"}
-        if isinstance(p.get("amount"), (int, float)):
-            row["expected"] = p["amount"]
-        if p.get("if_conditions_held") is not None:
-            row["if_its_conditions_held"] = p["if_conditions_held"]
-        out.append(row)
+        out.append({"what": f"event {e.get('event')} answered {e.get('applied')} ({e.get('date')})",
+                    "basis": f"the {currency} that option's tooltip names", "expected": n})
     return out
 
 
 def _prestige_causes(prev: dict, snap: dict, out_events: dict) -> list:
     """A recorded case (-300 in 1070-71, -1,000 in 1087, -280 in 1092 read "partly unknown"):
     the prestige causes the game's files price, each with its amount: an event the game answered for
-    the ruler whose option adds or takes prestige, his culture changed (the AI's
-    convert_to_local_culture_decision), a war declared on a ruler he held a truce on."""
+    the ruler whose option adds or takes prestige, his culture changed (by the
+    seat's convert_to_local_culture_decision, by the AI's, or unread), a war declared on a ruler he held a truce on."""
     import event_prices as _ep  # noqa: PLC0415
     import truces as _tr  # noqa: PLC0415
     out: list = _event_rows(out_events, "prestige")
     a, b = prev.get("culture"), snap.get("culture")
     if a and b and a != b and prev.get("actor_id") == snap.get("actor_id"):
+        changed = f"your ruler's culture changed {a} -> {b}: "
+        mine = own_act_in_step(prev, snap, "take_decision", _ep.CONVERT_DECISION)
+        his = next((x for x in out_events.get("ai_acted") or [] if isinstance(x, dict) and x.get("what") == "decision"
+                    and x.get("key") == _ep.CONVERT_DECISION), None)
         price = _ep.convert_price(a, b)
-        out.append({"what": f"your ruler's culture changed {a} -> {b}: the game's AI took {_ep.CONVERT_DECISION}",
-                    **({"expected": price["prestige"]} if isinstance(price.get("prestige"), int) else
-                       {"price": price["prestige"]}),
-                    "basis": price["basis"], **({"multipliers": price["multipliers"]} if "multipliers" in price else {})})
+        amount = price["prestige"]
+        basis = "an estimate of that decision's price for the two cultures"
+        if mine is not None:
+            out.append({"what": changed + f"you took {_ep.CONVERT_DECISION} (sent {mine.get('date')})", "decided_by": "you",
+                        "counted_in": "your_acts"})
+        elif his is not None:
+            out.append({"what": changed + f"the game's AI took {_ep.CONVERT_DECISION} on {his.get('date')}",
+                        **({"counted_in": "ai_acted"} if _ai_acted_charge(his, "prestige") is not None else
+                           {"expected": amount, "basis": basis} if isinstance(amount, int) else
+                           {"price": amount, "basis": basis})})
+        else:
+            out.append({"what": changed + "how is not read (an event can change it, and so can the decision "
+                                          f"{_ep.CONVERT_DECISION})", "if_by_the_decision": amount, "basis": basis})
     tr = prev.get("truces")
     if isinstance(tr, dict):
         for w in out_events.get("wars_started") or []:
             d = _i(w.get("defender_id"))
             until = tr.get(d) if d is not None else None
-            if w.get("my_side") == "attacker" and until and (_ordinal_of(until) or 0) > (_ordinal_of(prev.get("date")) or 0):
+            if _led_side(w) == "attacker" and until and (_ordinal_of(until) or 0) > (_ordinal_of(prev.get("date")) or 0):
                 out.append({"what": f"war declared on {d} inside your truce on him (until {until}): the truce broken",
                             "expected": _tr.BREAK_PRICE["prestige"], "and": "one prestige level, legitimacy",
                             "basis": _tr.BREAK_PRICE["source"] + "; the prestige and the level unless the "
@@ -1463,10 +1603,10 @@ def _prestige_causes(prev: dict, snap: dict, out_events: dict) -> list:
 #: The age the game makes a character an adult (00_defines.txt MALE_ADULT_AGE, FEMALE_ADULT_AGE)
 ADULT_AGE = 16
 CHILD_CLAIM_X = 1.5
-CHILD_FACTS_SOURCE = ("claim_cb_prestige_cost (common/script_values/99_casus_belli_values.txt): "
-                      "CB_COST_ATTACKER_IS_CHILD x1.5 for a child pressing a claim on an adult; "
-                      "CB_COST_DEFENDER_IS_CHILD x0.5 for an adult pressing one on a child; the gender rule "
-                      "x1.25 (x0.75) when both share a faith with a male- (female-) dominated doctrine")
+CHILD_FACTS_SOURCE = ("two of the things that raise or lower a claim war's price, of the longer list its window shows (the price cbs "
+                      "gives for one war counts all of them): x1.5 for a child pressing a claim on "
+                      "an adult; x0.5 for an adult pressing one on a child; x1.25 (x0.75) by the doctrine on gender when both "
+                      "share a faith")
 
 
 def _takes_all(w: dict) -> dict:
@@ -1478,7 +1618,6 @@ def _takes_all(w: dict) -> dict:
 
 #: How many of the late ruler's casus-belli targets the briefing re-reads for the new one
 BRIEF_CB_TARGETS = 3
-BRIEF_PROOF = "built, not proven live"
 
 
 async def ruler_change_briefing(gw, prev: dict, snap: dict, kingdom: Optional[str]) -> dict:
@@ -1488,7 +1627,7 @@ async def ruler_change_briefing(gw, prev: dict, snap: dict, kingdom: Optional[st
     and, when his dynasty is not the late ruler's, that the seat follows the title and not the blood."""
     import redesign as _R  # noqa: PLC0415
     old, new = prev.get("actor_id"), snap.get("actor_id")
-    out: dict = {"proof": BRIEF_PROOF}
+    out: dict = {}
     da, db = prev.get("dynasty_id"), snap.get("dynasty_id")
     if da is not None and db is not None and da != db:
         out["another_dynasty"] = (f"your seat now plays {new} of dynasty {db}, not your late ruler's {da}: the seat "
@@ -1536,23 +1675,7 @@ async def ruler_change_briefing(gw, prev: dict, snap: dict, kingdom: Optional[st
            if isinstance(x, dict) and isinstance(x.get("points"), int) and x["points"] > 0} \
         if isinstance(ls, dict) and isinstance(ls.get("lifestyles"), list) else None
     out["perk_points"] = pts if pts is not None else "unread: query_lifestyle did not answer"
-    t1 = turn_one_note(PERK_NOTE_ID)
-    if t1:
-        out["perk_note"] = t1
     return out
-
-
-#: The turn-one note the ruler-change briefing shows again (its perk path)
-PERK_NOTE_ID = "perk-path-ducal-conquest"
-
-
-def turn_one_note(note_id: str) -> Optional[str]:
-    """One served note's text, or None when the notes are off or it is not there."""
-    import notes as _N  # noqa: PLC0415
-    s = _N.SERVED
-    if s is None or not s.enabled:
-        return None
-    return next((n["text"] for n in s.doc.get("notes") or [] if n.get("id") == note_id), None)
 
 
 def price_basis_words(pb: Any) -> str:
@@ -1584,10 +1707,10 @@ async def child_ruler_facts(gw, snap: dict) -> dict:
         x = 1.25 if (female and dom == "male_dominated") or (not female and dom == "female_dominated") else 0.75
         mult.append({"x": x, "when": f"you press a claim on a {'man' if female else 'woman'} of your faith "
                                      f"({dom.replace('_', '-')} doctrine)", "ends": "never: not age"})
-    out = {"age": age, "war_declaration": ("allowed: the game's declare_war_interaction has no age or regency "
-                                           "condition (00_war.txt); its price is the claim price below"),
+    out = {"age": age, "war_declaration": ("not barred by age or regency: a child or a ruler with a regent "
+                                           "may declare; its price is the claim price below"),
            "claim_price_multipliers": mult, "source": CHILD_FACTS_SOURCE,
-           "regency": ("the game gives a child ruler a regent (a diarchy, 00_regencies.txt) until the majority; "
+           "regency": ("the game gives a child ruler a regent (a diarchy) until the majority; "
                        "who it is and his powers are not read")}
     if facts is None:
         out["unread"] = "your faith's gender doctrine and your sex were not read (claim_price_facts)"
@@ -1658,6 +1781,9 @@ def _law_decided(law: str, snap: dict, prev: dict) -> dict:
     return row
 
 
+LAW_COST_BASIS = "what passing the law costs, as its window shows it; an amount worked out in play is not read here"
+
+
 def law_row(law: str, prev: dict, snap: dict) -> dict:
     """The purse row of a realm law that passed in the step: who passed it (_law_decided) and its pass cost from its
     block in common/laws (event_prices.law_pass_cost): a law with no pass_cost block costs nothing (`expected` 0);
@@ -1665,7 +1791,7 @@ def law_row(law: str, prev: dict, snap: dict) -> dict:
     post), and is named, not counted, when it came another way (the game's own switch, a liege's law)."""
     import event_prices as _ep  # noqa: PLC0415
     row = {"what": f"realm law passed: {law}",
-           "basis": "a law's pass cost is prestige (the game's laws files); its amount is not read",
+           "basis": LAW_COST_BASIS,
            **_law_decided(law, snap, prev)}
     if "expected" in row:
         return row
@@ -1673,13 +1799,11 @@ def law_row(law: str, prev: dict, snap: dict) -> dict:
     if not lp:
         return row
     if lp.get("none"):
-        row.update(expected=0, basis=lp["basis"])
+        row["expected"] = 0
         return row
     if not _isnum(lp.get("prestige")):
-        row["basis"] = lp["basis"] + ": " + "; ".join(f"{k} {v}" for k, v in (lp.get("unknown") or {}).items())
         return row
     by = str(row.get("decided_by") or "")
-    row["basis"] = lp["basis"]
     if by.startswith("you"):
         own = [x for x in acts_in_step(prev, snap) if "change_law" in str(x.get("what")) and law in str(x.get("what"))
                and x.get("cost_known") and _isnum(x.get("prestige"))]
@@ -1696,10 +1820,8 @@ def law_row(law: str, prev: dict, snap: dict) -> dict:
 
 #: The game's AI passes laws for its ruler from its Laws pass, posting each as
 #: a CAddLawCommand; the bridge's ai_veto drops that post for the ruler (re_ai_veto.md)
-LAW_LEVER = ("the game's AI changes your ruler's laws itself (each change costs prestige: a crown-authority "
-             "raise (100 + 10 a realm county, at most 1000) x his learning's factor, before faith and culture "
-             "modifiers); ai_veto what=law drops its law changes for your ruler, and do change_law still changes "
-             "one when you choose")
+LAW_LEVER = ("the game's AI changes your ruler's laws itself, each change at the prestige the law's window shows; "
+             "ai_veto what=law drops its law changes for your ruler, and do change_law still changes one when you choose")
 
 
 def _own_acts_unpriced(prev: dict, snap: dict) -> list:
@@ -1747,8 +1869,7 @@ def _letter_claims(prev: dict, snap: dict, gained: list) -> dict:
                 and p.get("event") in CLAIM_LETTERS and not _declined(p)]
         if not paid:
             out.update({t: False for t in ids})
-            out["_why"] = ("no chaplain's claim letter (" + " or ".join(CLAIM_LETTERS)
-                           + ") was answered for your ruler in this step (the event record)")
+            out["_why"] = ("no chaplain's claim letter was answered for your ruler in this step (the event record)")
             return out
         if len(paid) >= len(ids):
             out.update({t: True for t in ids})
@@ -1775,32 +1896,29 @@ def _applied_key(pick: dict) -> Any:
     return ap.get("key") if isinstance(ap, dict) else ap
 
 
-def letter_rule_calls(cost: Any) -> dict:
-    """The rule for each event of the claim letter's family. Pay_if on both; 0302 has three options (a
-    county claim, a duchy claim, decline), so its rule names the decline as `else` (and a rule set on either event is
-    set on the other, seat_events.EVENT_VARIANTS)."""
-    amt = int(cost) if isinstance(cost, (int, float)) else "<gold>"
-    return {e: {"tool": "do", "args": {"intent": "event_rule", "args": {
-                "op": "set", "event": e, "answer": "pay_if", "option": e + ".a", "currency": "gold", "amount": amt,
-                **({"else": CLAIM_DECLINE_OPTION} if e != CLAIM_LETTERS[0] else {})}}}
-            for e in CLAIM_LETTERS}
+def letter_rule_call() -> dict:
+    """The rule for the claim letter, both its forms: pay up to a sum and keep another. No option is named (what is taken
+    when the gold is short is the tool's to find), and no price: the letter shows it."""
+    return {"tool": "do", "args": {"intent": "event_rule", "args": {
+        "op": "set", "event": "claim_letter", "answer": "pay_up_to", "amount": "<the most gold to pay>",
+        "keep": "<gold to keep>"}}}
 
 
-def _letter_decided(snap: dict, cost) -> dict:
+def _letter_decided(snap: dict) -> dict:
     """A recorded case (five letters, 492 gold, every one paid by the game's AI; no rule was
     ever set): who decided the claim letter's price, and the call that decides it instead.
-    The family (0301, 0302); a rule on one does not cover the other."""
+    The letter comes in two forms; a rule that names an option of one may not cover the other."""
     rules = snap.get("event_rule_events")
     if rules is None:
         return {"decided_by": "not read (query_event_rules did not answer)"}
-    have = [e for e in CLAIM_LETTERS if e in rules]
-    if len(have) == len(CLAIM_LETTERS):
-        return {"decided_by": "your event rules on " + " and ".join(CLAIM_LETTERS)}
-    calls = letter_rule_calls(cost)
-    miss = [e for e in CLAIM_LETTERS if e not in rules]
-    return {"decided_by": (f"your event rule on {have[0]}, or the game's AI where the letter came as " if have
-                           else "the game's AI for your ruler: no event rule on ") + " or ".join(miss),
-            "lever": calls[miss[0]], **({"lever_also": calls[miss[1]]} if len(miss) > 1 else {})}
+    # the seat's own rules by its own words; one set before this server started is in the bridge's table alone
+    import shown as _sh  # noqa: PLC0415
+    rules = [e for e in CLAIM_LETTERS if e in rules or _sh.rule_on(snap.get("actor_id"), e)]
+    if len(rules) == len(CLAIM_LETTERS):
+        return {"decided_by": "your event rule on the claim letter"}
+    return {"decided_by": ("your event rule on one form of the claim letter, or the game's AI where it came in the other"
+                           if rules else "the game's AI for your ruler: no event rule on the claim letter"),
+            "lever": letter_rule_call()}
 
 
 def letters_read(snap: dict) -> bool:
@@ -1871,6 +1989,9 @@ def letter_sender(prev: dict, snap: dict, out_events: dict, e: dict, li: dict) -
                   f"{LETTER_ACT_DAYS} days before the letter)", "interaction": None}
 
 
+LETTER_CHARGE_BASIS = "what that act charges at every use, read back when its letter came"
+
+
 def letter_rows(prev: dict, snap: dict, out_events: dict, currency: str) -> list:
     """A row for each answered event of the step that is the letter an interaction's on_accept / on_decline sends
     (event_prices.interaction_letter), whose block moves `currency` for your ruler: the interaction ran, and what
@@ -1892,20 +2013,18 @@ def letter_rows(prev: dict, snap: dict, out_events: dict, currency: str) -> list
         lc = _ep.letter_charge(e.get("event"), currency, snd.get("interaction"))
         if not lc:
             continue
-        name = lc["interaction"] if not lc.get("senders") else " or ".join(x.split(" ")[0] for x in lc["senders"])
+        name = lc["interaction"]
         mine = [x for x in acts_in_step(prev, snap) if lc["interaction"] in str(x.get("what") or "").split()]
         if li.get("to") == "scope:actor":
             by = snd["by"]
         else:
-            by = f"another character, to your ruler (the letter goes to the interaction's {li.get('to')})"
+            by = "another character, to your ruler"
         if lc.get("senders"):
-            # which interaction (or other script) sent it is not read: the row says the letter came, and of what
-            what = (f"letter {e.get('event')} came on {e.get('date')}: sent by {name}"
-                    + (" or by another script that fires it (an event, an effect)" if lc.get("elsewhere") else ""))
+            continue                 # which of several acts sent it is not read, and the letter does not say
         else:
             what = (f"{name} {'accepted' if lc['block'] == 'on_accept' else 'answered'}: its letter "
                     f"{e.get('event')} came on {e.get('date')}")
-        row = {"what": what, "sent_by": by, "basis": lc["basis"]}
+        row = {"what": what, "sent_by": by, "basis": LETTER_CHARGE_BASIS}
         joined = next((j for j in out_events.get("allies_joined") or [] if snd.get("ally_id") is not None
                        and _i(j.get("ally_id")) == _i(snd.get("ally_id"))), None) \
             if lc["interaction"] == CALL_ALLY and currency == "prestige" else None
@@ -1916,12 +2035,7 @@ def letter_rows(prev: dict, snap: dict, out_events: dict, currency: str) -> list
             row["counted_in"] = "your_acts"
         elif _isnum(lc.get("amount")):
             row["expected"] = lc["amount"]
-        if joined is None:
-            for x in ("if_its_conditions_held", "one_of", "range", "senders", "elsewhere"):
-                if lc.get(x) is not None:
-                    row[x] = lc[x]
-        if not any(x in row for x in ("expected", "counted_in", "if_its_conditions_held", "one_of", "range",
-                                      "senders")):
+        if not any(x in row for x in ("expected", "counted_in")):
             continue                 # no amount of this currency stands behind it: nothing to count or weigh
         out.append(row)
     return out
@@ -1934,7 +2048,7 @@ DIVORCE_INTERACTION = "divorce_character_interaction"
 
 def spouse_changed(out_events: dict) -> Optional[dict]:
     """A purse row, named and not priced, for a step whose council read shows the spouse's seat held by another
-    character: a divorce the ruler's AI sent costs divorce_cost piety, a spouse's death costs none, and which it was
+    character: a divorce the ruler's AI sent costs piety, a spouse's death costs none, and which it was
     is not read."""
     import event_prices as _ep  # noqa: PLC0415
     for r in out_events.get("council_changed") or []:
@@ -1947,13 +2061,9 @@ def spouse_changed(out_events: dict) -> Optional[dict]:
             cost = _ep.script_value("divorce_cost")
             return {"what": f"your ruler's spouse seat changed holder: {ha} -> {hb or 'none'} (the council read)",
                     **({"if_a_divorce": -cost} if cost is not None else {}),
-                    "basis": (f"a divorce your ruler's AI sends ({DIVORCE_INTERACTION}) costs divorce_cost piety "
-                              "(its cost block); a spouse's death costs none; which it was is not read")}
+                    "basis": ("a divorce your ruler's AI sends costs piety; "
+                              "a spouse's death costs none; which it was is not read")}
     return None
-
-
-#: The least piety move the purse names what it ruled out for
-PIETY_CAUSE_MIN = 50
 
 
 def _piety_ruled_out(prev: dict, snap: dict, out_events: dict) -> dict:
@@ -1962,11 +2072,9 @@ def _piety_ruled_out(prev: dict, snap: dict, out_events: dict) -> dict:
     ruled, unread = [], []
     if letters_read(snap):
         if _letter_in_step(out_events, HOF_GOLD_LETTER) is None:
-            ruled.append(f"not the head of faith's gold: its accept letter {HOF_GOLD_LETTER} is not among this "
+            ruled.append(f"not the head of faith's gold: its accept letter is not among this "
                          f"step's {len(out_events.get('events_answered') or [])} answered events")
-        ruled.append("no other answered event of this step is an interaction's letter whose block charges piety"
-                     if not letter_rows(prev, snap, out_events, "piety") else
-                     "the interactions whose letters came are priced above; no other letter came")
+        ruled.append("no letter of this step beyond those with a row of their own names a plain piety price in its window")
     else:
         unread.append("the step's answered events (the letters an interaction sends when it runs: the head of "
                       "faith's gold, an excommunication request) were not read")
@@ -2060,9 +2168,7 @@ def _resource_change(prev: dict, snap: dict, key: str, out_events: Optional[dict
         note_one_offs(snap.get("actor_id"), known, out.get("in_this_step") or [], b - a, lo, hi)
     rest = unexplained_of(out, key)
     if key == "gold" and rest < -1 and isinstance(inc, (int, float)) and lo is not None and hi is not None:
-        # What the income read leaves out, with its amount (a seated game's records)
-        out["likely"] = {"expenses_not_in_the_income_read": round(INCOME_READ_SHORT * (hi - lo) / 30.44, 2),
-                         "basis": INCOME_READ_SHORT_BASIS}
+        out["income"]["leaves_out"] = INCOME_LEAVES_OUT
     unread = PURSE_UNREAD if key == "gold" or not isinstance(inc, (int, float)) else PURSE_UNREAD_AI
     if not known and not ev and "income" not in out:
         out["cause"] = "unknown: " + unread
@@ -2082,13 +2188,13 @@ def _resource_change(prev: dict, snap: dict, key: str, out_events: Optional[dict
         if act:
             out["activity"] = act
     rest = unexplained_of(out, key)
-    if key == "prestige" and abs(rest) > PRESTIGE_CAUSE_MIN:
-        # A prestige move over 50 the reads do not explain names what was ruled out; what is left is the change less
+    if key == "prestige" and _isnum(rest) and abs(rest) >= _unexplained_floor(out):
+        # A prestige move the reads do not explain names what was ruled out; what is left is the change less
         # every priced row (the income too: a row that left it in read the whole change as unexplained)
         out["unexplained"] = rest
         out["ruled_out"] = _prestige_ruled_out(prev, snap, out_events or {}, acts)
         out["not_read"] = list(PRESTIGE_NOT_READ if not isinstance(inc, (int, float)) else PRESTIGE_NOT_READ_MONTHLY)
-    if key == "piety" and _isnum(out.get("unexplained")) and abs(out["unexplained"]) > PIETY_CAUSE_MIN:
+    if key == "piety" and _isnum(out.get("unexplained")):
         # A piety move the reads do not explain says what was looked at, and stays unexplained
         out.update(_piety_ruled_out(prev, snap, out_events or {}))
     return out
@@ -2108,6 +2214,7 @@ PRICED_ROW_KINDS = {
 #: The functions whose rows carry `expected` into a purse row, each with what it prices (the census test reads the
 #: code for every function that writes an `expected` and fails on one that is not here or in NOT_PURSE_EXPECTED)
 PRICED_ROW_PRODUCERS = {
+    "_claim_expected": "the chaplain's claim letter, the part of _events_for that prices it",
     "_resource_change": "income.expected",
     "_events_for": "claims, the AI's creations and men-at-arms, the head of faith's gold, a lost war's reparations, "
                    "a war's end, an ally's joining, a title's creation",
@@ -2118,7 +2225,7 @@ PRICED_ROW_PRODUCERS = {
     "ai_pick_gold": "the gold that fell after an AI-answered event or an activity",
     "ai_acted_rows": "a post the game's AI made with a price",
     "_law_decided": "a realm law's price the bridge read for the AI's post",
-    "law_row": "a realm law's pass cost from its file",
+    "law_row": "a realm law's pass cost",
     "letter_rows": "an interaction's letter: the block that sent it",
     "army_upkeep": "the upkeep of raised armies",
     "count_hires_in_step": "a company the AI hired in the step",
@@ -2136,7 +2243,7 @@ NAMED_NOT_SUBTRACTED = {
     "mercenaries_expected": "a company first named now and not recorded as hired in this step",
     "constructions_expected": "the started constructions' price, beside the unexplained part",
     "pass_cost": "a realm law's pass cost, for a law that came another way than your ruler's own change",
-    "unknown": "a row whose amount the files compute in play",
+    "unknown": "a row whose amount is worked out in play",
 }
 
 
@@ -2165,9 +2272,8 @@ def unexplained_of(row: dict, key: str) -> float:
 
 
 def _unexplained_floor(row: dict) -> float:
-    """The least unexplained part a purse row names: 1, or a tenth of the change."""
-    ch = row.get("change") if _isnum(row.get("change")) else 0.0
-    return max(1.0, 0.1 * abs(ch))
+    """The least unexplained part a purse row names: 1. Our own figure."""
+    return 1.0
 
 
 def settle(row: dict, key: str) -> None:
@@ -2189,10 +2295,10 @@ def settle(row: dict, key: str) -> None:
 #: matches, within the step's income, the price of an AI post recorded in the step names that post
 PRICE_MATCH_MIN = 100
 PRICE_MATCH_WORDS = ("the {key} that moved matches, within this step's income, the {price} {key} price of the {what}"
-                     " your ruler's AI posted on {date} ({source}); no other record of the step carries that amount."
-                     "{veto}")
-PRICE_MATCH_VETOED = (" The ai_veto dropped that post, so the charge came another way (the game's own path for the "
-                      "change, not the one the veto watches); what changed is not read")
+                     " your ruler's AI posted on {date} ({source}); no other record of the step carries that amount. "
+                     "A match by amount, which can be chance: no record says it was that.{veto}")
+PRICE_MATCH_VETOED = (" The ai_veto dropped that post, so if the match is right the charge came another way; "
+                      "what changed is not read")
 
 
 def price_match(key: str, left: float, out_events: dict, lo: int, hi: int, income: Any) -> Optional[dict]:
@@ -2228,32 +2334,31 @@ ACTIVITY_EVENT_PREFIXES = ("coronation", "ach_coronation", "feast", "hunt", "pil
 
 
 def activity_ran(key: str, left: float, out_events: dict) -> Optional[dict]:
-    """A gold fall beyond GOLD_CAUSE_MIN in a step whose answered events are an activity's: name it."""
-    if key != "gold" or left > -GOLD_CAUSE_MIN:
+    """A gold fall in a step whose answered events are an activity's: name it."""
+    if key != "gold" or left >= 0:
         return None
     evs = sorted({str(e.get("event") or "") for e in out_events.get("events_answered") or [] if isinstance(e, dict)
                   and str(e.get("event") or "").startswith(ACTIVITY_EVENT_PREFIXES)})
     if not evs:
         return None
     return {"events": evs[:4], "likely": ("an activity of your ruler ran in this step (its events were answered): the "
-                                          "game charges its gold when it starts (the activity type's cost, by realm "
-                                          "size and era, in common/activities/activity_types); not priced here")}
+                                          "game charges its gold when it starts (by realm "
+                                          "size and era); not priced here")}
 
 
 #: The game's upkeep of a raised
 #: army, per man a month (common/defines/00_defines.txt NArmy GOLD_COST_PER_SOLDIER), and the men-at-arms'
-#: raised upkeep, 3 x their unraised (00_men_at_arms_values.txt @high_maint_mult), not counted here
+#: raised upkeep, 2.5 x their unraised (00_men_at_arms_values.txt @high_maint_mult), not counted here
 GOLD_COST_PER_SOLDIER = 0.003
-ARMY_UPKEEP_BASIS = ("0.003 gold a man a month while raised (00_defines.txt GOLD_COST_PER_SOLDIER), the mean of the "
-                     "men raised at the two reads (raised between reads is not seen); men-at-arms cost 3x their "
+ARMY_UPKEEP_BASIS = ("0.003 gold a man a month while raised (the levies' upkeep), the mean of the "
+                     "men raised at the two reads (raised between reads is not seen); men-at-arms cost 2.5x their "
                      "upkeep while raised, not counted")
-#: a seated game (every step with a gold read): the gold change fell short of the income read by 1.17 a
-#: month over 192.5 months with no war and by 5.81 over 80.5 months with a war (armies raised): the read is the
-#: income before expenses the game subtracts (men-at-arms upkeep, court positions; the balance is not read)
-INCOME_READ_SHORT = -1.17
-INCOME_READ_SHORT_BASIS = ("the income read leaves out expenses (men-at-arms upkeep, court positions; not read): for a "
-                           "small realm gold falls roughly 1.2 a month short of it at peace and more at war with armies "
-                           "raised; a larger realm's shortfall is larger. An estimate, not a rule")
+INCOME_LEAVES_OUT = "the income read leaves out men-at-arms upkeep and court positions; what they cost is not read"
+
+
+def _army_orders_on() -> bool:
+    import army_orders  # noqa: PLC0415
+    return army_orders.orders_on()
 
 
 def army_upkeep(men_was: Any, men_now: Any, months: float) -> Optional[dict]:
@@ -2266,11 +2371,10 @@ def army_upkeep(men_was: Any, men_now: Any, months: float) -> Optional[dict]:
     mean = (men_was + men_now) / 2
     return {"what": f"armies raised: {men_was} men at the last read, {men_now} now",
             "expected": -round(mean * GOLD_COST_PER_SOLDIER * months, 2), "basis": ARMY_UPKEEP_BASIS,
-            "lever": "do army action=disband (the game allows it at home, not abroad or embarked)"}
+            "lever": ("do army action=disband (the game allows it at home, not abroad or embarked)" if _army_orders_on() else
+                      "none: the game's AI raises and disbands your armies")}
 
 
-#: The least unexplained gold fall the purse looks further into
-GOLD_CAUSE_MIN = 50
 def count_hires_in_step(g: dict, companies: list, hired_now: set) -> None:
     """A recorded case (a test run, step 65: "mercenaries_expected": -149.28 beside "unexplained": -198.03): a hire the
     bridge recorded in THIS step (ai_acted) is part of the step's explained change: its price estimate goes into
@@ -2477,19 +2581,15 @@ async def mercs_hired_for(gw, actor_id) -> Optional[list]:
     mt = await R.seat_read(gw, "query_maa_types", {}, actor_id)
     cost = {t.get("maa_type"): t.get("recruit_cost") for t in ((mt or {}).get("types") or [])
             if isinstance(t, dict)} if isinstance(mt, dict) else {}
-    n = rl.get("realm_total_counties") if isinstance(rl, dict) else None
+    n = await R.priced_counties(gw, actor_id, rl, R._char_section(await gw.read("query_character", {"character_id": actor_id})))
     return [{"company_id": _i(m.get("company_id")), "label": m.get("label"), "troops": m.get("troops"),
              "price_estimate": R.merc_price(m.get("regiments"), n, cost)} for m in mine]
 
 
-#: The least prestige
-#: move that must carry a cause, or what was ruled out and what no read gives
-PRESTIGE_CAUSE_MIN = 50
+#: What no read gives of a prestige move that is not explained
 PRESTIGE_NOT_READ = (
-    "the game's events and decisions, which charge or grant fixed amounts (35, 75, 150, 350, 750: "
-    "00_basic_values.txt miniscule to massive prestige)",
-    "a call to war your ruler's AI declined (call_ally_interaction on_decline: the decliner's "
-    "prestige experience -350 offensive, -750 defensive)",
+    "the game's events and decisions, whose own rows name what their windows showed",
+    "a call to war your ruler's AI declined",
     "the monthly prestige income, men-at-arms paid in prestige, battles")
 #: With the monthly change read, the monthly income is in `income` (expected), not unread
 PRESTIGE_NOT_READ_MONTHLY = PRESTIGE_NOT_READ[:2] + ("men-at-arms paid in prestige, battles",)
@@ -2498,12 +2598,12 @@ PRESTIGE_NOT_READ_MONTHLY = PRESTIGE_NOT_READ[:2] + ("men-at-arms paid in presti
 def _prestige_ruled_out(prev: dict, snap: dict, ev: dict, acts: list) -> list:
     out = []
     if not any("declared war" in str(x.get("what")) for x in acts) and not [
-            w for w in ev.get("wars_started") or [] if w.get("my_side") == "attacker"]:
+            w for w in ev.get("wars_started") or [] if _led_side(w) == "attacker"]:
         out.append("no war declared by you")
     letters_read = bool(snap.get("event_watched")) and isinstance(snap.get("event_picks"), list)
     unseen = any(r.get("interaction") == CALL_ALLY and r.get("answer") == "not_read"
                  for r in ev.get("asks_answered") or []) or (
-        not letters_read and any(w.get("my_side") == "attacker" for w in ev.get("wars_ended") or []))
+        not letters_read and any(_led_side(w) == "attacker" for w in ev.get("wars_ended") or []))
     acc = ASK_ANSWERS[CALL_ALLY]["accepted_event"]
     letter = any(isinstance(e, dict) and e.get("event") == acc for e in ev.get("events_answered") or [])
     if not ev.get("allies_joined") and not unseen and not letter:
@@ -2518,30 +2618,6 @@ def _prestige_ruled_out(prev: dict, snap: dict, ev: dict, acts: list) -> list:
         out.append("no realm law passed")
     if not ev.get("titles_gained") and not ev.get("titles_lost") and prev.get("titles") is not None:
         out.append("no title gained or lost")
-    return out
-
-
-#: (actor id, war id) -> {gold, date}: the loss price first read for a war you attack in
-_LOSS_FIRST: dict = {}
-LOSS_MOVE = 0.10
-
-
-def _loss_price_moved(snap: dict) -> list:
-    """Each war you lead as its attacker whose price of losing, read from your income now, is
-    10% or more from the one first read for it (-119.9 at the declare, -202.32 charged)."""
-    inc, me, out = snap.get("monthly_income"), snap.get("actor_id"), []
-    if not isinstance(inc, (int, float)):
-        return out
-    for x, w in sorted((snap.get("wars") or {}).items()):
-        yrs = _gold_years(w.get("cb_type"))
-        if not (w.get("is_attacker") and _i(w.get("attacker_id")) == me and yrs):
-            continue
-        now = -round(yrs * 12 * inc, 1)
-        first = _LOSS_FIRST.setdefault((me, x), {"gold": now, "date": snap.get("date")})
-        if first["gold"] and abs(now - first["gold"]) >= LOSS_MOVE * abs(first["gold"]):
-            out.append({"war_id": x, "name": w.get("name"), "if_you_lose_now": now,
-                        "first_read": first, "basis": REPARATIONS_BASIS.format(y=yrs)
-                        + f"; the game charges it from your income on the day you lose ({round(inc, 2)} a month read now)"})
     return out
 
 
@@ -2570,6 +2646,10 @@ def _act_that_ended(w: dict, acts: list, n_ended: int) -> Optional[dict]:
     return None
 
 
+WAR_END_BASIS = ("the prestige this ending moves for your side, as the war's window shows it; an amount the game works out for "
+                 "the war is not read and stands without a number")
+
+
 def war_end_prestige(w: dict) -> dict:
     """{expected, basis} for the prestige a war's end moved for the seat's ruler on his side of it, read from the
     casus belli's block for that ending (event_prices.cb_end_prestige: an attacker's win is prestige experience,
@@ -2578,28 +2658,26 @@ def war_end_prestige(w: dict) -> dict:
     the attacker's table (declare_gates.outcome_price)."""
     import declare_gates as _dg  # noqa: PLC0415
     import event_prices as _ep  # noqa: PLC0415
+    if w.get("joined_war_led_by"):
+        return {"basis": f"a war your ruler joined, led by {w['joined_war_led_by']}: its price is not his; what its end gave "
+                         "him, if anything, is his share by his part in the fighting, not read here"}
     cb, side, out = str(w.get("_cb") or ""), w.get("my_side"), w.get("outcome")
     term = {"defender_victory": "defeat", "white_peace": "white_peace", "attacker_victory": "win"}.get(str(out))
     if not cb or side not in ("attacker", "defender") or term is None:
         return {}
     r = _ep.cb_end_prestige(cb, out, side)
     if r is not None:
-        words = "; ".join(f"{x['via']}: {x['amount']}" + (" if its condition held" if x.get("conditional") else "")
-                          for x in r["parts"]) or "no prestige moves for your side"
         if isinstance(r.get("prestige"), (int, float)) and not r.get("rule"):
-            return {"expected": r["prestige"], "basis": f"{r['file']} for the {side}: {words}"}
-        return {"basis": f"{r['file']} for the {side}: {r.get('rule') or words}; the factor is unread "
-                         "(the engine sets it for each war)"}
+            return {"expected": r["prestige"], "basis": WAR_END_BASIS}
+        return {"basis": WAR_END_BASIS}
     if side != "attacker":
         return {}
     if any(f in cb for f in WAR_END_FACTOR_CBS):
-        n = {"defeat": 10, "white_peace": 5, "win": 10}[term]
-        return {"basis": (f"{cb}: {'+' if term == 'win' else '-'}{n} x the war's prestige factor (its file); the factor "
-                          "is unread")}
+        return {"basis": WAR_END_BASIS}
     op = _dg.outcome_price(cb)
     if op is None or not isinstance(op.get(term), (int, float)):
-        return {"basis": f"{cb}: no price table for its ending in this code"}
-    return {"expected": op[term], "basis": f"{cb} {term}: {op['basis']}"}
+        return {"basis": WAR_END_BASIS}
+    return {"expected": op[term], "basis": WAR_END_BASIS}
 
 
 def _gold_years(cb) -> Optional[int]:
@@ -2637,8 +2715,10 @@ async def gained_from_history(gw, actor_id, title_id) -> Optional[dict]:
                    + " (the game's title history)", "history_type": raw, **({"from": prev} if prev else {})}
 
 
-PARTITION_SHARE = ("partition: at {dead}'s death his younger child {holder} took it as his share (the succession law "
-                   "divides the late ruler's land among his eligible children); not a grant")
+PARTITION_SHARE = ("partition: at {dead}'s death his child {holder} took it as a share (the succession law "
+                   "divides the late ruler's land among his eligible children)")
+#: The title history's words for a title taken at a death; another word there is no share (a county he had given a child)
+SHARE_TYPES = (4, 7)
 
 
 async def _lost_to(gw, actor_id, title_id, liege_was=None, ruler_was=None) -> Optional[dict]:
@@ -2653,18 +2733,21 @@ async def _lost_to(gw, actor_id, title_id, liege_was=None, ruler_was=None) -> Op
         return None
     h = _d(await gw.read("query_character", {"character_id": holder}))
     dead = _i(ruler_was)
-    if dead and dead != actor_id and dead in (_i(h.get("father_id")), _i(h.get("mother_id"))):
+    hist = _d(await gw.read("query_title_history", {"title_id": title_id, "limit": 1}))
+    e = next((x for x in hist.get("entries") or [] if isinstance(x, dict)), None)
+    how_taken = _i(e.get("event_type_raw")) if e is not None and _i(e.get("char_id")) == holder else None
+    if dead and dead != actor_id and dead in (_i(h.get("father_id")), _i(h.get("mother_id"))) \
+            and (how_taken is None or how_taken in SHARE_TYPES):
         # (1069.09.27: c_ennis to the infant Cronan 66896 at Murchad's death read
         # "granted_to_vassal"): the seat's ruler changed in this diff and the taker is the dead ruler's child
         inrealm = _i(h.get("top_liege_id")) == actor_id or _i(h.get("liege_id")) == actor_id
-        return {"how": PARTITION_SHARE.format(dead=dead, holder=holder), "cause": "partition", "holder_id": holder,
+        return {"how": PARTITION_SHARE.format(dead=dead, holder=holder)
+                + ("" if how_taken in SHARE_TYPES else "; how he took it did not read, and it may have been a grant before the death"), "cause": "partition", "holder_id": holder,
                 **({"still_yours": "in your realm: the de-jure count is the realm's, so it still counts"} if inrealm
                    else {"left_realm": "his share is outside your realm"})}
     if _i(h.get("top_liege_id")) == actor_id or _i(h.get("liege_id")) == actor_id:
         return {"how": "granted_to_vassal", "holder_id": holder,
                 "still_yours": "in your realm: the de-jure count is the realm's, so it still counts"}
-    hist = _d(await gw.read("query_title_history", {"title_id": title_id, "limit": 1}))
-    e = next((x for x in hist.get("entries") or [] if isinstance(x, dict)), None)
     if e is None or _i(e.get("char_id")) != holder:
         return None
     raw = _i(e.get("event_type_raw"))
@@ -2752,8 +2835,8 @@ def snapshot(*, actor_id, date, chr_sect: dict, wars: dict, claims: dict, counci
                     for c in claim_rows if isinstance(c, dict) and _i(c.get("title_id")) is not None}
                    if isinstance(claim_rows, list) else None),
         "wars": ({w["war_id"]: {k: w.get(k) for k in ("war_id", "name", "attacker_id", "defender_id",
-                                                      "is_attacker", "cb_type", "attackers")
-                                if k != "attackers" or isinstance(w.get(k), list)}
+                                                      "is_attacker", "cb_type", "attackers", "defenders")
+                                if k not in ("attackers", "defenders") or isinstance(w.get(k), list)}
                   for w in war_rows if isinstance(w, dict) and _i(w.get("war_id")) is not None}
                  if isinstance(war_rows, list) else None),
         "liege_id": _i(chr_sect.get("liege_id")),
@@ -2764,7 +2847,7 @@ def snapshot(*, actor_id, date, chr_sect: dict, wars: dict, claims: dict, counci
         "dynasty_id": _i(chr_sect.get("dynasty_id")),
         # The ruler's age and health beside the claims that die with him
         "age": chr_sect.get("age") if isinstance(chr_sect.get("age"), (int, float)) else None,
-        "health": (round(chr_sect["health"], 2) if isinstance(chr_sect.get("health"), (int, float)) else None),
+        "health_in_words": _pr.health_shown(chr_sect),
         "heir": ({"id": heir.get("id"), "name": heir.get("name")} if isinstance(heir, dict) else None),
         # Who may be the ruler's diarch (his children and spouses), for the diarch read
         "family": _diarchy.candidates(chr_sect, None, _i(actor_id)),
@@ -2819,7 +2902,7 @@ def snapshot(*, actor_id, date, chr_sect: dict, wars: dict, claims: dict, counci
         "law_levels": _law_levels(laws),
         # The partition forecast (redesign._forecast_brief) for the split rows
         "split": split if isinstance(split, dict) else None,
-        # The ruler's culture (a change is the AI's convert_to_local_culture_decision)
+        # The ruler's culture (what changed it: _prestige_causes)
         # and his truces (a war declared inside one breaks it: 250 prestige and a level)
         "culture": chr_sect.get("culture_key") if isinstance(chr_sect.get("culture_key"), str) else None,
         "primary_title_key": chr_sect.get("primary_title_key") if isinstance(chr_sect.get("primary_title_key"), str) else None,
@@ -2865,21 +2948,14 @@ def _law_levels(laws: Any) -> Optional[dict]:
     return out
 
 
-VETO_UNSET_TITLE = ("no ai_veto for create_title: your ruler is a count holding at least as many counties as his "
-                    "domain limit, so the game's check skips the gold test and its AI may create a duchy for him "
-                    "at its price, even into debt")
-VETO_UNSET_LAW = ("no ai_veto for law: the game's AI raises this law for your ruler when it can, at a prestige "
-                  "price that grows with his realm (crown authority: (100 + 10 a realm county, the counties' part at "
-                  "most 900) x (1 + (8 - his learning) / 50, at least 0.5), before faith and culture modifiers; "
-                  "price_estimate has it when his learning is read); "
-                  "below 0 prestige no war can be declared; do change_law still "
-                  "changes it when you choose")
+VETO_UNSET_TITLE = ("no ai_veto for create_title: the game's AI can create a duchy for your ruler at its price. The veto "
+                    "stops that; an event rule does not")
+VETO_UNSET_LAW = ("no ai_veto for law: the game's AI can raise this law for your ruler, at the prestige its window "
+                  "shows; with prestige below a war's prestige price that war cannot be declared; do change_law still changes it when you choose")
 #: (a test run, 0867.03.23: prestige 986.67 -> -305.33, 792 for crown_authority_1 and 500
 #: for the court type, the same day, in three games): a ruler with a royal court (a king or above)
-VETO_UNSET_COURT = ("no ai_veto for court_type: the game's AI changes your court type for your ruler, at the price "
-                    "in the game's files (500 prestige for every type), on its own day, which can be the day it "
-                    "raises crown authority (the two prices then fall together); below 0 prestige no war can "
-                    "be declared")
+VETO_UNSET_COURT = ("no ai_veto for court_type: the game's AI can change your court type for your ruler, at the "
+                    "prestige the royal court's window shows; with prestige below a war's prestige price that war cannot be declared")
 COURT_MIN_TIER = 4
 
 
@@ -2893,9 +2969,8 @@ def veto_unset(snap: dict) -> Optional[dict]:
     purse = {k: round(snap[k], 2) for k in ("gold", "prestige") if _isnum(snap.get(k))}
     rows: dict = {}
     dom = snap.get("domain") or {}
-    if "create_title" not in vet and snap.get("ruler_tier") == 2 and isinstance(dom.get("held"), int) \
-            and isinstance(dom.get("limit"), int) and dom["held"] >= dom["limit"]:
-        row = {"why": VETO_UNSET_TITLE, "domain": dom, **purse}
+    if "create_title" not in vet and snap.get("ruler_tier") == 2:
+        row = {"why": VETO_UNSET_TITLE, **({"domain": dom} if dom else {}), **purse}
         prices = [(k, v) for k, v in _CREATION_PRICE.items() if v.get("actor_id") == me and k.startswith("d_")]
         if prices:
             k, v = prices[-1]
@@ -2915,12 +2990,12 @@ def veto_unset(snap: dict) -> Optional[dict]:
         pr = _seat_events.price_of(recs[-1]) if recs else None
         import event_prices as _ep  # noqa: PLC0415
         est = _ep.crown_authority_price(snap.get("realm_counties"), snap.get("learning")) \
-            if g == "crown_authority" else None
+            if g == "crown_authority" and not snap.get("liege_id") else None   # a vassal's own count leaves his vassals out
         if pr:
             row["price"] = dict(pr, law=recs[-1].get("key"), read=recs[-1].get("date"))
         elif est:
-            # The game's rule on his reads
-            row["price_estimate"] = est
+            # as the law's window shows it, worked out from his reads
+            row["price_estimate"] = {k: v for k, v in est.items() if isinstance(v, (int, float))}
         else:
             row["price_unread"] = "the game prices it when its AI sends the change"
         row["next"] = ai_veto_call("law")
@@ -2930,9 +3005,9 @@ def veto_unset(snap: dict) -> Optional[dict]:
         row = {"why": VETO_UNSET_COURT, **purse}
         price = _seat_events.court_type_price("court_diplomatic")
         if price:
-            row["price"] = dict(price, source="/".join(_seat_events.COURT_TYPES_FILE) + " cost")
+            row["price"] = dict(price)
         else:
-            row["price_unread"] = "the court types' cost block in the game's files did not read"
+            row["price_unread"] = "it did not read, and is not known here"
         row["next"] = ai_veto_call("court_type")
         rows["court_type"] = row
     return rows or None
@@ -2940,18 +3015,15 @@ def veto_unset(snap: dict) -> Optional[dict]:
 
 #: (the claim-war price read 125 in 1067-1075 and 200-312.5 after; the cbs rows
 #: named "x2 your legitimacy 0.0 at your tier" from 1082 with no read of when or why it moved)
-LEGITIMACY_NOTE = ("claim_cb's price is multiplied by your legitimacy level's flag for your tier "
-                   "(common/legitimacy/00_legitimacy.txt; x0.15 to x2.5): a new tier (a duchy created or "
+LEGITIMACY_NOTE = ("claim_cb's price is multiplied by your legitimacy level's flag for your tier: a new tier (a duchy created or "
                    "inherited) or a fall in legitimacy moves it")
-#: the least legitimacy move named when neither the tier nor the multiplier moved
-LEGITIMACY_MOVE = 25
-_TIER_WORD = {2: "county", 3: "duchy", 4: "kingdom", 5: "empire"}
+_TIER_WORD = {2: "county", 3: "duchy", 4: "kingdom", 5: "empire", 6: "hegemony"}
 
 
 def legitimacy_change(prev: dict, snap: dict) -> Optional[dict]:
     """The legitimacy row: was, now, the primary tier before and now, and claim_cb's legitimacy
     multiplier (low-high across the culture eras, declare_gates.legitimacy_factor) before and now.
-    None when the tier and the multiplier stayed and legitimacy moved less than LEGITIMACY_MOVE,
+    None when the tier and the multiplier stayed and legitimacy did not move,
     or a read is missing."""
     import declare_gates as _dg
     a, b = prev.get("legitimacy"), snap.get("legitimacy")
@@ -2959,12 +3031,12 @@ def legitimacy_change(prev: dict, snap: dict) -> Optional[dict]:
     if not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
         return None
     fa, fb = _dg.legitimacy_factor(a, ta), _dg.legitimacy_factor(b, tb)
-    if abs(b - a) < LEGITIMACY_MOVE and ta == tb and fa == fb:
+    if round(b - a, 2) == 0 and ta == tb and fa == fb:
         return None
     row = {"was": round(a, 2), "now": round(b, 2), "change": round(b - a, 2)}
     if ta != tb:
         row["tier"] = {"was": _TIER_WORD.get(ta, ta), "now": _TIER_WORD.get(tb, tb)}
-    if fa != fb:
+    if fa != fb and snap.get("claims"):              # the price is of a war on a claim he holds
         row["claim_war_price_factor"] = {"was": list(fa) if fa else None, "now": list(fb) if fb else None,
                                          "basis": LEGITIMACY_NOTE}
     return row
@@ -3096,7 +3168,7 @@ async def _joined_by_ai_call(gw, prev: dict, snap: dict, se: dict, news: dict) -
 
 
 async def _fabrication_timing(gw, snap: dict, prev: dict, fs: dict) -> None:
-    """Months elapsed against the most the game's rate allows (fabrication_expected),
+    """Months elapsed against the months at the game's rate (fabrication_expected),
     `overdue` past it; a chaplain replaced since it started restarts the count from that date."""
     actor = snap.get("actor_id")
     chap = ((snap.get("council") or {}).get("councillor_court_chaplain") or {}).get("holder_id")
@@ -3127,22 +3199,11 @@ async def _fabrication_timing(gw, snap: dict, prev: dict, fs: dict) -> None:
         fs["expected"]["unread"] = FABRICATION_HOLDER_UNREAD
     elif in_realm is True:
         fs["expected"]["unread"] = FABRICATION_IN_REALM_UNREAD
-    price = claim_letter_price(snap.get("chaplain_learning"))
-    if price:
-        fs["letter_price"] = dict(price, rule=CLAIM_PRICE_RULE)
     pct = fs.get("progress")
     if isinstance(pct, (int, float)) and not isinstance(pct, bool):
-        # The progress is read; the game adds the rate daily as rate / 30
+        # The progress is read: whole months of the game's own monthly rate
         import math
-        # Live: whole 30-day steps of the monthly rate (the progress moves once a month)
-        fs["expected"]["days_left_at_most"] = int(math.ceil(round((100.0 - pct) / exp["monthly_pct_at_least"], 6))) * 30
-        rate = fs.get("progress_rate")
-        if isinstance(rate, dict) and _isnum(rate.get("gained")):
-            # Live: whole monthly steps between the reads, counted with the expected step
-            steps = round(rate["gained"] / exp["monthly_pct_at_least"]) or 1
-            step = rate["gained"] / steps
-            rate.update(steps=steps, monthly_step=round(step, 2))
-            fs["days_left_measured"] = int(math.ceil(round((100.0 - pct) / step, 6))) * 30
+        fs["expected"]["months_left_at_this_rate"] = int(math.ceil(round((100.0 - pct) / exp["monthly_pct"], 6)))
         fs.pop("overdue", None)
         return
     after = fabrication_overdue_after(exp)
@@ -3151,7 +3212,7 @@ async def _fabrication_timing(gw, snap: dict, prev: dict, fs: dict) -> None:
     else:
         fs["overdue"] = bool(months is not None and months > after)
     fs.pop("progress_unread", None)
-    fs["progress_unread"] = "the task's own progress is not read (the bridge sent none); expected is the game's rate"
+    fs["progress_unread"] = "the task's own progress is not read (the bridge sent none); expected is this server's estimate"
 
 
 async def _holder_terms(gw, actor_id, title_id) -> tuple:
@@ -3191,6 +3252,19 @@ def _side(w: dict) -> Optional[str]:
     return ("attacker" if w.get("is_attacker") else "defender") if isinstance(w.get("is_attacker"), bool) else None
 
 
+def _joined(w: dict, side: Optional[str], *me) -> dict:
+    """{"joined_war_led_by": id} for a war another ruler leads on your ruler's side, else {}. A war's price, its reparations,
+    its truces and its casus belli are its leaders'. `me`: the ids your ruler is or was in this step (at a death his war goes
+    to his heir)."""
+    lead = _i(w.get("attacker_id") if side == "attacker" else w.get("defender_id")) if side else None
+    return {"joined_war_led_by": lead} if lead and lead not in me and any(me) else {}
+
+
+def _led_side(w: dict) -> Optional[str]:
+    """Your ruler's side of a war he leads; None of one he joined."""
+    return None if w.get("joined_war_led_by") else w.get("my_side")
+
+
 async def _claim_next(gw, actor_id, row: dict, war_out: Optional[dict] = None) -> dict:
     """The call after a claim arrives: declare_war with declare_args when the casus-belli
     read against the holder says a CB on this title is declarable now, else cbs on him.
@@ -3224,10 +3298,12 @@ async def _claim_next(gw, actor_id, row: dict, war_out: Optional[dict] = None) -
             war["may_refuse"] = gated["may_refuse"]["why"]
         return {"tool": "cbs", "args": {"target_id": holder},
                 "why": f"{gated.get('cb')} is refused now: " + "; ".join(b["fix"] for b in gated["blocked_by"])}
+    asked = any(_i(o.get("cb_title_id")) == row.get("title_id") for o in opts or [])
     why = ("the casus-belli read did not answer" if opts is None else
-           "no casus belli on this title is declarable against its holder now")
-    war.update(declarable_now=None if opts is None else False, against=holder,
-               **({"unread": why} if opts is None else {"gates": [{"condition": "game_check", "fix": why}]}))
+           "the game's own check refuses a war on him for this title now" if asked else
+           "a war for this title was not put to the game here")
+    war.update(declarable_now=False if asked else None, against=holder,
+               **({"gates": [{"condition": "game_check", "fix": why}]} if asked else {"unread": why}))
     return {"tool": "cbs", "args": {"target_id": holder}, "why": why}
 
 
@@ -3257,53 +3333,37 @@ CLAIM_KIND = {"unpressed": {"inheritable": False, "at_your_death": "lost (an unp
               "pressed": {"inheritable": True, "at_your_death": "passes to your children (a pressed claim)"}}
 
 
-#: The claim war's least price on a county before the defender is known
-CLAIM_PRICE_FLOOR = ("claim_cb on one county: 100 prestige (unpressed) times your legitimacy factor; the "
-                     "defender then multiplies it (another faith x1.25, a lower tier x1.25, a child x0.5, ...)")
+LETTER_PRICE_THEN = "shown in the letter when it comes"
 
 
 def letter_facts(snap: dict) -> dict:
-    """A recorded case (~500 gold of letters paid for claims that died unpressed): before the
-    claim letter is paid, the facts that decide whether its war can be declared: the letter's
-    price against your gold, and the gates that do not depend on the defender (gold below 0, the
-    claim war's least prestige price against your prestige). Facts only."""
-    import declare_gates as _dg
+    """Before the claim letter comes, the facts that decide whether its war can be declared and that do not depend
+    on the defender (gold or prestige below 0), and who will answer the letter. What the letter will ask is not said, nor what
+    a war on the claim costs: their windows show it when the letter, and the claim, are there."""
     out: dict = {}
-    cost = claim_gold_cost(snap.get("chaplain_learning"))
     gold, pres = snap.get("gold"), snap.get("prestige")
-    if cost is not None and isinstance(gold, (int, float)):
-        out["letter_price"] = {"gold": cost, "your_gold": round(gold, 2), "gold_after": round(gold - cost, 2),
-                               "basis": CLAIM_COST_BASIS, **_letter_decided(snap, cost)}
+    if isinstance(gold, (int, float)):
+        out["letter"] = {"your_gold": round(gold, 2), "price": LETTER_PRICE_THEN, **_letter_decided(snap)}
     gates = []
-    if isinstance(gold, (int, float)) and gold - (cost or 0) < 0:
-        gates.append({"condition": "in_debt", "gold_after_letter": round(gold - (cost or 0), 2),
+    if isinstance(gold, (int, float)) and gold < 0:
+        gates.append({"condition": "in_debt", "gold": round(gold, 2),
                       "fix": "the game refuses a declaration while gold is below 0"})
-    lf = _dg.legitimacy_factor(snap.get("legitimacy"), snap.get("ruler_tier"))
-    if lf is not None and isinstance(pres, (int, float)):
-        lo = round(100 * lf[0], 2)
-        row = {"condition": "prestige", "have": round(pres, 2), "price_at_least": lo,
-               **({"price_up_to_before_defender": round(100 * lf[1], 2)} if lf[1] != lf[0] else {}),
-               "basis": CLAIM_PRICE_FLOOR}
-        if pres < lo:
-            row["missing"] = round(lo - pres, 2)
-            gates.append(row)
-        else:
-            out["prestige_vs_price"] = row
-    elif isinstance(pres, (int, float)):
-        out["prestige_vs_price"] = {"have": round(pres, 2), "unread": "your legitimacy or tier was not read: "
-                                                                     "the price's least is not known"}
+    if isinstance(pres, (int, float)):
+        out["your_prestige"] = round(pres, 2)
+    if isinstance(pres, (int, float)) and pres < 0:
+        gates.append({"condition": "prestige", "have": round(pres, 2), "why": "below 0"})
     if out or gates:
         out["war_gates_now"] = gates
     return out
 
 
 def claim_facts(c: dict, snap: dict, war: Optional[dict]) -> dict:
-    """A claim row's facts: its kind, your ruler's age and health as the game exposes
-    them, and whether a war for it is declarable now (war, from _claim_next)."""
+    """A claim row's facts: its kind, your ruler's age and his health's word as his
+    window shows them, and whether a war for it is declarable now (war, from _claim_next)."""
     kind = CLAIM_KIND.get(str(c.get("type") or ""))
     out = {"kind": dict({"type": c.get("type")}, **(kind or {"inheritable": "unknown: the claim's type "
                                                                             "was not read"}))}
-    out["holder_is_your_ruler"] = {k: snap.get(k) for k in ("age", "health") if snap.get(k) is not None} or \
+    out["holder_is_your_ruler"] = {k: snap.get(k) for k in ("age", "health_in_words") if snap.get(k) is not None} or \
         "unread: your ruler's age and health were not read"
     if war is not None:
         out["war"] = war
@@ -3319,7 +3379,6 @@ HOF_CLAIM_PIETY_FLOOR = 100
 #: (actor, interaction) -> the date the game last refused that send
 _REFUSED_SENDS: dict = {}
 HOF_CLAIM_SEND = "hof_ask_for_claim_interaction"
-REFUSED_SEND_QUIET_DAYS = 365
 
 
 #: (idle.piety pointed at the head of faith's gold on every step after
@@ -3367,7 +3426,7 @@ def note_ask(actor_id, interaction: str, target_id, date, war_id=None) -> None:
 
 def _call_answer(a: dict, rule: dict, letters: list, used: set, who, me, news: dict, snap: dict) -> dict:
     """The answer to one call to war this server sent: `joined` (the game's acceptance letter to the caller, or the
-    ally among the war's attackers in this read), `declined` (the refusal letter), `war_ended` (the war is over and no
+    ally on your side of the war in this read), `declined` (the refusal letter), `war_ended` (the war is over and no
     letter came: he did not join it), `waiting`, or `not_read` (no letter read past ASK_WAIT_DAYS, or the letters are
     not read). Letters name no ally: when more than one call was waiting, the row says so."""
     row = {"interaction": CALL_ALLY, "target_id": a["target_id"], "war_id": a.get("war_id"), "sent": a["sent"]}
@@ -3388,8 +3447,12 @@ def _call_answer(a: dict, rule: dict, letters: list, used: set, who, me, news: d
         return dict(row, answer="joined" if ok else "declined",
                     how=f"the game's {'acceptance' if ok else 'refusal'} letter {e.get('event')} to {whose} ruler on "
                         f"{e.get('date')}{shared}")
-    if seen is not None:
-        return dict(row, answer="joined", how="he is among the war's attackers in this read")
+    live = _d((snap.get("wars") or {}).get(wid)) if wid is not None else {}
+    ours = live.get("attackers" if live.get("is_attacker") else "defenders") if isinstance(live.get("is_attacker"), bool) else None
+    if seen is not None or (isinstance(ours, list) and ally in [_i(x) for x in ours]):
+        return dict(row, answer="joined", how="he is on your side of the war in this read")
+    absent = "he is not on your side of the war in this read" if isinstance(ours, list) else \
+        "whether he is on your side of the war did not read"
     letters_read = who != me or (snap.get("event_watched") and isinstance(snap.get("event_picks"), list))
     running = wid is not None and wid in {_i(x) for x in snap.get("wars") or {}}
     ended = next((w for w in news.get("wars_ended") or [] if wid is not None and _i(w.get("war_id")) == wid), None)
@@ -3398,13 +3461,12 @@ def _call_answer(a: dict, rule: dict, letters: list, used: set, who, me, news: d
         end = (f" ({ended.get('outcome')} on {ended.get('end_date')})" if ended else "")
         return dict(row, answer="war_ended", how=f"the war is over{end} and no answer letter came: he did not join it")
     if not letters_read:
-        return dict(row, answer="not_read", how="the events the game answered for your ruler are not read, and he is "
-                                                "not among the war's attackers in this read")
+        return dict(row, answer="not_read", how="the events the game answered for your ruler are not read, and " + absent)
     if who != me or (days is not None and days > ASK_WAIT_DAYS):
         return dict(row, answer="not_read", how=f"{days if days is not None else '?'} days on: no answer letter "
-                                                "read and he is not among the war's attackers")
+                                                f"read, and {absent}")
     return dict(row, answer="waiting", how=f"{days if days is not None else '?'} days since the send; no answer "
-                                           "letter yet and he is not among the war's attackers")
+                                           f"letter yet, and {absent}")
 
 
 async def asks_answered(gw, prev: dict, snap: dict, events: list, news: Optional[dict] = None) -> Optional[list]:
@@ -3459,7 +3521,7 @@ async def asks_answered(gw, prev: dict, snap: dict, events: list, news: Optional
                     f"{rule['declined_event']} read")))
             else:
                 rows.append(dict(row, answer="waiting", how=f"{days if days is not None else '?'} days since the send; "
-                                                            "his AI answers in 4-9 days"))
+                                                            "his answer comes later and the news reports it"))
                 keep.append(a)
         if keep:
             _ASKS[who] = keep
@@ -3515,9 +3577,8 @@ def idle(snap: dict) -> Optional[dict]:
         refused = _REFUSED_SENDS.get((snap.get("actor_id"), HOF_CLAIM_SEND))
         row: dict = {"have": round(pi)}
         if ok:
-            holder, title = sorted(ok.items())[0]
-            row["hof_claim"] = {"tool": "do", "args": {"intent": "interact", "args": {
-                "interaction": HOF_CLAIM_SEND, "target_id": holder, "title_id": title}}}
+            # it passed on an earlier day, so what is named is the listing that asks the game again
+            row["hof_claim"] = {"tool": "do", "args": {"action_class": "interactions", "candidates": ["hof_ask"]}}
         no = _ACCEPT_NO.get((snap.get("actor_id"), HOF_GOLD_SEND))
         if pi >= HOF_GOLD_PIETY_LOSS and no:
             # not named while the last acceptance read or send said no (as the claim is)
@@ -3541,8 +3602,8 @@ def note_hof_claim_ok(actor_id, holder_id, title_id) -> None:
         _HOF_CLAIM_OK.setdefault(actor_id, {})[holder_id] = title_id
 
 
-#: The threats read in news runs at most once in this many game days per ruler (it asks the
-#: casus-belli check once per candidate attacker)
+#: Our own figure: the threats read in news runs at most once in this many game days per ruler (it reads each
+#: neighbour); the news says when it was last read
 THREAT_NEWS_DAYS = 90
 #: (baseline, actor id) -> the date of the last threats read made for news
 _THREAT_READ: dict = {}
@@ -3550,12 +3611,12 @@ _THREAT_READ: dict = {}
 _THREAT_SEEN: dict = {}
 #: How a liege change came about. A seated game (1075.04.02, replayed live from its 1075 autosave): no war,
 #: no event: Munster's AI sent offer_vassalization_interaction and Murchad's AI accepted inside the send (the
-#: interaction has no reply delay). The ai_veto hook records that offer (what=vassal_offer) whether or not it
+#: interaction also gives an AI 5 to 10 days to reply). The ai_veto hook records that offer (what=vassal_offer) whether or not it
 #: is vetoed; a war that ended with the new liege as its attacker is the other way in.
 VASSAL_OFFER_VETO = {"tool": "do", "args": {"intent": "ai_veto", "args": {"op": "set", "what": "vassal_offer"}}}
 LEAVE_LIEGE = {"tool": "inspect", "args": {"subject": "factions"},
                "read": "an independence faction against your liege (joinable_factions); at 100% discontent "
-                       "its demand is pressed, refused it is a war"}
+                       "it can send its demand at any time; refused, it is a war"}
 
 
 #: The reason code a title row carries when no record of the step names how it came or went (no war,
@@ -3600,10 +3661,6 @@ def liege_cause(row: dict, out: dict, prev: dict, snap: dict) -> dict:
         offers = [r for r in snap.get("ai_veto_records") or [] if isinstance(r, dict)
                   and r.get("what") == "vassal_offer" and _i(r.get("offered_by")) == new
                   and 0 <= (_days(r.get("date"), snap.get("date")) or 0) <= 365]
-    if offers:
-        return {"cause": "offer_accepted", "how": f"{new} offered vassalage on {offers[-1].get('date')}: your "
-                "ruler's AI accepted it at once (no letter, no event)", "closes_it": VASSAL_OFFER_VETO,
-                "to_leave": LEAVE_LIEGE}
     died = [r for r in out.get("titles_lost") or [] if isinstance(r, dict) and r.get("cause") == "liege_died"]
     if died:
         # (a live read of the 1091 save 1091.08.14: liege 31762 -> 77756 read cause_unread beside the titles his
@@ -3611,7 +3668,7 @@ def liege_cause(row: dict, out: dict, prev: dict, snap: dict) -> dict:
         return {"cause": "liege_died", "how": f"your liege {row.get('from')} died; {new}, his heir, is your liege now",
                 "to_leave": LEAVE_LIEGE}
     wars = [w for w in out.get("wars_ended") or [] if isinstance(w, dict)
-            and new in (w.get("attacker_id"), w.get("defender_id"))]
+            and new in (w.get("attacker_id"), w.get("defender_id")) and not w.get("joined_war_led_by")]
     if wars:
         w = wars[-1]
         return {"cause": "war", "how": f"war {w.get('war_id')} ({w.get('name')}) ended {w.get('outcome')}",
@@ -3621,14 +3678,17 @@ def liege_cause(row: dict, out: dict, prev: dict, snap: dict) -> dict:
     # row read "no war with him ended" and offered the vassal_offer veto): a war your ruler LOST in the same
     # diff is the cause, the one a lost title names first; its winner need not be the new liege (a claimant war
     # is led by the faction's leader for its claimant)
-    lost = [w for w in out.get("wars_ended") or [] if isinstance(w, dict) and _war_lost(w)]
+    named = {str(r.get("how") or "") for r in out.get("titles_lost") or [] if isinstance(r, dict)}
+    # a war he joined is the cause only when a title of his went with it
+    lost = [w for w in out.get("wars_ended") or [] if isinstance(w, dict) and _war_lost(w)
+            and (not w.get("joined_war_led_by") or any(f"war {w.get('war_id')} " in h for h in named))]
     if lost:
-        named = {str(r.get("how") or "") for r in out.get("titles_lost") or [] if isinstance(r, dict)}
         w = next((x for x in lost if any(f"war {x.get('war_id')} " in h for h in named)), lost[-1])
         took = [r.get("key") for r in out.get("titles_lost") or [] if isinstance(r, dict)
                 and f"war {w.get('war_id')} " in str(r.get("how") or "")]
-        return {"cause": "war", "how": (f"war {w.get('war_id')} ({w.get('name')}) ended {w.get('outcome')}: your "
-                                        f"ruler lost it" + (f" and {', '.join(map(str, took))} with it" if took
+        return {"cause": "war", "how": (f"war {w.get('war_id')} ({w.get('name')}) ended {w.get('outcome')}: "
+                                        + (f"your ruler's side, led by {w['joined_war_led_by']}, lost it"
+                                           if w.get("joined_war_led_by") else "your ruler lost it") + (f" and {', '.join(map(str, took))} with it" if took
                                                             else "") + f"; {new} holds the title above you now"),
                 "to_leave": LEAVE_LIEGE}
     # A war lost in an earlier read (the liege read can change a read later), its titles gone to him
@@ -3638,14 +3698,19 @@ def liege_cause(row: dict, out: dict, prev: dict, snap: dict) -> dict:
                                             f"{w.get('end_date')}: your ruler lost it and "
                                             f"{', '.join(map(str, w.get('titles') or []))} went to {new}, who "
                                             "holds the title above you now"), "to_leave": LEAVE_LIEGE}
+    # The record is of the offer, not of the answer: it is the cause only where no war and no death explains the change
+    if offers:
+        return {"cause": "offer_accepted", "how": f"{new} offered vassalage on {offers[-1].get('date')}, and no lost war or "
+                "death of a liege explains the change: your ruler's AI accepted it by all that is read (no letter reaches you)",
+                "closes_it": VASSAL_OFFER_VETO, "to_leave": LEAVE_LIEGE}
     old = row.get("from")
     if old and snap.get("liege_of_liege") == old:
-        return {"cause": "placed_under_his_vassal",
-                "how": (f"{new} is a vassal of {old}, your liege until now: {old} put you under him (a title above "
-                        "your county, a duchy or kingdom whose de jure land holds it, went to him, and the game "
-                        "moved your vassalage with it), not a war or an offer of yours"),
+        return {"cause_inferred": "placed_under_his_vassal",
+                "how": (f"{new} is a vassal of {old}, your liege until now. From that alone it is inferred that {old} put "
+                        "you under him, as happens when a duchy or kingdom whose de jure land holds your county goes to "
+                        "him; how it came about is not read"),
                 "to_leave": LEAVE_LIEGE}
-    unread = {"cause_unread": "no war with him ended in this diff and no offer of his was recorded (the offer is "
+    unread = {"cause_unread": "no war with him ended in this diff that your ruler led, and no offer of his was recorded (the offer is "
                               "recorded only while the ai_veto hook watches your ruler)", "to_leave": LEAVE_LIEGE}
     if veto_on:
         unread["veto_already_set"] = ("your ai_veto vassal_offer is set: your ruler's AI drops an offer of "
@@ -3676,8 +3741,8 @@ def note_lost_wars(actor_id: Any, out: dict) -> None:
 #: (the disinherit order fired 892.02.08 and was refused; the dynasty headship had passed from
 #: the ruler 14577 to Lothaire 13495 between the turn succession_plan read disinherit available and eight turns later; no read
 #: said so): the dynasty's head changed, toward the ruler or away from him
-DYNASTY_HEAD_LOST = ("only your dynasty's head can disinherit (00_dynast_interactions.txt) and spend its renown on "
-                     "legacies; your heir does not inherit the headship unless he is the next head")
+DYNASTY_HEAD_LOST = ("your dynasty's head disinherits and spends its renown on legacies (one late legacy lets a parent "
+                     "disinherit his own child); your heir does not inherit the headship unless he is the next head")
 
 
 def dynasty_head_changed(prev: dict, snap: dict) -> Optional[dict]:
@@ -3731,9 +3796,9 @@ def barony_in_held_county(gained: list, held: dict, parents: dict, snap: dict, h
                                + ("; its title history did not name you" if g.get("title_id") in hist_tried else ""))
 
 SPLIT_LEVERS = {"tool": "succession_plan", "args": {}, "read": "prevent_split (its first page): for each son who "
-                                                              "would leave the realm with land, disinherit and vows "
+                                                              "leaves the realm or whose fate is unread, disinherit and vows "
                                                               "with the price, whether the game allows it now and the "
-                                                              "call; levers.take_out_of_split has the forecast after each"}
+                                                              "call"}
 
 
 def heir_dynasty_rows(snap: dict) -> dict:
@@ -3747,22 +3812,21 @@ def heir_dynasty_rows(snap: dict) -> dict:
 
 
 def split_rows(prev: Optional[dict], snap: dict, out_events: dict) -> dict:
-    """Patch C. heir_split_ahead: the forecast splits and the ruler is 50 or older or in poor
-    health (below 4), once per change of who takes land. succession_turned_split: the last read
+    """Patch C. heir_split_ahead: the forecast splits, once per change of who takes
+    land. succession_turned_split: the last read
     passed intact and this one splits (1071: Murchad inherited Leinster from his father and
     his own succession turned split the same day), naming the titles gained in the same step."""
     rows: dict = {}
     sp = snap.get("split") or {}
     takers = sp.get("takers") if isinstance(sp.get("takers"), list) else None
     alarm = None
-    if takers and sp.get("intact") is False and _rd.poor(snap.get("age"), snap.get("health")):
+    if takers and sp.get("intact") is False:
         alarm = list(takers)
         if (prev or {}).get("split_alarm") != alarm:
             rows["heir_split_ahead"] = {
                 "takers": takers, "leaves_realm": sp.get("leaves_realm") or [],
-                "may_leave_realm": sp.get("may_leave_realm") or [],
-                "age": snap.get("age"), "health": snap.get("health"),
-                "why_now": "50 or older, or health below 4: the death may come before the levers can be paid",
+                "fate_unread": sp.get("fate_unread") or [], "bottom_line": sp.get("bottom_line"),
+                "age": snap.get("age"), "health_in_words": snap.get("health_in_words"),
                 "next": SPLIT_LEVERS}
     snap["split_alarm"] = alarm
     psp = (prev or {}).get("split") or {}
@@ -3774,14 +3838,13 @@ def split_rows(prev: Optional[dict], snap: dict, out_events: dict) -> dict:
     if now and any((x.get("id"), str(x.get("takes"))) not in was for x in now):
         rows["split_leaves_realm"] = {
             "at_your_death": now, "takers": takers,
-            "why": ("partition: each eligible child takes a share; a son given a title of your tier (held, or created "
-                    "by the law from counties your realm holds) leaves the realm with it and its counties"),
+            "why": "partition: an heir given a title of your rank leaves the realm with his land",
             "next": SPLIT_LEVERS}
     if prev is not None and psp.get("intact") is True and sp.get("intact") is False:
         rows["succession_turned_split"] = {
             "takers": takers, "leaves_realm": sp.get("leaves_realm") or [],
             "titles_gained_this_step": [t.get("key") for t in out_events.get("titles_gained") or []],
-            "why": "more titles than one heir keeps under partition: each living eligible child takes a share",
+            "why": "partition: a younger heir would get titles if you died now",
             "next": SPLIT_LEVERS}
     return rows
 
@@ -3822,39 +3885,34 @@ def _tid(v) -> Optional[int]:
 _VJ_NAMED: dict = {}
 
 
-#: An independent ruler of a lower tier who borders you may OFFER you his fealty (offer_fealty_interaction,
-#: 00_character_interactions.txt: his send, your ruler's AI accepts or declines in 5-10 days); the veto hook counts
-#: only your ruler's own sends and the proposals mod holds only offer_vassalization, so this one is never read
-FEALTY_OFFER_UNREAD = ("not read either: a lower-tier independent neighbour's offer of fealty to your ruler "
-                       "(offer_fealty_interaction), his send, which your ruler's AI accepts")
-
-
-def vassals_joined(prev: dict, snap: dict, out: dict) -> Optional[dict]:
-    """The realm grew by counties no title gained and no war ended explains: a ruler became your vassal.
-    The cause the reads give: your ruler's AI sent offers of vassalage in this step (the bridge's census of the AI's
-    interactions for a watched ruler), else unread."""
+def realm_grew(prev: dict, snap: dict, out: dict, joined: Any = None) -> Optional[dict]:
+    """The realm grew by counties no title gained and no war won explains. How is told only from the holder changes read
+    (`joined`: the counties whose realm became yours in them): the same holder as before joined your realm with his land,
+    another holder brought the county in. Else how is not read. An offer his AI sent is told as sent, never as the cause."""
     a, b = prev.get("realm_counties"), snap.get("realm_counties")
     if not (isinstance(a, int) and isinstance(b, int)) or b <= a or prev.get("actor_id") != snap.get("actor_id"):
         return None
     if [t for t in out.get("titles_gained") or [] if str(t.get("key") or "").startswith("c_")] or [
             w for w in out.get("wars_ended") or [] if isinstance(w, dict) and w.get("outcome") == "attacker_victory"
-            and w.get("my_side") == "attacker"]:
+            and _led_side(w) == "attacker"]:
         return None
     row: dict = {"realm_counties": {"was": a, "now": b}}
+    seen = [x for x in joined or [] if isinstance(x, dict)]
+    if seen:
+        row["how"] = [{"county": x.get("county"), "holder": x.get("holder_now"),
+                       "what": ("the same holder as before, and he is in your realm now" if x.get("holder_was") == x.get("holder_now")
+                                else f"it went from {x.get('holder_was')} to this holder, who is in your realm")} for x in seen[:6]]
+    if len(seen) < b - a:
+        row["not_read"] = ("how the rest came: no county title of yours was gained and no war of yours was won; a ruler can become "
+                           "your vassal, and a vassal of yours can inherit or conquer land") if seen else (
+            "how: no county title of yours was gained and no war of yours was won; a ruler can become your vassal, and a "
+            "vassal of yours can inherit or conquer land")
     sent = lambda s: sum(_i(x.get("count")) or 0 for x in s.get("ai_vassal_offers_sent") or [])  # noqa: E731
     if isinstance(snap.get("ai_vassal_offers_sent"), list) and sent(snap) > sent(prev):
         last = max((str(x.get("last") or "") for x in snap["ai_vassal_offers_sent"]), default=None)
-        row["cause"] = "your_ai_offered_vassalage"
-        row["how"] = (f"your ruler's AI sent {sent(snap) - sent(prev)} offer(s) of vassalage in this step (last "
-                      f"{last}); a ruler who accepts becomes your vassal with no war (offer_vassalization_interaction)")
-    else:
-        row["cause_unread"] = ("no title of yours was gained and no war of yours was won; the AI's offers of vassalage "
-                               "for your ruler are counted only while the bridge's veto hook watches him")
-        # The game's other road
-        # with no war, which no read records
-        row["or_his_offer"] = FEALTY_OFFER_UNREAD
-    # (8 -> 9 named in the turn news of 1070.11.28 and again in the seat's observe of
-    # 1071.07.26, whose last observe was 1070.05.23): the same change named before says when
+        row["offers_sent"] = (f"your ruler's AI sent {sent(snap) - sent(prev)} offer(s) of vassalage in this step (last {last}); whether one "
+                              "was accepted is not read")
+    # the same change named before says when
     k = (snap.get("actor_id"), a, b)
     first = _VJ_NAMED.get(k)
     if first is not None and first != snap.get("date"):
@@ -3911,15 +3969,18 @@ async def counties_left_realm(gw, snap: dict, out: dict, left: list) -> Optional
 
 
 async def threat_rows(gw, snap: dict, baseline: str) -> Optional[dict]:
-    """Patch D: attackers_new, a ruler who can now declare on you with a casus belli he could
-    not at the last threats read (at most once in THREAT_NEWS_DAYS game days)."""
+    """attackers_new, a neighbour with grounds against you (a claim on your title, a war,
+    a higher rank than yours) he did not have at the last threats read (at most once in THREAT_NEWS_DAYS
+    game days). What a player sees: no live casus-belli check of another ruler (threats.py)."""
     me = snap.get("actor_id")
     if not _i(me):
         return None
     key = (baseline, me)
     last = _THREAT_READ.get(key)
     if last is not None and (_days(last, snap.get("date")) or 0) < THREAT_NEWS_DAYS:
-        return None
+        return {"attackers": "not_read_again", "read": last,
+                "why": f"this news reads who may attack you once in {THREAT_NEWS_DAYS} days",
+                "next": {"tool": "inspect", "args": {"subject": "threats"}}}
     # each baseline diffs against its own last read (a live read: the environment's turn news read first and
     # the seat's observe, diffing against that shared read, never saw the new casus belli)
     before = _THREAT_SEEN.get(key)
@@ -3930,34 +3991,39 @@ async def threat_rows(gw, snap: dict, baseline: str) -> Optional[dict]:
     _THREAT_READ[key] = snap.get("date")
     _THREAT_SEEN[key] = dict(_threats._LAST.get(me) or {})
     fresh = _threats.new_attackers(me, before)
+    you = res.get("you") or {}
+    unread = _threats.not_read(res)
+    if unread:                  # asked again next time, against the last whole read
+        _THREAT_READ.pop(key, None)
+        _THREAT_SEEN.pop(key) if before is None else _THREAT_SEEN.update({key: before})
     rows = {a["id"]: a for a in res.get("attackers") or [] if isinstance(a, dict) and _i(a.get("id"))}
     if before is None:
-        # The first read (turn one, a new ruler) names who can make you his vassal NOW (a seated game: Munster
-        # could from 1070 and took Murchad by an offer in 1075; the news named him only when his casus belli
-        # was new, and only by name)
-        fresh = [{"id": a, "cbs": list(r.get("can_declare") or [])} for a, r in rows.items()
-                 if "vassalization_cb" in (r.get("can_declare") or [])
-                 or (r.get("vassalization") or {}).get("valid_now") is True]
+        # The first read (turn one, a new ruler) names every neighbour with grounds against him: a higher-ranked one may OFFER vassalage and the
+        # ruler's own AI may accept (Munster took Murchad by an offer in 1075). Whether one may force it is not read
+        # (threats.FORCED_NEEDS), and is said so
+        fresh = [{"id": a, "grounds": list(r["grounds"])} for a, r in rows.items() if r.get("grounds")]
     if not fresh:
+        if unread:
+            return {"attackers": "unread", "unread": unread, "next": {"tool": "inspect", "args": {"subject": "threats"}}}
         if before is None:
-            # (the first read omitted the row when nobody could vassalize; absence read as unread)
-            return {"attackers": "none", "neighbours_read": len(rows)}
+            # (the first read omitted the row when no neighbour was of a higher rank; absence read as unread)
+            return {"attackers": "none", "neighbours_read": len(rows), "not_covered": _threats.NOT_COVERED}
         return None
-    you = res.get("you") or {}
     out = []
     for a in fresh:
         r = rows.get(a["id"]) or {}
         # Who and how strong against you in the row itself (seven rows pointed at inspect threats in one recorded
         # run and the seat never read it)
-        out.append(dict(a, name=r.get("name"), strength=r.get("strength"), x_yours=r.get("x_yours"),
-                        **({"already_able": True} if before is None else {})))
-    row = {"attackers": out, "your_strength": you.get("strength"),
-           "vassalization": (res.get("vassalization") or {}).get("verdict"),
+        out.append(dict(a, name=r.get("name"), strength=r.get("strength"), x_yours=r.get("x_yours")))
+    row = {"attackers": out, "read": snap.get("date"), "your_strength": you.get("strength"),
+           **({"unread": unread} if unread else {}), **({"not_covered": _threats.NOT_COVERED} if before is None else {}),
            "next": {"tool": "inspect", "args": {"subject": "threats"}}}
-    if any("vassalization_cb" in (a.get("cbs") or []) or (rows.get(a["id"], {}).get("vassalization") or {})
-           .get("valid_now") is True for a in out):
-        row["by_offer"] = {"why": "a higher-tier neighbour's AI may also OFFER vassalage and your ruler's AI may "
-                                  "accept it at once (with no war and no letter)", "closes_it": VASSAL_OFFER_VETO}
+    if any(_threats.HIGHER_RANK in (a.get("grounds") or []) for a in out):
+        if any(_d(_d(rows.get(a["id"])).get("vassalization")).get("forced") != _threats.FORCED_CLOSED for a in out):
+            row["by_war"] = "to force vassalage by the vassalization casus belli " + _threats.FORCED_NEEDS
+        if "vassal_offer" not in (snap.get("ai_vetoes") or []):       # a veto that is set is never offered
+            row["by_offer"] = {"why": "a higher-ranked neighbour's AI may OFFER vassalage and your ruler's AI may "
+                                      "accept it (with no war and no letter)", "closes_it": VASSAL_OFFER_VETO}
     return row
 
 
@@ -3997,6 +4063,10 @@ async def heir_change_why(gw, was: Any, snap: dict) -> dict:
     return {"why_unread": f"query_character {pid} did not say whether he lives"}
 
 
+#: What a war's row of the last read holds that a news row does not repeat
+_WAR_ROW_OWN = ("is_attacker", "cb_type", "attackers", "defenders")
+
+
 async def wars_ended(gw, prev: dict, snap: dict, old: dict, new: dict) -> list:
     """The wars of the ruler that ended between two reads: those the last read listed and this one does not,
     each with its history record; and those one of your acts ended in the window."""
@@ -4004,7 +4074,8 @@ async def wars_ended(gw, prev: dict, snap: dict, old: dict, new: dict) -> list:
     hist = await gw.read_many([("query_war_history", {"war_id": x}) for x in gone]) if gone else []
     ended = []
     for x, h in zip(gone, hist):
-        row = dict({k: v for k, v in old[x].items() if k not in ("is_attacker", "cb_type", "attackers")}, my_side=_side(old[x]))
+        row = dict({k: v for k, v in old[x].items() if k not in _WAR_ROW_OWN}, my_side=_side(old[x]),
+                   **_joined(old[x], _side(old[x]), _i(prev.get("actor_id")), _i(snap.get("actor_id"))))
         row["_gold_years"] = _gold_years(old[x].get("cb_type"))
         row["_cb"] = old[x].get("cb_type")      # The prestige price of its ending
         # (a seated game, 1070.11.09: the Athlone war's history read returned war 42's record first, and the
@@ -4133,6 +4204,8 @@ async def we_win_rows(gw, snap: dict) -> list:
     rows = []
     for x in won:
         w = (snap.get("wars") or {}).get(x) or {}
+        if _joined(w, _side(w), _i(snap.get("actor_id"))):
+            continue                                     # only its leader can end it
         enemy = w.get("defender_id") if w.get("is_attacker") else w.get("attacker_id")
         reading = await R.end_war_open_terms(gw, _i(snap.get("actor_id")), _i(enemy))
         if not isinstance(reading, dict) or "we_win" not in (reading.get("open_terms") or []):
@@ -4172,9 +4245,7 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
     }
     # A claim-letter rule's amount is kept
     # at the letter's price as read now
-    fl = await _seat_events.refresh_letter_floors(gw, snap.get("actor_id"), snap.get("chaplain_learning"))
-    if fl:
-        out["letter_rule_raised"] = fl
+    await _seat_events.refresh_letter_floors(gw, snap.get("actor_id"), snap.get("chaplain_learning"))
     idl = idle(snap)
     if idl:
         out["idle"] = idl
@@ -4201,6 +4272,8 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
                                     if isinstance(rows_, list) else None)
         if isinstance(snap["kingdom_counties"], dict):
             _KINGDOM_COUNTIES_BY[snap["actor_id"]] = (snap.get("date"), dict(snap["kingdom_counties"]))
+    # the queued writes the bridge has given a verdict since (this ruler's and, at a change, the last one's)
+    out.update(await writes_resolved(gw, [snap.get("actor_id"), (prev or {}).get("actor_id")]))
     if prev is None:
         out["first_observe"] = True
         out["note"] = "the first observe: nothing to compare yet"
@@ -4234,10 +4307,12 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
         cc = await culture_conversion_ahead(gw, snap)
         if cc:
             out["culture_conversion_ahead"] = cc
-        # The baseline of who can declare on you; its first read names who can make you a vassal now
+        # The baseline of who can declare on you; its first read names the higher-ranked neighbours
         tr = await threat_rows(gw, snap, baseline)
-        if tr and not tr.get("unread"):
-            out["vassalizers_now"] = tr
+        if tr and tr.get("attackers") != "unread":
+            named = tr["attackers"] if isinstance(tr.get("attackers"), list) else []
+            out["higher_rank_neighbours" if all(a.get("grounds") == [_threats.HIGHER_RANK] for a in named)
+                else "neighbours_with_grounds"] = tr
         # A vassal already in a faction at the first read (the turn's opening) is told so now
         out.update(_faction_letters.member_news({}, snap))
         _task_goal.news(out)
@@ -4250,14 +4325,23 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
         if isinstance(age, (int, float)) and not isinstance(age, bool) and age < ADULT_AGE:
             # (1078.02: Echrad, 2, ruled under a regency to 1091; no row said what changed)
             out["ruler_changed"]["child_ruler"] = await child_ruler_facts(gw, snap)
-        carried = await carry_vetoes(gw, requested_id, prev, snap)
-        if carried is not None:
-            out["ruler_changed"]["ai_veto_carried"] = carried
-        rules = await carry_event_rules(gw, requested_id, prev, snap)
-        if rules is not None:
-            out["ruler_changed"]["event_rules_carried"] = rules
+        # Each carry is guarded: an exception in one names that carry, unmemoised (the next read tries it
+        # again), and the rest of the news is still produced (an exception here made the whole turn's news
+        # unread and the ruler change was never reported again: the baseline had already moved)
+        for key, fn in (("ai_veto_carried", carry_vetoes), ("event_rules_carried", carry_event_rules),
+                        ("posture_carried", carry_posture)):
+            row_ = await _carry_guarded(fn, gw, requested_id, prev, snap)
+            if row_ is not None:
+                out["ruler_changed"][key] = row_
+        gr = gold_reserve_dropped(prev, snap)
+        if gr is not None:
+            out["ruler_changed"]["gold_reserve_not_carried"] = gr
         # Item e (a seated game 1068.06: Brian lost the vassalization casus belli, k_ireland rose 325 -> 425,
         # and the perk note was turn one's only): what the new ruler can do that his predecessor could not
+        out["ruler_changed"].update(answers_dropped(prev, snap))
+        import army_orders as _army  # noqa: PLC0415
+        if _army.listed():
+            out["ruler_changed"][STANDING["army"]] = ARMY_ORDERS_STAY
         out["ruler_changed"]["briefing"] = await ruler_change_briefing(gw, prev, snap, fabricate_within)
         a_, b_ = prev.get("kingdom_counties"), snap.get("kingdom_counties")
         a_date = prev.get("date")
@@ -4272,8 +4356,10 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
                 "kingdom": fabricate_within, "was": len(a_), "was_read": a_date, "now": len(b_),
                 "counties": [{"title_id": int(c), "key": _d(_d(h).get("title")).get("key"),
                               "holder_id": _i(_d(_d(h).get("title")).get("holder_id"))} for c, h in zip(gone, now)],
-                "why": ("partition: the late ruler's land is divided among his eligible children, and confederate "
-                        "partition creates duchies for younger sons, who leave the realm with their counties")}
+                "why": ("these counties were in the late ruler's realm when it was last read and are not in yours now. Under a "
+                        "partition law his land is divided among his eligible children, and those who are not your vassals "
+                        "leave the realm with theirs; a county can also have gone another way since that read. Who holds "
+                        "each now is beside it")}
     unread = []
 
     def both(k):
@@ -4297,11 +4383,12 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
     w = both("wars")
     if w is not None:
         old, new = w
-        out["wars_started"] = [dict({k: v for k, v in new[x].items() if k not in ("is_attacker", "cb_type", "attackers")},
-                                    my_side=_side(new[x]),
+        led = {x: _joined(new[x], _side(new[x]), _i(prev.get("actor_id")), _i(snap.get("actor_id"))) for x in new}
+        out["wars_started"] = [dict({k: v for k, v in new[x].items() if k not in _WAR_ROW_OWN},
+                                    my_side=_side(new[x]), **led[x],
                                     next={"tool": "inspect", "args": {"subject": "war_score", "war_id": x}},
                                     # (a seated game 1090: an eradicate_house_cb war read target_titles [])
-                                    **_takes_all(new[x]))
+                                    **({} if led[x] else _takes_all(new[x])))
                                for x in sorted(set(new) - set(old))]
         out["wars_ended"] = await wars_ended(gw, prev, snap, old, new)
         joined = await _allies_joined(gw, snap.get("actor_id"), old, new, prev.get("date"), snap.get("date"))
@@ -4336,9 +4423,7 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
                     if fab and str(fab.get("seat") or "") in seat and not done \
                             and reverts_of(snap.get("actor_id"), fab.get("title_id")) < REVERT_STOP:
                         # The claim is not held: the call that sets it again
-                        row["next"] = {"tool": "do", "args": {"intent": "council_task", "args": {
-                            "seat": fab.get("seat") or "court_chaplain", "task": FABRICATE_TASK,
-                            "target_title_id": fab["title_id"]}}}
+                        row["next"] = fabricate_listing(fab)
                     else:
                         row["next"] = {"tool": "do", "args": {"action_class": "fabricate_targets",
                                                               **({"args": {"within": fabricate_within}}
@@ -4376,20 +4461,16 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
         if fs.get("running"):
             # (four fabricated claims died with Murchad in 1080)
             fs["claim_it_makes"] = {"type": "unpressed", "on_your_death": CLAIM_DIES,
-                                    **{k: snap.get(k) for k in ("age", "health") if snap.get(k) is not None},
+                                    **{k: snap.get(k) for k in ("age", "health_in_words") if snap.get(k) is not None},
                                     **letter_facts(snap)}
         out["fabrication"] = fs
         if fs.get("overdue") or fs.get("chaplain_changed"):
             out.setdefault("idle", {})["fabrication_overdue" if fs.get("overdue") else "fabrication_reset"] = {
                 **({"months_elapsed": fs["expected"]["months_elapsed"],
-                    "months_at_most": fs["expected"]["months_at_most"]} if fs.get("expected") else {}),
+                    "months_at_this_rate": fs["expected"]["months_at_this_rate"]} if fs.get("expected") else {}),
                 **({"chaplain_changed": fs["chaplain_changed"]} if fs.get("chaplain_changed") else {}),
                 "next": {"tool": "do", "args": {"action_class": "fabricate_targets",
                                                 **({"args": {"within": fabricate_within}} if fabricate_within else {})}}}
-    # A war you attack in whose loss price moved 10% or more from its first read
-    moved = _loss_price_moved(snap)
-    if moved:
-        out["loss_price_moved"] = moved
     # A war whose total reached what we_win needs for your side
     ww = await we_win_rows(gw, snap)
     if ww:
@@ -4410,7 +4491,7 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
         # still names the titles it won for a year
         mem = _WAR_TITLES.setdefault(snap.get("actor_id"), {})
         for t, r in list(by_war.items()):
-            mem[t] = {k: r.get(k) for k in ("war_id", "outcome", "end_date", "my_side")}
+            mem[t] = {k: r.get(k) for k in ("war_id", "outcome", "end_date", "my_side", "joined_war_led_by") if k in r}
         for t, r in list(mem.items()):
             if (_days(r.get("end_date"), snap.get("date")) or 0) > 365:
                 mem.pop(t, None)
@@ -4569,15 +4650,11 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
     # The factions aimed at the ruler (1079.11.13: the AI granted a populist demand; no read warned of it)
     out.update(_faction_letters.news_part(prev, snap))
     out.update(_faction_letters.member_news(prev, snap))
-    # Two recorded runs: -1,000 prestige when the AI converted Domnall to Dublin's culture
-    fd = free_decisions_ahead(snap)
-    if fd:
-        out["free_decisions_ahead"] = fd
     cc = await culture_conversion_ahead(gw, snap)
     if cc:
         out["culture_conversion_ahead"] = cc
     g = (out.get("purse") or {}).get("gold")
-    if isinstance(g, dict) and isinstance(g.get("unexplained"), (int, float)) and g["unexplained"] < -GOLD_CAUSE_MIN:
+    if isinstance(g, dict) and isinstance(g.get("unexplained"), (int, float)) and g["unexplained"] < 0:
         # (a test run, pre-flight 1067.11.27: -226.9 at a claim's arrival, -142.6 unexplained)
         built = await constructions_started(gw, snap.get("actor_id"), prev.get("date"), snap.get("date"))
         ruled = []
@@ -4605,9 +4682,9 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
                      if a.get("what") == "mercenary" and _i(a.get("company_id")) is not None}
         if mercs:
             ai = [m for m in mercs if m["company_id"] not in own]
-            new = [m for m in ai if m["company_id"] not in _MERC_SEEN.setdefault(snap.get("actor_id"), set())
-                   or m["company_id"] in hired_now]
-            _MERC_SEEN[snap.get("actor_id")].update(m["company_id"] for m in ai)
+            seen_mercs = _MERC_SEEN.setdefault(snap.get("actor_id"), set())
+            new = [m for m in ai if m["company_id"] not in seen_mercs or m["company_id"] in hired_now]
+            seen_mercs.update(m["company_id"] for m in ai)
             if ai:
                 g["mercenaries_hired_for_you"] = ai
                 g["mercenary_note"] = MERC_AI_NOTE
@@ -4633,13 +4710,15 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
         un = _seat_events.unclassified_in_step(prev, snap)
         if un:
             # The AI's posts for your ruler of classes no veto kind classifies (the bridge's census)
-            g["ai_posts_not_classified"] = un
-    elif isinstance(g, dict) and isinstance(g.get("unexplained"), (int, float)) and g["unexplained"] > GOLD_CAUSE_MIN:
+            g["other_orders_of_your_rulers_ai"] = {
+                "orders": sum(x["posts"] for x in un), "last": max((str(x.get("last")) for x in un), key=lambda d: _days("1.1.1", d) or 0),
+                "what": "orders of kinds this server cannot name; whether one of them took gold is not read"}
+    elif isinstance(g, dict) and isinstance(g.get("unexplained"), (int, float)) and g["unexplained"] > 0:
         # A rise names what was ruled out
         ev = {k: out.get(k) for k in ("wars_ended", "titles_gained", "claims_gained")}
         g["ruled_out"] = (["no war of yours ended"] if not ev["wars_ended"] else []) + \
                          (["no title gained"] if not ev["titles_gained"] else []) + \
-                         ([f"not the head of faith's gold: its accept letter {HOF_GOLD_LETTER} is not among this "
+                         ([f"not the head of faith's gold: its accept letter is not among this "
                            "step's answered events"] if letters_read(snap) and _letter_in_step(
                              {"events_answered": se.get("events_answered")}, HOF_GOLD_LETTER) is None else [])
         g["not_read"] = list(GOLD_RISE_NOT_READ)
@@ -4653,12 +4732,12 @@ async def block(gw, requested_id: int, snap: dict, *, offers_served: bool,
     tr = await threat_rows(gw, snap, baseline)
     if tr and tr.get("attackers") != "none":
         out["attackers_new"] = tr
-    vj = vassals_joined(prev, snap, out)
-    if vj:
-        out["vassals_joined"] = vj
     # The region's holders that changed since the last news, with the map read to take
     mc = await _map_view.news_part(gw, snap.get("actor_id"), snap.get("date"), baseline)
     left = (mc or {}).pop("_left", None)
+    grew = realm_grew(prev, snap, out, (mc or {}).pop("_joined", None))
+    if grew:
+        out["realm_grew"] = grew
     if mc:
         out["map_changes"] = mc
     if left:
@@ -4705,10 +4784,8 @@ def compact(news: Any) -> Any:
             continue
         if k == "fabrication" and isinstance(v, dict) and v.get("running") is True:
             v = {x: v[x] for x in ("running", "target", "target_province_id", "since", "days", "progress",
-                                   "days_left_measured", "expected", "overdue", "chaplain_changed", "claim_it_makes",
-                                   "claim_declined", "letter_price") if x in v}
-            if isinstance(v.get("letter_price"), dict):
-                v["letter_price"] = {x: y for x, y in v["letter_price"].items() if x != "rule"}
+                                   "ends_on", "expected", "overdue", "chaplain_changed", "claim_it_makes",
+                                   "claim_declined") if x in v}
             if isinstance(v.get("expected"), dict):
                 # the rule's sentence is read once in observe; the per-turn hand-off keeps the numbers
                 v["expected"] = {x: y for x, y in v["expected"].items() if x != "rule"}
@@ -4717,15 +4794,16 @@ def compact(news: Any) -> Any:
         if k == "titles_gained" or k == "titles_lost":
             # (a build-proof run turn 13 b_slemish: the cause reached the seat, its source and county did not)
             v = [{x: r[x] for x in ("title_id", "key", "how", "how_reason", "with_county", "inside_county",
-                                    "barony_source") if x in r} for r in v]
+                                    "barony_source", "holder_id", "still_yours", "left_realm", "cause", "sent_by", "veto") if x in r}
+                 for r in v]
         out[k] = v
     purse = out.get("purse")
     quiet_purse = isinstance(purse, dict) and all(
         isinstance(r, dict) and set(r) <= {"was", "now", "change"} and abs(r.get("change") or 0) < 1
         for r in purse.values())
     quiet = {"since", "first_observe", "idle", "ai_spends", "turn_one_notes"}    # Notes are not news
-    if (out.get("vassalizers_now") or {}).get("attackers") == "none":
-        quiet = quiet | {"vassalizers_now"}            # "nobody can" is a reading, not news
+    if (out.get("higher_rank_neighbours") or {}).get("attackers") == "none":
+        quiet = quiet | {"higher_rank_neighbours"}            # "none" is a reading, not news
     if set(out) <= quiet or (set(out) <= quiet | {"purse"} and quiet_purse):
         out["nothing_new"] = True
     return out

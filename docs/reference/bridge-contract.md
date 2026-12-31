@@ -24,7 +24,9 @@ plays what.
 | Operator (you) | launch, bind, release, kill | sections 2 and 5 |
 
 The one process boundary is NDJSON over a Unix socket owned by your user,
-mode 0600. `ck3agent config` prints the path. Nothing on the agent side is privileged.
+mode 0600. `ck3agent config` prints the path. On Windows it is a port of
+127.0.0.1, and the first line must be the token in
+`%LOCALAPPDATA%\ck3agent\endpoint.json`. Nothing on the agent side is privileged.
 
 ## 2. Control modes
 
@@ -160,6 +162,10 @@ when the name is pending. Show the note, never the key.
 
 Nothing is pushed. Every observation is a request.
 
+The bridge answers a read in full to every client. The limits on what is read
+about another ruler are kept by the MCP server and the live-state hook, not by
+this socket: a program that talks to it directly sees more than Claude does.
+
 ### 4.1 Polled hooks
 
 Post-hooks write to ring buffers of 64 entries. Poll them with
@@ -208,8 +214,8 @@ events stay queued.
 removes it from the roster, and clears the primary if it was the primary.
 The engine drives the ruler from the next tick. A control session cannot
 release its last ruler: the reply is `last_claim_of_control_session` and
-nothing changes. Switch instead with `session(action="control", character_id=M)`,
-or end the session: outside an experiment episode the bridge destroys a
+nothing changes. With `CK3_CAMPAIGN_MULTI_REALM=1` set for the server, switch with
+`session(action="control", character_id=M)`; otherwise end the session: outside an experiment episode the bridge destroys a
 session when its socket closes and frees every ruler it held. Other release
 refusals: `missing_character_id`, `not_in_roster`, `not_owned_by_session`,
 `observe_mode`.
@@ -252,10 +258,10 @@ perk.
 
 ## 7. Reference
 
-- Handler index: [`bridge/include/action_dispatch_internal.h`](../../bridge/include/action_dispatch_internal.h)
+- Handler index: [`bridge/include/action_dispatch_internal.h`](https://github.com/skullbloc/ck3agent/blob/main/bridge/include/action_dispatch_internal.h)
   and the table in `bridge/src/dispatch_router.cpp`.
-- Bridge globals and session states: [`bridge/include/bridge.h`](../../bridge/include/bridge.h).
-- The play protocol agents follow: [`ck3agent/protocol/CLAUDE.md`](../../ck3agent/protocol/CLAUDE.md).
+- Bridge globals and session states: [`bridge/include/bridge.h`](https://github.com/skullbloc/ck3agent/blob/main/bridge/include/bridge.h).
+- The play protocol agents follow: [`ck3agent/protocol/CLAUDE.md`](https://github.com/skullbloc/ck3agent/blob/main/ck3agent/protocol/CLAUDE.md).
 
 ## Check it worked
 

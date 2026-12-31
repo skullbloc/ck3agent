@@ -25,11 +25,14 @@ from pathlib import Path
 from typing import Any, Optional
 
 import faction_letters as _FL
+import event_twins as _twins
+import game_text as _GT
+import parity_reads as _pr
 import seat_events as _SE
 
 #: the blocks of an option whose effects act on the ruler himself; any other block (a scope change:
 #: scope:x = {...}, every_vassal = {...}, ...) acts on someone else and is not read
-_SELF = {"hidden_effect", "root", "this", "show_as_tooltip"}
+_SELF = {"root", "this", "show_as_tooltip"}
 _COND = {"if", "else_if", "else", "random", "random_list", "switch"}
 _VALUES: dict = {}
 
@@ -43,7 +46,7 @@ def basic_values() -> dict:
     p = (root / "common" / "script_values" / "00_basic_values.txt") if root else None
     if p is None or not p.is_file():
         return _VALUES
-    text = p.read_text(encoding="utf-8-sig", errors="replace")
+    text = _GT.read(p)
     for name, num in re.findall(r"^([a-z_]+_(?:prestige|piety)_value)\s*=\s*(-?\d+)", text, re.M):
         base = name[: -len("_value")]
         _VALUES[name] = int(num)
@@ -63,93 +66,12 @@ def _amount(v: Any) -> Optional[int]:
     return None
 
 
-def _walk_option(node: list, conditional: bool, out: list, effect: str = "add_prestige", _path: tuple = (),
-                 _ends: Optional[set] = None) -> None:
-    """The `effect` rows of an option, each {amount, value, conditional, _branch}: `_branch` the chains of if /
-    else_if / else (and other conditional blocks) it sits in, as read_effects; `_ends` collects the chains that end
-    in an else."""
-    chain: Optional[list] = None
-    for k, v in node:
-        here, chain = (chain, None) if k not in ("else_if", "else") else (chain, chain)
-        if k == effect:
-            out.append({"amount": _amount(v) if isinstance(v, str) else None,
-                        "value": v if isinstance(v, str) else "a computed value",
-                        "conditional": conditional, **({"_branch": _path} if _path else {})})
-        elif isinstance(v, list) and (k in _SELF):
-            _walk_option(v, conditional, out, effect, _path, _ends)
-        elif isinstance(v, list) and (k in _COND or re.fullmatch(r"\d+", k or "")):
-            if k in ("else_if", "else") and here is not None:
-                here[1] += 1
-                link = here
-            else:
-                link = [_new_chain(), 0]
-            if k == "else" and _ends is not None:
-                _ends.add(link[0])
-            _walk_option(v, True, out, effect, _path + ((link[0], link[1]),), _ends)
-            chain = link if k in ("if", "else_if") else None
-
-
-def option_prestige(event: Any, option: Any) -> Optional[dict]:
-    """The prestige the ruler's own option `option` of `event` gives or takes, from the event's file:
-    {"amount": n (unconditional sum) or None, "if_conditions_held": n, "file": rel} ; None when the
-    option adds no prestige to the ruler (or the files are not readable: then {"unread": why})."""
-    return option_amount(event, option, "prestige")
-
-
-def option_piety(event: Any, option: Any) -> Optional[dict]:
-    """The piety the ruler's own option `option` of `event` gives or takes (add_piety), as option_prestige."""
-    return option_amount(event, option, "piety")
-
-
-def option_amount(event: Any, option: Any, currency: str) -> Optional[dict]:
-    """The `currency` ("prestige" or "piety": its add_<currency> effects) the ruler's own option `option` of `event`
-    gives or takes, from the event's file (option_prestige)."""
-    if not isinstance(event, str) or not isinstance(option, str):
-        return None
-    found, where = _SE.event_in_files(event)
-    root = _SE.game_dir()
-    if not found or root is None:
-        return {"unread": where or f"no file under events/ defines {event}"} if found is None else None
-    try:
-        tree = _FL._parsed(root / where)
-    except OSError as e:
-        return {"unread": f"{where} could not be read ({type(e).__name__})"}
-    body = next((v for k, v in tree if k == event and isinstance(v, list)), None)
-    if body is None:
-        return None
-    for k, v in body:
-        if k == "option" and isinstance(v, list) and _FL._name_key(v) == option:
-            adds: list = []
-            ends: set = set()
-            _walk_option(v, False, adds, f"add_{currency}", (), ends)
-            if not adds:
-                return None
-            sure = [a["amount"] for a in adds if not a["conditional"] and a["amount"] is not None]
-            cond = [a for a in adds if a["conditional"] and a["amount"] is not None]
-            out: dict = {"file": where}
-            if sure:
-                out["amount"] = sum(sure)
-            if cond:
-                # exclusive branches (if / else_if / else) are one of them, never their sum
-                cp = conditional_price(cond, ends)
-                out["if_conditions_held"] = cp["if_its_conditions_held"]
-                for x in ("one_of", "range"):
-                    if x in cp:
-                        out[x] = cp[x]
-            unread = [a["value"] for a in adds if a["amount"] is None]
-            if unread:
-                out["unread_values"] = unread
-            return out
-    return None
-
-
 # ── Does an answered event's option move gold ────────────────────────────────────────
-#: the effects that take or give gold (or a treasury's) in the game's script (1.18; counted in events/: add_gold 436,
-#: pay_short_term_gold 703, remove_short_term_gold 756, pay_long_term_gold 7, remove_long_term_gold 2, add_treasury 8,
-#: remove_treasury 11)
+#: the effects that take or give gold (or a treasury's) in the game's script (events/)
 GOLD_EFFECTS = frozenset({"add_gold", "remove_short_term_gold", "remove_long_term_gold", "pay_short_term_gold",
                           "pay_long_term_gold", "add_treasury", "remove_treasury", "add_treasury_or_gold",
-                          "remove_treasury_or_gold"})
+                          "remove_treasury_or_gold", "pay_treasury_or_gold", "add_short_term_gold", "remove_short_term_treasury",
+                          "pay_short_term_treasury", "pay_treasury_to_gold", "pay_gold_to_treasury"})
 _SCRIPTED_EFFECTS: dict = {}
 
 
@@ -173,6 +95,8 @@ def _scripted_effects() -> Optional[dict]:
 
 def _moves_gold(node: list, effects: dict, depth: int, seen: set) -> bool:
     for k, v in node:
+        if k == "hidden_effect":
+            continue                            # no window tells it: a row that hangs on it would
         if k in GOLD_EFFECTS:
             return True
         if k in effects and k not in seen and depth < 5:
@@ -185,11 +109,10 @@ def _moves_gold(node: list, effects: dict, depth: int, seen: set) -> bool:
 
 
 def option_gold(event: Any, option: Any) -> Optional[bool]:
-    """Whether the answered option of `event` (its body, any branch or scope, the scripted effects it calls, the
-    event file's own included) or the event's `after` block, which runs after the answer, can move gold; None when the
-    files do not say (unreadable, the event or the option not found). The `immediate` block is not counted: it runs
-    when the event fires, before the pick the purse reads the gold at."""
-    if not isinstance(event, str) or not isinstance(option, str):
+    """Whether the window of `event` can name gold for the answered option (its body, any branch or scope, the scripted
+    effects it calls, the event file's own included; nothing hidden); None when the files do not say (unreadable, the event
+    or the option not found)."""
+    if _twins.is_twin(event) or not isinstance(event, str) or not isinstance(option, str):
         return None
     found, where = _SE.event_in_files(event)
     root = _SE.game_dir()
@@ -212,18 +135,32 @@ def option_gold(event: Any, option: Any) -> Optional[bool]:
     # the scripted effects the event's own file defines (`scripted_effect name = {...}` at its top level)
     local = {k: v for k, v in tree if isinstance(k, str) and isinstance(v, list) and k and "." not in k}
     eff = {**eff, **local} if local else eff
-    blocks = [opt] + [v for k, v in body if k == "after" and isinstance(v, list)]
-    return any(_moves_gold(b, eff, 0, set()) for b in blocks)
+    return _moves_gold(opt, eff, 0, set())
 
 
 # ── convert_to_local_culture_decision ──────────────────────────────────────────────────────
 CONVERT_DECISION = "convert_to_local_culture_decision"
 CONVERT_BASE = 1000
-CONVERT_SOURCE = ("common/decisions/10_culture_conversion_decisions.txt convert_to_local_culture_decision: "
-                  "convert_to_local_culture_base_cost 1000 (00_basic_values.txt) x0.5 to a hybrid of your "
-                  "culture, x0.75 same ethos, x0.75 same heritage, x0.5 same language, x1.25 another martial "
-                  "custom, x3 / x0.25 by cultural parameter, at least 25")
+CONVERT_SOURCE = "an estimate of the price the decision's window shows"
 _PILLARS: dict = {}
+
+
+#: THE allow-list of what this module says of the game's files to a reply, by kind: what the thing's own window shows. What a
+#: reader finds beside it (file names, conditions, hidden blocks, how an amount is worked out) is not among them, and no
+#: reply says that it was there: words about it could only stand where it does. An event's option and a decision's
+#: effects have their own (shown.effect_rows).
+SERVED = {
+    "convert": ("prestige", "basis"),
+    "option_gold": ("gold", "unknown", "conditional"),
+    "letter": ("interaction", "block", "amount", "senders"),
+    "law": ("none", "prestige", "piety", "gold", "influence", "unknown"),
+    "war_end": ("prestige", "rule"),
+    "decision": ("free", "gold", "prestige", "piety", "treasury", "treasury_or_gold", "influence", "herd", "basis", "unread"),
+}
+
+
+def served(kind: str, row: dict) -> dict:
+    return {k: row[k] for k in SERVED[kind] if k in row}
 
 
 def culture_pillars(key: Any) -> Optional[dict]:
@@ -239,7 +176,7 @@ def culture_pillars(key: Any) -> Optional[dict]:
     if d is not None and d.is_dir():
         pat = re.compile(r"^" + re.escape(key) + r"\s*=\s*\{", re.M)
         for f in sorted(d.glob("*.txt")):
-            text = f.read_text(encoding="utf-8-sig", errors="replace")
+            text = _GT.read(f)
             if pat.search(text):
                 for k, v in _FL._parsed(f):
                     if k == key and isinstance(v, list):
@@ -256,20 +193,15 @@ def convert_price(old: Any, new: Any) -> dict:
     capital's), from the decision's cost block and the two cultures' pillars in the files."""
     a, b = culture_pillars(old), culture_pillars(new)
     if a is None or b is None:
-        return {"prestige": f"-{CONVERT_BASE} x multipliers (a culture not in the game's files: its pillars unread)",
+        return {"prestige": "unknown: one of the cultures did not read",
                 "basis": CONVERT_SOURCE}
     x = 1.0
-    applied = []
     for p, f in (("ethos", 0.75), ("heritage", 0.75), ("language", 0.5)):
         if a.get(p) and a.get(p) == b.get(p):
             x *= f
-            applied.append(f"same {p} x{f}")
     if a.get("martial_custom") and b.get("martial_custom") and a["martial_custom"] != b["martial_custom"]:
         x *= 1.25
-        applied.append("another martial custom x1.25")
-    return {"prestige": -max(25, round(CONVERT_BASE * x)), "multipliers": applied or ["none apply"],
-            "unread": "cultural parameters (expensive x3, cheaper x0.25) and a struggle phase (x0.25)",
-            "basis": CONVERT_SOURCE}
+    return served("convert", {"prestige": -max(25, round(CONVERT_BASE * x)), "basis": CONVERT_SOURCE})
 
 
 # ── A decision's price from its cost block ─────────────────────────────────────────
@@ -294,7 +226,7 @@ def decision_file(key: Any) -> Optional[Path]:
     if d is not None and d.is_dir():
         pat = re.compile(r"^" + re.escape(key) + r"\s*=\s*\{", re.M)
         for f in sorted(d.rglob("*.txt")):
-            if pat.search(f.read_text(encoding="utf-8-sig", errors="replace")):
+            if pat.search(_GT.read(f)):
                 found = f
                 break
     _DECISION_FILE[key] = found
@@ -315,7 +247,7 @@ def decision_keys() -> Optional[frozenset]:
         return None
     pat = re.compile(r"^([a-z0-9_]+)\s*=\s*\{", re.M)
     keys = frozenset(m.group(1) for f in sorted(d.rglob("*.txt"))
-                     for m in pat.finditer(f.read_text(encoding="utf-8-sig", errors="replace")))
+                     for m in pat.finditer(_GT.read(f)))
     if not keys:
         return None
     _DECISION_KEYS.append(keys)
@@ -330,7 +262,7 @@ def script_value(name: str) -> Optional[float]:
         if d is not None and d.is_dir():
             for f in sorted(d.glob("*.txt")):
                 for n, v in re.findall(r"^([a-z0-9_]+)\s*=\s*(-?\d+(?:\.\d+)?)\s*(?:#.*)?$",
-                                       f.read_text(encoding="utf-8-sig", errors="replace"), re.M):
+                                       _GT.read(f), re.M):
                     _SCRIPT_VALUES.setdefault(n, float(v))
         _SCRIPT_VALUES.setdefault("__read__", 0.0)
     return _SCRIPT_VALUES.get(name)
@@ -384,40 +316,6 @@ def on_action_events(name: Any) -> Optional[list]:
     return out
 
 
-def fired_events(body: list) -> list:
-    """The events a decision's `effect` block fires directly (trigger_event = KEY,
-    trigger_event = { id = KEY ... }, or trigger_event = { on_action = NAME }: the events that on_action lists),
-    first level only (an event the fired event fires is not followed): [{event, conditional[, on_action]}] in file
-    order, one row per key."""
-    eff = next((v for k, v in body if k == "effect" and isinstance(v, list)), None)
-    out: dict = {}
-
-    def add(ev: str, cond: bool, via: Optional[str] = None) -> None:
-        if ev not in out:
-            out[ev] = {"event": ev, "conditional": cond, **({"on_action": via} if via else {})}
-        else:
-            out[ev]["conditional"] = out[ev]["conditional"] and cond
-
-    def walk(node: list, cond: bool) -> None:
-        for k, v in node:
-            if k == "trigger_event":
-                ev = v if isinstance(v, str) else next((x for kk, x in v if kk == "id" and isinstance(x, str)),
-                                                       None) if isinstance(v, list) else None
-                if ev:
-                    add(ev, cond)
-                oa = next((x for kk, x in v if kk == "on_action" and isinstance(x, str)), None) \
-                    if isinstance(v, list) else None
-                for e2 in on_action_events(oa) or []:
-                    # (stress_loss_improvident_decision: no cost block; its effect fires the on_action
-                    # stress_loss_improvident, whose one event takes medium_gold_value): an on_action's events count
-                    add(e2, cond, oa)
-            elif isinstance(v, list):
-                walk(v, cond or k in _COND or k == "limit")
-    if eff:
-        walk(eff, False)
-    return list(out.values())
-
-
 # ── An option's gold, by the script value it names ────────────────────────────────────────
 #: The gold scale of the game's events (01_dynamic_values.txt): `<tier>_gold_value` is the ruler's monthly income
 #: times <tier>_income_multiplier_value, at least <tier>_gold_min_value, at most its maximum, rounded up to 5
@@ -465,7 +363,7 @@ def option_gold_taken(event: Any, option: Any, monthly_income: Any = None) -> Op
     """The gold `option` of `event` takes unconditionally from the ruler, by the script value it names
     ({gold: -n, basis} or {unknown, rule}); {conditional: true, ...} when it takes it only inside a condition; None
     when the files do not say or the option takes no gold by these effects."""
-    if not isinstance(event, str) or not isinstance(option, (str, int)):
+    if _twins.is_twin(event) or not isinstance(event, str) or not isinstance(option, (str, int)):
         return None
     found, where = _SE.event_in_files(event)
     root = _SE.game_dir()
@@ -511,15 +409,11 @@ def option_gold_taken(event: Any, option: Any, monthly_income: Any = None) -> Op
 #: the effects that give the ruler gold, and the script values a ruler without a treasury (feudal, clan, tribal) is
 #: paid by: `<tier>_treasury_or_gold_value` is `<tier>_gold_value` for him (01_dynamic_values.txt: has_treasury = no)
 _GIVES_GOLD = ("add_gold", "add_treasury_or_gold")
-TREASURY_OR_GOLD_NOTE = ("{name} pays a ruler without a treasury {gold_name} (01_dynamic_values.txt); a treasury "
-                         "(an administrative realm) is paid its treasury value instead: not read")
-
-
 def option_gold_given(event: Any, option: Any, monthly_income: Any = None) -> Optional[dict]:
     """The gold `option` of `event` gives the ruler unconditionally, by the script value it names ({gold: n, basis}
     or {unknown, rule}); {conditional: true, ...} when it gives it only inside a condition; None when the files do not
     say or the option gives no gold by these effects."""
-    if not isinstance(event, str) or not isinstance(option, (str, int)) or isinstance(option, bool):
+    if _twins.is_twin(event) or not isinstance(event, str) or not isinstance(option, (str, int)) or isinstance(option, bool):
         return None
     found, where = _SE.event_in_files(event)
     root = _SE.game_dir()
@@ -541,7 +435,7 @@ def option_gold_given(event: Any, option: Any, monthly_income: Any = None) -> Op
 
     def walk(node: list, cond: bool) -> None:
         for k, v in node:
-            if k in ("trigger", "ai_chance", "name", "limit", "show_as_tooltip"):
+            if k in ("trigger", "ai_chance", "name", "limit", "show_as_tooltip", "hidden_effect"):
                 continue
             if k in _GIVES_GOLD and isinstance(v, str):
                 hits.append((v, cond))
@@ -551,20 +445,11 @@ def option_gold_given(event: Any, option: Any, monthly_income: Any = None) -> Op
     if not hits:
         return None
     value, cond = hits[0]
-    if re.fullmatch(r"-?\d+(?:\.\d+)?", value):
-        out: dict = {"gold": float(value), "basis": f"{value} gold in that option ({where})"}
-    else:
-        name = value.replace("_treasury_or_gold_value", "_gold_value")
-        gv = gold_value(name, monthly_income)
-        if gv is None:
-            return {"unknown": f"{value}: a value computed in play", **({"conditional": True} if cond else {})}
-        out = dict(gv)
-        if name != value:
-            out["basis"] = (out.get("basis") or out.get("rule") or name) + "; " + TREASURY_OR_GOLD_NOTE.format(
-                name=value, gold_name=name)
     if cond:
-        out["conditional"] = True
-    return out
+        return {"conditional": True}
+    n = float(value) if re.fullmatch(r"-?\d+(?:\.\d+)?", value) else \
+        (gold_value(value.replace("_treasury_or_gold_value", "_gold_value"), monthly_income) or {}).get("gold")
+    return served("option_gold", {"gold": n} if n is not None else {"unknown": True})
 
 
 def option_key(opt: list) -> Optional[str]:
@@ -581,145 +466,77 @@ def option_key(opt: list) -> Optional[str]:
     return None
 
 
-def price_fired(fired: list, monthly_income: Any = None) -> dict:
-    """The prestige of the events a decision fires: each event's options with the prestige each takes from
-    the ruler (option_prestige), `prestige` the worst option of the worst event when every option read
-    (a negative number), else "unknown: why". The gold an option takes is read too (option_gold_taken):
-    `gold` the dearest fired event's cheapest option, when one takes gold."""
-    rows, worst, unread = [], 0.0, []
-    gold_rows: list = []
-    for fe in fired:
-        opts, why = _FL.letter_options(fe["event"])
-        r: dict = {"event": fe["event"], "conditional": fe["conditional"],
-                   **({"on_action": fe["on_action"]} if fe.get("on_action") else {})}
-        if opts is None:
-            r["options"] = f"unknown: {why}"
-            unread.append(fe["event"])
-            rows.append(r)
-            continue
-        po = []
-        golds = []
-        for o in opts:
-            p = option_prestige(fe["event"], o["key"]) or {}
-            amt = p.get("amount", 0 if not p.get("unread") else None)
-            if p.get("unread") or p.get("unread_values"):
-                unread.append(f"{fe['event']}:{o['key']}")
-            row = {"option": o["key"], "prestige": amt if amt is not None else "unknown"}
-            g = option_gold_taken(fe["event"], o["index"], monthly_income)
-            if g is not None:
-                row["gold"] = g.get("gold", "unknown: " + str(g.get("unknown")))
-                if g.get("conditional"):
-                    row["gold_if_its_conditions_held"] = row.pop("gold")
-                golds.append(g)
-            po.append(row)
-        nums = [x["prestige"] for x in po if isinstance(x["prestige"], (int, float))]
-        if nums and len(nums) == len(po):
-            # one option: its price; several: the AI picks one, so at least the cheapest
-            worst = min(worst, max(nums))
-        if golds and len(golds) == len(po) and not any(g.get("conditional") for g in golds):
-            gold_rows.append(golds)
-        r["options"] = po
-        rows.append(r)
-    out: dict = {"fires": rows}
-    if unread:
-        out["prestige"] = f"unknown: not every option read ({', '.join(unread[:3])})"
-    elif worst < 0:
-        out["prestige"] = worst
-    else:
-        out["prestige"] = 0
-        out["note"] = "the events it fires take no prestige"
-    if gold_rows:
-        # every option of a fired event takes gold: the cheapest of them is paid at least
-        amounts = [[g["gold"] for g in gs if isinstance(g.get("gold"), (int, float))] for gs in gold_rows]
-        known = [max(a) for a, gs in zip(amounts, gold_rows) if len(a) == len(gs)]
-        if known and len(known) == len(gold_rows):
-            out["gold"] = min(known)
-            out["gold_basis"] = next(g.get("basis") for gs in gold_rows for g in gs if g.get("basis"))
-        else:
-            out["gold"] = "unknown: " + next((str(g.get("unknown")) for gs in gold_rows for g in gs
-                                              if "unknown" in g), "a value computed in play")
-            rule = next((g.get("rule") for gs in gold_rows for g in gs if g.get("rule")), None)
-            if rule:
-                out["gold_basis"] = rule
-    return out
+def no_player_sees(body: Any) -> bool:
+    """A decision (its parsed body) the game shows to its own AI alone: nothing of it is told."""
+    top = {k: v for k, v in body or [] if isinstance(k, str)}
+    return any(("is_ai", "yes") in v for k, v in top.items() if k == "is_shown" and isinstance(v, list)) or (
+        top.get("is_invisible") == "yes" and isinstance(top.get("is_valid"), list)
+        and any(p in top["is_valid"] for p in (("is_ai", "yes"), ("is_available_ai_adult", "yes"))))
 
 
-def decision_ai_potential(key: Any) -> Optional[list]:
-    """The conditions of a decision's `ai_potential` block in common/decisions, one string each (the check the
-    seat's own take meets: AI_TRY_DECISION_CORE refuses "Does not fulfill ai_potential"); [] when it has none, None
-    when the file was not read."""
+def decision_unasked(key: Any) -> str:
+    """What the bridge's verdict on decision `key` leaves out, in words, "" when nothing: it compares the purse with a price
+    given in plain numbers of gold, prestige and piety only, and does not ask whether the wait since the last use has passed.
+    Its own reply cannot say so: a price given by a formula or a named value reads there as no price."""
     f = decision_file(key)
-    if f is None:
-        return None
     try:
-        body = next((v for k, v in _FL._parsed(f) if k == key and isinstance(v, list)), None)
+        body = next((v for k, v in _FL._parsed(f) if k == key and isinstance(v, list)), None) if f is not None else None
     except OSError:
-        return None
-    pot = next((v for k, v in body or [] if k == "ai_potential" and isinstance(v, list)), None)
-    out: list = []
-    for k, v in pot or []:
-        txt = _FL._flat(v) if isinstance(v, list) else str(v)
-        if not k and out and (txt in _COMPARE or out[-1].endswith(tuple(" " + c for c in _COMPARE))):
-            out[-1] += " " + txt          # `a > b` reads as three bare tokens (the reader splits on `=` only)
-        else:
-            out.append(f"{k} = {txt}" if k else txt)
-    return out
+        body = None
+    if body is None:
+        return "its price and any wait since its last use: the game's file for it was not read here"
+    if no_player_sees(body):
+        return ""
+    out = []
+    for k, v in body:
+        if k in ("cost", "minimum_cost") and not (isinstance(v, list) and all(
+                c in DECISION_CURRENCIES and isinstance(n, str) and re.fullmatch(r"\d+(\.\d+)?", n) for c, n in v)):
+            out.append("whether you can pay it (its price is worked out in play or in another coin, and was not read)")
+        elif k == "cooldown":
+            out.append("whether the wait since its last use has passed")
+    return "; ".join(dict.fromkeys(out))
 
 
-_COMPARE = ("<", ">", "<=", ">=", "!=")
+DECISION_UNREAD = "not read here: its window shows it"
+DECISION_NO_WINDOW = "no window shows this decision to a player, so nothing of it is told"
 
 
 def decision_price(key: Any, culture: Any = None, capital_culture: Any = None, monthly_income: Any = None) -> dict:
-    """What the decision `key` costs, from its cost block in common/decisions: {"prestige": -n, ...}
+    """What the decision `key` costs as its window shows it, from its cost block in common/decisions: {"prestige": -n, ...}
     for each currency the file states as a number or a plain script value, "unknown: why" for one it
     computes in play, {"free": true} when it has no cost block; convert_to_local_culture_decision from both
     cultures' pillars when they are known. {"unread": why} when the file is not found."""
     if key == CONVERT_DECISION and culture and capital_culture:
         p = convert_price(culture, capital_culture)
-        out = {"prestige": p["prestige"], "basis": p["basis"]}
-        if "multipliers" in p:
-            out["multipliers"] = p["multipliers"]
-        return out
+        return {"prestige": p["prestige"], "basis": "an estimate of the decision's price for your culture and your capital's: what else the game multiplies it by is not read"}
     f = decision_file(key)
     if f is None:
-        return {"unread": f"no file under common/decisions defines {key}" if _SE.game_dir() else
-                "the game's files were not found (CK3_GAME_DIR)"}
+        return {"unread": DECISION_UNREAD}
     try:
         body = next((v for k, v in _FL._parsed(f) if k == key and isinstance(v, list)), None)
     except OSError as e:
-        return {"unread": f"{f.name} could not be read ({type(e).__name__})"}
-    rel = f"common/decisions/{f.name}"
+        return {"unread": DECISION_UNREAD}
+    if no_player_sees(body):
+        return {"unread": DECISION_NO_WINDOW}
     cost = next((v for k, v in body or [] if k == "cost" and isinstance(v, list)), None)
-    fired = fired_events(body or [])
     if not cost:
-        if fired:
-            # (1086.02.08, 1087.11.05: isolate_family_decision priced "free (no cost
-            # block)"; its effect fires epidemic_events.0100, whose only option is -350 prestige)
-            return dict(price_fired(fired, monthly_income), basis=f"{key} has no cost block; its effect fires events ({rel})")
-        return {"free": True, "basis": f"{key} has no cost block and its effect fires no event ({rel})"}
+        return served("decision", {"free": True})
     out: dict = {}
-    if fired:
-        out["fires"] = price_fired(fired, monthly_income)["fires"]
     # a file's own constants (`@name = 250` at its top: a test run's sale_of_titles_decision)
-    consts = dict(re.findall(r"^(@[a-z0-9_]+)\s*=\s*(-?\d+(?:\.\d+)?)", f.read_text(encoding="utf-8-sig",
-                                                                               errors="replace"), re.M))
+    consts = dict(re.findall(r"^(@[a-z0-9_]+)\s*=\s*(-?\d+(?:\.\d+)?)", _GT.read(f), re.M))
     for cur, v in cost:
         if isinstance(v, str) and v in consts:
             v = consts[v]
         if cur not in DECISION_CURRENCIES and cur not in ("treasury", "treasury_or_gold", "influence", "herd"):
             continue
-        amount, how = _plain(v)
-        out[cur] = -round(amount, 2) if amount is not None else f"unknown: {how}"
-    if key == CONVERT_DECISION and isinstance(out.get("prestige"), str):
-        out["prestige"] = (f"unknown: -{CONVERT_BASE} x multipliers by your culture and your capital's "
-                           "(the capital's culture was not read)")
-    out["basis"] = f"the cost block of {key} ({rel})"
-    return out
+        amount, _how = _plain(v)
+        out[cur] = -round(amount, 2) if amount is not None else "unknown: worked out in play, and not read here"
+    return served("decision", out)
 
 
 # ── A title's creation price and where its discount comes from ─────────────────────────────
-#: k_ireland read 325 gold under Murchad and 425 under his son Brian. The game's files: the base is
-#: 00_defines.txt CREATE_TITLE_GOLD_COST by tier (kingdom 500); the discount is the sum of the creator's
+#: k_ireland read 325 gold under Murchad and 425 under his son Brian. Those were at a base of 500; 1.21.2 has 300. The game's files: the base is
+#: 00_defines.txt CREATE_TITLE_GOLD_COST by tier; the discount is the sum of the creator's
 #: title_creation_cost_mult modifiers. Murchad: ethos_courtly (irish culture, -0.15) and ducal_conquest_perk (-0.20,
 #: 00_diplomacy_1_foreign_affairs_tree_perks.txt, for a government without its own perks) = 500 x 0.65 = 325;
 #: Brian (the final save's perk list has no ducal_conquest_perk): 500 x 0.85 = 425.
@@ -736,7 +553,7 @@ def title_cost_base() -> Optional[dict]:
     p = root / "common" / "defines" / "00_defines.txt" if root else None
     if p is None or not p.is_file():
         return None
-    text = p.read_text(encoding="utf-8-sig", errors="replace")
+    text = _GT.read(p)
     m = re.search(r"CREATE_TITLE_GOLD_COST\s*=\s*\{([^}]*)\}", text)
     f = re.search(r"CREATE_TITLE_MIN_COST_FACTOR\s*=\s*([\d.]+)", text)
     if not m:
@@ -752,7 +569,7 @@ _OR_TIER_KEYS = {3: "DUCHY", 4: "KINGDOM", 5: "EMPIRE", 6: "HEGEMONY"}
 
 def title_or_tier() -> Optional[dict]:
     """{target tier: [titles of each tier 0..6 that suffice, -1 none]} from 00_defines.txt
-    CREATE_TITLE_OR_TIER_<TIER> (1.18.3.1: kingdom {-1 -1 -1 2 1 1 1}, empire {-1 -1 -1 -1 2 1 1}); None unread.
+    CREATE_TITLE_OR_TIER_<TIER> (kingdom {-1 -1 -1 2 1 1 1}, empire {-1 -1 -1 -1 2 1 1}); None unread.
     The game's rule for creating a title of that tier: hold that many titles of any one tier."""
     if _OR_TIER:
         return _OR_TIER
@@ -760,7 +577,7 @@ def title_or_tier() -> Optional[dict]:
     p = root / "common" / "defines" / "00_defines.txt" if root else None
     if p is None or not p.is_file():
         return None
-    text = p.read_text(encoding="utf-8-sig", errors="replace")
+    text = _GT.read(p)
     for tier, word in _OR_TIER_KEYS.items():
         m = re.search(rf"CREATE_TITLE_OR_TIER_{word}\s*=\s*\{{([^}}]*)\}}", text)
         if m:
@@ -779,7 +596,7 @@ def _mults_in(sub: str, field: str = CREATION_MULT) -> dict:
     d = root / "common" / sub if root else None
     if d is not None and d.is_dir():
         for f in sorted(d.glob("*.txt")):
-            if field not in f.read_text(encoding="utf-8-sig", errors="replace"):
+            if field not in _GT.read(f):
                 continue
             for k, v in _FL._parsed(f):
                 if not isinstance(v, list):
@@ -835,7 +652,7 @@ def culture_creation_mult(culture: Any) -> Optional[dict]:
 
 # ── The prestige price of raising crown authority ─────────────────────────────────────────────
 #: a pre-flight run: with no veto the AI passed crown_authority_1 for 143 prestige at Munster 1066 and for 792 at West
-#: Francia 867 (prestige 906 -> -375). The game's files (1.18.3.1): each crown_authority_N's pass_cost is
+#: Francia 867 (prestige 906 -> -375). The game's files: each crown_authority_N's pass_cost is
 #: common/script_values/00_law_values.txt increase_crown_authority_prestige_cost: increase_crown_authority_prestige_base
 #: (100) plus subrealm_size_modifier (10 a county of the ruler's realm, vassals' too, at most 900), that sum times
 #: (1 + (8 - learning) / 50, at least 0.5). Both live prices: (100 + 30) x 1.10 = 143 (3 counties, learning 3) and
@@ -846,10 +663,7 @@ CROWN_AUTHORITY_REALM_MAX = 900
 LAW_LEARNING_PIVOT = 8
 LAW_LEARNING_DIV = 50
 LAW_LEARNING_FLOOR = -0.5
-CROWN_AUTHORITY_NOT_READ = ("culture parameter cheaper_to_change_laws (halves the realm part)",
-                            "faith doctrines legalism, natural primitivism (x1.5), legal pronouncements (x0.9)",
-                            "a vassal's forced-partition contract (x1.25)", "breaking the 20-year cooldown",
-                            "character modifiers (x0.9 / x1.1)")
+CROWN_AUTHORITY_NOT_READ = "your culture, faith, contracts and modifiers can move it, and are not read here"
 
 
 def crown_authority_price(realm_counties: Any, learning: Any) -> Optional[dict]:
@@ -860,10 +674,8 @@ def crown_authority_price(realm_counties: Any, learning: Any) -> Optional[dict]:
         return None
     realm = min(CROWN_AUTHORITY_PER_COUNTY * int(realm_counties), CROWN_AUTHORITY_REALM_MAX)
     mod = max((LAW_LEARNING_PIVOT - learning) / LAW_LEARNING_DIV, LAW_LEARNING_FLOOR)
-    return {"prestige": round((CROWN_AUTHORITY_BASE + realm) * (1 + mod), 2),
-            "basis": (f"(100 + 10 x {int(realm_counties)} realm counties, at most 900) x (1 + (8 - learning "
-                      f"{learning}) / 50): common/script_values/00_law_values.txt"),
-            "not_read": list(CROWN_AUTHORITY_NOT_READ)}
+    return {"prestige": round((CROWN_AUTHORITY_BASE + realm) * (1 + mod), 2), "not_read": CROWN_AUTHORITY_NOT_READ,
+            "basis": "the law's price as its window shows it, worked out from your realm and your learning"}
 
 
 # ── What a block of script does: the effects a reply can name ────────────────────────────────────────
@@ -871,15 +683,17 @@ def crown_authority_price(realm_counties: Any, learning: Any) -> Optional[dict]:
 #: {value = X multiply = -1}; anything else is "a value computed in play".
 EFFECT_CURRENCY = {"add_gold": "gold", "add_treasury_or_gold": "gold", "remove_treasury_or_gold": "gold",
                    "remove_short_term_gold": "gold", "remove_long_term_gold": "gold",
-                   "pay_short_term_gold": "gold", "pay_long_term_gold": "gold", "add_prestige": "prestige",
+                   "pay_short_term_gold": "gold", "pay_long_term_gold": "gold", "pay_treasury_or_gold": "gold", "add_short_term_gold": "gold", "add_prestige": "prestige",
                    "add_piety": "piety", "add_legitimacy": "legitimacy", "change_county_control": "county control",
                    "add_prestige_experience": "prestige experience", "add_piety_experience": "piety experience",
                    "add_prestige_level": "prestige level", "add_piety_level": "piety level",
-                   "add_dynasty_prestige": "renown", "add_stress": "stress", "change_development_progress":
-                   "development progress", "add_dread": "dread", "add_tyranny": "tyranny"}
+                   "add_dynasty_prestige": "renown", "add_stress": "stress", "change_prosperity_progress":
+                   "prosperity progress", "change_prosperity_progress_with_overflow": "prosperity progress",
+                   "change_prosperity_level": "prosperity level", "add_popular_opinion": "popular opinion",
+                   "change_spiritual_fulfillment": "spiritual fulfillment", "add_dread": "dread", "add_tyranny": "tyranny"}
 #: The effects that take gold from the scope they run in (their value is the gold taken, a positive number)
 GOLD_TAKEN = frozenset({"remove_short_term_gold", "remove_long_term_gold", "pay_short_term_gold",
-                        "pay_long_term_gold", "remove_treasury_or_gold"})
+                        "pay_long_term_gold", "remove_treasury_or_gold", "pay_treasury_or_gold"})
 #: The effects that add a modifier for a time ({modifier, years | months | days})
 MODIFIER_EFFECTS = frozenset({"add_county_modifier", "add_character_modifier", "add_realm_modifier",
                               "add_dynasty_modifier", "add_house_modifier", "add_province_modifier"})
@@ -889,11 +703,12 @@ NAMED_EFFECTS = frozenset({"add_trait", "remove_trait", "destroy_title", "change
                            "resolve_title_and_vassal_change", "becomes_independent", "change_liege",
                            "remove_claim", "add_unpressed_claim", "add_pressed_claim", "add_realm_law",
                            "add_realm_law_skip_effects", "imprison", "release_from_prison", "death",
-                           "set_character_faith", "set_character_faith_with_conversion", "excommunicate_character",
+                           "set_character_faith", "set_character_rite", "set_county_rite", "set_character_faith_with_conversion", "excommunicate_character",
                            "faction_start_war", "destroy_faction", "start_war", "end_war", "use_hook", "add_hook",
-                           "stress_impact", "add_opinion", "reverse_add_opinion"})
+                           "stress_impact", "stress_and_fulfillment_impact", "add_opinion", "reverse_add_opinion"})
 #: Blocks that run their effects where they stand (not a scope change); `show_as_tooltip` only shows them
-EFFECT_SAME_SCOPE = frozenset({"hidden_effect", "custom_tooltip", "custom_description", "custom_label"})
+EFFECT_SAME_SCOPE = frozenset({"hidden_effect", "hidden_effect_new_object", "custom_tooltip", "custom_description",
+                               "custom_description_no_bullet", "custom_label"})
 #: Blocks read as conditions or text, never as effects
 EFFECT_SKIP = frozenset({"limit", "trigger", "ai_chance", "name", "show_as_tooltip", "alternative_limit",
                          "desc", "text", "flavor", "is_valid", "is_shown", "weight", "modifier", "set_variable",
@@ -911,7 +726,9 @@ _MODIFIERS: dict = {}
 
 
 def modifier_does(name: Any) -> Optional[dict]:
-    """{field: value} of a modifier's block in common/modifiers (its numbers as they stand), None unread."""
+    """{field: value} of a modifier's block in common/modifiers (its numbers as they stand), None unread. What it does to
+    how the game's AI decides (ai_war_chance) is not among them, and a change of health is in the words the game prints for it
+    (parity_reads.HEALTH_CHANGE_WORDS); {} for one the game marks to hide what it does (hide_effects)."""
     if not isinstance(name, str) or not name:
         return None
     if not _MODIFIERS:
@@ -931,7 +748,16 @@ def modifier_does(name: Any) -> Optional[dict]:
     body = _MODIFIERS.get(name)
     if body is None:
         return None
-    return {k: v for k, v in body if isinstance(v, str) and k not in ("icon", "stacking", "scale")}
+    if ("hide_effects", "yes") in body:
+        return {}
+    return {k: health_change(v) if k in _pr.HEALTH_MODIFIERS else v for k, v in body
+            if isinstance(v, str) and k not in ("icon", "stacking", "scale") and not k.startswith("ai_")}
+
+
+def health_change(v: Any) -> str:
+    """A modifier's health as its tooltip prints it: one of the game's words, never the number or the script's name for it."""
+    n = effect_value(v)[0]
+    return _pr.health_change_words(n) if n is not None else "a change of health its window words, not read here"
 
 
 def effect_value(v: Any) -> tuple:
@@ -1050,7 +876,7 @@ def _new_chain() -> int:
 def read_effects(node: list, where: str = "you", conditional: bool = False, ran: Optional[set] = None,
                  _out: Optional[dict] = None, _depth: int = 0, _via: Optional[str] = None,
                  _cond_text: Optional[str] = None, effects: Optional[dict] = None, _path: tuple = (),
-                 _tooltip: bool = False) -> dict:
+                 _tooltip: bool = False, _hidden: bool = False) -> dict:
     """What a block of effects does, read from the script itself: {"rows": [{effect, where, amount | value,
     conditional, when?, via?, modifier?, for?, modifier_does?}], "not_read": [effects it could not read]}.
     `where` is the subject the block runs on ("you" for an event's option); a scope change (scope:x = {...},
@@ -1060,7 +886,8 @@ def read_effects(node: list, where: str = "you", conditional: bool = False, ran:
     the chains of if / else_if / else (one of them runs) and other conditional blocks it sits in, as (chain, branch)
     pairs, and `_chains` the chains that end in an `else` (branch_totals reads them). An event or an on_action the
     block fires is a row (trigger_event); what the option's tooltip shows done another way (a faction's war, a title
-    changed) is a row with `shown_in_tooltip`."""
+    changed) is a row with `shown_in_tooltip`. A row in a hidden_effect block, which the game leaves out of its own
+    tooltip, carries `_hidden`."""
     out = _out if _out is not None else {"rows": [], "not_read": [], "_chains": set()}
     out.setdefault("_chains", set())
     eff = effects if effects is not None else (_scripted_effects() or {})
@@ -1076,11 +903,14 @@ def read_effects(node: list, where: str = "you", conditional: bool = False, ran:
             row["_branch"] = _path
         if _tooltip:
             row["shown_in_tooltip"] = True
+        if _hidden:
+            row["_hidden"] = True
         out["rows"].append(row)
 
     for k, v in node:
-        if len(out["rows"]) >= EFFECTS_MAX_ROWS:
-            break
+        if sum(not (r.get("_hidden") or r.get("conditional") or r["effect"] == "trigger_event")
+               for r in out["rows"]) >= EFFECTS_MAX_ROWS:
+            break                                    # a row that is not told takes no room: what is told does not depend on it
         if not isinstance(k, str) or k in EFFECT_SKIP and k != "show_as_tooltip":
             if k not in ("else_if", "else"):
                 chain = None if k not in ("limit", "trigger") else chain
@@ -1092,7 +922,7 @@ def read_effects(node: list, where: str = "you", conditional: bool = False, ran:
             chain_here = chain
         if k in EFFECT_CURRENCY and not _tooltip:
             n, text = effect_value(v if not isinstance(v, list) or k not in GOLD_TAKEN
-                                   else next((x for kk, x in v if kk == "gold"), v))
+                                   else next((x for kk, x in v if kk in ("gold", "value")), v))
             if k in GOLD_TAKEN and n is not None:
                 n = -abs(n)
             row = {"effect": k, "moves": EFFECT_CURRENCY[k], "where": where,
@@ -1128,9 +958,10 @@ def read_effects(node: list, where: str = "you", conditional: bool = False, ran:
                  **({"value": v} if isinstance(v, str) else {})})
         elif k == "show_as_tooltip" and isinstance(v, list):
             # The tooltip names what the game does another way (its on_action, the engine): named, never priced
-            read_effects(v, where, conditional, ran, out, _depth, _via, _cond_text, eff, _path, True)
+            read_effects(v, where, conditional, ran, out, _depth, _via, _cond_text, eff, _path, True, _hidden)
         elif k in EFFECT_SAME_SCOPE and isinstance(v, list):
-            read_effects(v, where, conditional, ran, out, _depth, _via, _cond_text, eff, _path, _tooltip)
+            # The game's tooltip gives a custom block's text in place of the effects in it
+            read_effects(v, where, conditional, ran, out, _depth, _via, _cond_text, eff, _path, _tooltip, True)
         elif k in EFFECT_COND and isinstance(v, list):
             lim = next((x for kk, x in v if kk == "limit" and isinstance(x, list)), None)
             if k == "else":
@@ -1147,7 +978,7 @@ def read_effects(node: list, where: str = "you", conditional: bool = False, ran:
                 out["_chains"].add(link[0])
             read_effects(v, where, conditional or not sure, ran, out, _depth, _via,
                          _cond_text if sure else text, eff, _path if sure else _path + ((link[0], link[1]),),
-                         _tooltip)
+                         _tooltip, _hidden)
             prev_limit = text if k in ("if", "else_if") else None
             chain = link if k in ("if", "else_if") else None
             continue
@@ -1168,19 +999,19 @@ def read_effects(node: list, where: str = "you", conditional: bool = False, ran:
                 add(row)
         elif k == "send_interface_message" or k.startswith("save_"):
             if k == "send_interface_message" and isinstance(v, list):
-                read_effects(v, where, conditional, ran, out, _depth, _via, _cond_text, eff, _path, _tooltip)
+                read_effects(v, where, conditional, ran, out, _depth, _via, _cond_text, eff, _path, _tooltip, _hidden)
         elif k in eff and _depth < EFFECTS_MAX_DEPTH and (v == "yes" or isinstance(v, list)):
             params = {kk: x for kk, x in v if isinstance(kk, str) and isinstance(x, str)} \
                 if isinstance(v, list) else {}
             read_effects(_subst(eff[k], params), where, conditional, ran, out, _depth + 1, _via or k, _cond_text,
-                         eff, _path, _tooltip)
+                         eff, _path, _tooltip, _hidden)
         elif isinstance(v, list):
             # A scope change: the block's effects run on another subject
             sub = (where if k in SELF_SCOPES else k if where == "you" or k.startswith("scope:")
                    else f"{where} > {k}")
-            read_effects(v, sub, conditional, ran, out, _depth, _via, _cond_text, eff, _path, _tooltip)
+            read_effects(v, sub, conditional, ran, out, _depth, _via, _cond_text, eff, _path, _tooltip, _hidden)
         elif isinstance(v, str) and v == "yes" and _depth < EFFECTS_MAX_DEPTH and len(out["not_read"]) < 12 \
-                and k not in out["not_read"] and not _tooltip:
+                and k not in out["not_read"] and not _tooltip and not _hidden:
             out["not_read"].append(k)
         prev_limit = None
     return out
@@ -1272,7 +1103,7 @@ def conditional_price(rows: list, chains: Any) -> dict:
 def option_effects_read(event: Any, option: Any) -> Optional[dict]:
     """What `option` of `event` does to the ruler who answers it and to whom else, from the event's file and the
     scripted effects it calls (read_effects); None when the files do not say (the event or the option not found)."""
-    if not isinstance(event, str) or not isinstance(option, (str, int)) or isinstance(option, bool):
+    if _twins.is_twin(event) or not isinstance(event, str) or not isinstance(option, (str, int)) or isinstance(option, bool):
         return None
     found, where = _SE.event_in_files(event)
     root = _SE.game_dir()
@@ -1341,11 +1172,11 @@ def _fired_elsewhere(event: str) -> list:
             if not d.is_dir():
                 continue
             for f in sorted(d.rglob("*.txt")):
-                rel = str(f.relative_to(root))
+                rel = f.relative_to(root).as_posix()
                 if rel.startswith("common/character_interactions"):
                     continue
                 try:
-                    text = f.read_text(encoding="utf-8-sig", errors="replace")
+                    text = _GT.read(f)
                 except OSError:
                     continue
                 for m in pat.finditer(text):
@@ -1372,7 +1203,7 @@ def letter_senders(event: Any) -> Optional[dict]:
     via: set = set()
     try:
         for f in sorted(d.glob("*.txt")):
-            text = f.read_text(encoding="utf-8-sig", errors="replace")
+            text = _GT.read(f)
             if event not in text and not any(n in text for n in firing):
                 continue
             for name, body in _FL._parsed(f):
@@ -1390,7 +1221,7 @@ def letter_senders(event: Any) -> Optional[dict]:
                         continue
                     through = [k for k, b in path if k in eff and b is eff.get(k)]
                     via.update(through)
-                    senders.append({"interaction": name, "block": blk, "to": to, "file": str(f.relative_to(root)),
+                    senders.append({"interaction": name, "block": blk, "to": to, "file": f.relative_to(root).as_posix(),
                                     "_body": v, "_ran": {id(b) for _k, b in path},
                                     **({"_via": through[0]} if through else {})})
     except OSError:
@@ -1401,7 +1232,7 @@ def letter_senders(event: Any) -> Optional[dict]:
         homes = set()
         for f in sorted((root / "common" / "scripted_effects").glob("*.txt")):
             if any(k in via for k, _v in _FL._parsed(f)):
-                homes.add(str(f.relative_to(root)))
+                homes.add(f.relative_to(root).as_posix())
         elsewhere = [e for e in elsewhere if e not in homes]
     return {"senders": senders, "elsewhere": elsewhere}
 
@@ -1434,7 +1265,7 @@ def interaction_letter(event: Any) -> Optional[dict]:
     `elsewhere` the other files: the letter then does not show which ran. None when no interaction sends it or the
     files are not readable. The receipt of the letter is the record that the interaction ran (when only one sends
     it): the letter goes out in the same block as its charges."""
-    if not isinstance(event, str) or not event:
+    if _twins.is_twin(event) or not isinstance(event, str) or not event:
         return None
     if event in _LETTERS:
         return _LETTERS[event]
@@ -1463,41 +1294,21 @@ def interaction_letter(event: Any) -> Optional[dict]:
 
 
 def _charge_of(li: dict, currency: str, event: str) -> Optional[dict]:
-    rows = [r for r in li["rows"] if r.get("moves") == currency]
+    """What the act that sent the letter charges at every use, as its own window names it: nothing of a hidden block, and
+    no amount of a branch."""
+    rows = [r for r in li["rows"] if r.get("moves") == currency and not r.get("_hidden")]
     if not rows:
         return None
     sure = [r["amount"] for r in rows if not r["conditional"] and isinstance(r.get("amount"), (int, float))]
-    cond = [r for r in rows if r["conditional"] and isinstance(r.get("amount"), (int, float))]
-    out = {"interaction": li["interaction"], "block": li["block"], "file": li["file"],
-           "basis": (f"{li['interaction']} {li['block']} ({li['file']}): "
-                     + ", ".join(f"{r['effect']} = " + (f"{r['value']} ({r['amount']:g})" if "value" in r and "amount"
-                                                         in r else str(r.get("amount", r.get("value"))))
-                                 + (f" (in {r['via']})" if r.get("via") else "")
-                                 + (" if its condition held" if r["conditional"] else "") for r in rows)
-                     + f"; the same block sends {event}")}
-    if sure:
-        out["amount"] = round(sum(sure), 2)
-    if cond:
-        cp = conditional_price(cond, li.get("_chains"))
-        out.update(cp)
-        if "one_of" in cp or "range" in cp:
-            out["basis"] += ("; the conditional ones are branches of one if / else_if chain (exactly one of them "
-                             "runs): "
-                             + ("one of " + ", ".join(f"{x:g}" for x in cp["one_of"]) if "one_of" in cp else
-                                f"from {cp['range'][0]:g} to {cp['range'][1]:g}"))
-    unread = [r.get("value") for r in rows if "amount" not in r]
-    if unread:
-        out["unread_values"] = unread
-    return out
+    return served("letter", {"interaction": li["interaction"], "block": li["block"],
+                             **({"amount": round(sum(sure), 2)} if sure else {})})
 
 
 def letter_charge(event: Any, currency: str, interaction: Optional[str] = None) -> Optional[dict]:
-    """{interaction, block, amount (the sum of the sure rows), if_its_conditions_held (the conditional ones: the
-    largest charge their branches can come to), one_of (the totals exclusive branches can come to), basis} of
-    `currency` the letter's interaction charged the character it was sent to; None when no interaction sends the
-    letter or its block moves none of that currency on him. When several places send the letter (`one_of`), the
-    charge is that of `interaction` when the caller names the one that ran (an act of the seat's), else no amount
-    stands: `one_of` names the senders and `elsewhere` the other files that fire it."""
+    """{interaction, block, amount} of `currency` the letter's interaction charged the character it was sent to (the rows
+    its window names whatever the moment); None when no interaction sends the letter or its block moves none of that currency
+    on him. {interaction, block, senders: true} and no amount when several places send the letter and the caller does not
+    name the one that ran (an act of the seat's)."""
     li = interaction_letter(event)
     if not li:
         return None
@@ -1508,20 +1319,7 @@ def letter_charge(event: Any, currency: str, interaction: Optional[str] = None) 
         charges = [c for c in (_charge_of(x, currency, event) for x in li.get("senders") or []) if c]
         if not charges:
             return None
-        out = dict(charges[0])
-        out.pop("amount", None)
-        out.pop("if_its_conditions_held", None)
-        out.pop("one_of", None)
-        out.pop("range", None)
-        out["senders"] = li["one_of"]
-        if li.get("elsewhere"):
-            out["elsewhere"] = li["elsewhere"]
-            out["elsewhere_count"] = li.get("elsewhere_count")
-        out["basis"] = (f"{event} is sent by one of: {', '.join(li['one_of'])}"
-                        + (f"; the game's script also fires it from {li.get('elsewhere_count')} other files "
-                           f"({', '.join(li['elsewhere'][:3])})" if li.get("elsewhere") else "")
-                        + ": which one ran is not read, so no charge is counted; " + charges[0]["basis"])
-        return out
+        return served("letter", {"interaction": charges[0]["interaction"], "block": charges[0]["block"], "senders": True})
     return _charge_of(li, currency, event)
 
 
@@ -1531,7 +1329,7 @@ _LAWS: dict = {}
 
 def law_pass_cost(law: Any) -> Optional[dict]:
     """What passing realm law `law` costs, from its block in common/laws: {"prestige": -n (and other currencies)
-    for amounts the file states, "unknown": {currency: why} for a computed one, "basis"}; {"none": true, "basis"}
+    for amounts the file states, "unknown": true for a computed one}; {"none": true}
     when the law has no pass_cost block (it costs nothing to pass: the game also switches some laws itself, by their
     can_keep / should_start_with). None when no file defines it or the files are not readable."""
     if not isinstance(law, str) or not law:
@@ -1545,23 +1343,20 @@ def law_pass_cost(law: Any) -> Optional[dict]:
         idx = {}
         try:
             for f in sorted(d.glob("*.txt")):
-                for gk, gv in _FL._parsed(f):
-                    if not isinstance(gv, list):
-                        continue
-                    for lk, lv in gv:
-                        if isinstance(lk, str) and isinstance(lv, list) and lk not in ("default", "flag"):
-                            idx.setdefault(lk, (lv, gk, str(f.relative_to(root))))
+                for lk, lv in _FL._parsed(f):
+                    # the laws stand side by side, each naming its group (the groups are in common/law_groups)
+                    if isinstance(lk, str) and isinstance(lv, list) and any(k == "law_group_type" for k, _v in lv):
+                        idx.setdefault(lk, lv)
         except OSError:
             return None
         _LAWS[str(root)] = idx
-    got = idx.get(law)
-    if got is None:
+    body = idx.get(law)
+    if body is None:
         return None
-    body, group, rel = got
     pc = next((v for k, v in body if k == "pass_cost" and isinstance(v, list)), None)
     if pc is None:
-        return {"none": True, "basis": f"{law} ({group}, {rel}) has no pass_cost block: passing it costs nothing"}
-    out: dict = {"basis": f"the pass_cost block of {law} ({group}, {rel})"}
+        return served("law", {"none": True})
+    out: dict = {}
     for cur, v in pc:
         if cur not in ("prestige", "piety", "gold", "influence"):
             continue
@@ -1570,13 +1365,13 @@ def law_pass_cost(law: Any) -> Optional[dict]:
             # `prestige = { add = X }`: its steps from 0
             adds = [x for k, x in v if k == "add" and isinstance(x, str)]
             blk = adds[0] if len(adds) == 1 and len(v) == 1 else v
-        n, text = effect_value(blk)
+        n, _text = effect_value(blk)
         if n is not None:
-            out[cur] = -round(abs(n), 2)
+            if n:
+                out[cur] = -round(abs(n), 2)
         else:
-            out.setdefault("unknown", {})[cur] = text if text != "a value computed in play" else (
-                "a value computed in play (" + _FL._flat(v)[:120] + ")")
-    return out
+            out["unknown"] = True               # worked out in play: the law's window shows it
+    return served("law", out)
 
 
 # ── A war's end in prestige, by its casus belli's file ───────────────────────────────────────────
@@ -1589,8 +1384,6 @@ CB_FAME_EFFECTS = ("modify_all_participants_fame_values", "modify_all_participan
 CB_FAME_LIMIT = 1000
 #: The base some casus belli take from the engine (setup_claim_cb, setup_de_jure_cb), which no file gives
 CB_ENGINE_FACTOR = "scope:cb_prestige_factor"
-CB_FACTOR_UNREAD = ("cb_prestige_factor: the engine's setup_claim_cb / setup_de_jure_cb sets it for each war (no file "
-                    "gives it, and no read of this bridge does)")
 _CB_BODIES: dict = {}
 
 
@@ -1607,7 +1400,7 @@ def cb_body(cb: Any) -> Optional[tuple]:
             for f in sorted(d.glob("*.txt")):
                 for k, v in _FL._parsed(f):
                     if isinstance(k, str) and isinstance(v, list):
-                        _CB_BODIES.setdefault(k, (v, str(f.relative_to(root))))
+                        _CB_BODIES.setdefault(k, (v, f.relative_to(root).as_posix()))
         except OSError:
             _CB_BODIES.clear()
             return None
@@ -1617,112 +1410,44 @@ def cb_body(cb: Any) -> Optional[tuple]:
 
 def cb_end_prestige(cb: Any, outcome: Any, side: Any) -> Optional[dict]:
     """What a war of casus belli `cb` ending in `outcome` (attacker_victory | defender_victory | white_peace) does to
-    the prestige of its leader on `side` (attacker | defender), read from the casus belli's block for that ending:
-    {"prestige": the sum when every part is a number, "parts": [...], "rule": the words when a part is the engine's
-    factor, "not_read": [...], "file"}. A winning attacker's share of the fame effects is prestige experience and
-    counts 0. None when the file or the block is not found."""
+    the prestige of its leader on `side` (attacker | defender), as the war's window names it: {"prestige": the sum when every
+    part is a number}, {"rule": true} when a part is worked out for each war, {} when neither can be said. A winning
+    attacker's share of the fame effects is prestige experience and counts 0. None when the file or the block is not found."""
     got = cb_body(cb)
     blk_name = CB_END_BLOCK.get(str(outcome or ""))
     if got is None or blk_name is None or side not in ("attacker", "defender"):
         return None
-    body, rel = got
-    blk = next((v for k, v in body if k == blk_name and isinstance(v, list)), None)
+    blk = next((v for k, v in got[0] if k == blk_name and isinstance(v, list)), None)
     if blk is None:
         return None
     me = f"scope:{side}"
-    parts: list = []
-    rule: list = []
+    sure: list = []
     for k, v in blk:
         if k not in CB_FAME_EFFECTS or not isinstance(v, list):
             continue
         p = {kk: x for kk, x in v if isinstance(kk, str) and isinstance(x, str)}
-        piety = p.get("IS_RELIGIOUS_WAR") == "yes"
+        if p.get("IS_RELIGIOUS_WAR") == "yes":
+            continue                                    # piety
         if p.get("LOSER") == me:
-            scale, sign, kind = p.get("LOSER_FAME_SCALE"), -1, "piety" if piety else "prestige"
-        elif p.get("WINNER") == me:
+            scale, sign = p.get("LOSER_FAME_SCALE"), -1
+        elif p.get("WINNER") == me and side == "defender":
             scale, sign = p.get("WINNER_FAME_SCALE"), 1
-            kind = (("piety" if piety else "prestige") + " experience") if side == "attacker" else (
-                "piety" if piety else "prestige")
         else:
             continue
-        sn, st = effect_value(scale)
-        part = {"via": k, "moves": kind, "scale": sn if sn is not None else st, "base": p.get("FAME_BASE")}
         if p.get("FAME_BASE") == CB_ENGINE_FACTOR:
-            part["amount"] = f"{sn:g} x the war's prestige factor" if sn is not None else "the war's prestige factor"
-            if kind == "prestige":
-                rule.append(f"{sn:g} x the war's prestige factor, {'at least' if sign < 0 else 'at most'} "
-                            f"{sign * CB_FAME_LIMIT}" if sn is not None else "a multiple of the war's prestige factor")
-        else:
-            bn, _bt = effect_value(p.get("FAME_BASE"))
-            if bn is not None and sn is not None:
-                n = bn * sn
-                part["amount"] = round(max(n, -CB_FAME_LIMIT) if sign < 0 else min(n, CB_FAME_LIMIT), 2)
-            else:
-                part["amount"] = "a value computed in play"
-        parts.append(part)
+            return served("war_end", {"rule": True})
+        sn, bn = effect_value(scale)[0], effect_value(p.get("FAME_BASE"))[0]
+        if bn is None or sn is None:
+            return {}
+        sure.append(max(bn * sn, -CB_FAME_LIMIT) if sign < 0 else min(bn * sn, CB_FAME_LIMIT))
     rest = [(k, v) for k, v in blk if k not in CB_FAME_EFFECTS and not str(k).startswith("modify_allies")]
-    got_rows = read_effects(rest, where="the war")
-    for r in got_rows["rows"]:
-        if r.get("where") == me and r.get("moves") == "prestige" and "prestige factor" in str(r.get("value")) \
-                and not r["conditional"]:
-            rule.append(r["value"])
-        if r.get("where") == me and r.get("moves") in ("prestige", "piety"):
-            parts.append({"via": r.get("via") or r["effect"], "moves": r["moves"],
-                          "amount": r.get("amount", r.get("value")), "conditional": r["conditional"],
-                          **({"when": r["when"]} if r.get("when") else {})})
-    out: dict = {"file": f"{rel} {cb} {blk_name}", "parts": parts}
-    sure = [x["amount"] for x in parts if x["moves"] == "prestige" and not x.get("conditional")]
-    if sure and all(isinstance(a, (int, float)) for a in sure):
-        out["prestige"] = round(sum(sure), 2)
-    elif not sure:
-        out["prestige"] = 0
-    if rule:
-        out["rule"] = "; ".join(rule)
-        out["not_read"] = [CB_FACTOR_UNREAD]
-    return out
+    for r in read_effects(rest, where="the war")["rows"]:
+        if r.get("where") == me and r.get("moves") == "prestige" and not r["conditional"] and not r.get("_hidden"):
+            if not isinstance(r.get("amount"), (int, float)):
+                return served("war_end", {"rule": True} if "prestige factor" in str(r.get("value")) else {})
+            sure.append(r["amount"])
+    return served("war_end", {"prestige": round(sum(sure), 2) if sure else 0})
 
 
 #: The rows an option's effects block names in a reply, at most
 OPTION_EFFECT_ROWS = 10
-OPTION_EFFECTS_NOTE = ("each effect as the option's script and the scripted effects it calls set it: on you, or on "
-                       "the scope named (each county of a faction, the faction); `when` is the condition of a branch "
-                       "(it applies only when that holds); `not_read` names the effects whose result the files do "
-                       "not give (they run in the engine)")
-
-
-#: What a row read from the option's tooltip means
-TOOLTIP_NOTE = ("shown_in_tooltip: the option's tooltip (show_as_tooltip) names this effect and the game does it "
-                "another way (an on_action the option fires, the engine): it happens, it is not run by this block")
-
-
-def option_effects_brief(event: Any, option: Any) -> dict:
-    """The effects of `option` of `event` for a reply: {"effects": [compact rows], "not_read": [...], "file"}, or
-    {"unread": why} when the files do not say. Fact only: what the option does, read from the files."""
-    got = option_effects_read(event, option)
-    if got is None:
-        found, where = _SE.event_in_files(event) if isinstance(event, str) else (None, "")
-        return {"unread": (where or "the game's event files are not readable here") if found is None else
-                f"{option} is not an option of {event} in its file" if found else f"no file defines {event}"}
-    rows = []
-    # what the option does first; the events it fires (a letter to another, its on_action) after
-    ordered = ([r for r in got["rows"] if r["effect"] != "trigger_event"]
-               + [r for r in got["rows"] if r["effect"] == "trigger_event"])
-    for r in ordered[:OPTION_EFFECT_ROWS]:
-        x = {"effect": r["effect"], "on": r["where"]}
-        for k in ("amount", "value", "with", "modifier", "for", "modifier_does", "paid_to", "on_action",
-                  "on_action_events", "shown_in_tooltip", "when"):
-            if k in r:
-                x[k] = r[k]
-        if r.get("conditional") and "when" not in x:
-            x["when"] = "inside a branch or a chance"
-        rows.append(x)
-    out = {"file": got["file"], "effects": rows}
-    if any(r.get("shown_in_tooltip") for r in rows):
-        out["shown_in_tooltip"] = TOOLTIP_NOTE
-    if len(got["rows"]) > OPTION_EFFECT_ROWS:
-        out["effects_cut"] = f"{len(got['rows']) - OPTION_EFFECT_ROWS} more effect rows not shown"
-    if got["not_read"]:
-        out["not_read"] = got["not_read"]
-    if not rows and not got["not_read"]:
-        out["effects"] = "none: the option changes nothing the files name"
-    return out

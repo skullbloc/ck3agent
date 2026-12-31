@@ -7,7 +7,8 @@
 | [stb_image](https://github.com/nothings/stb) | 2.30 | MIT or public domain (dual) | `bridge/third_party/stb_image.h` (optional `ck3mapgen` tool only) |
 | [mcp](https://pypi.org/project/mcp/) (Python SDK) | ≥1.2 | MIT | Python dependency |
 | [pydantic](https://pypi.org/project/pydantic/) | ≥2 | MIT | Python dependency |
-| Python dependency closure (bundled wheels) | resolved at release time; `wheels/SHA256SUMS` in the tarball lists them | MIT, BSD-3-Clause, Apache-2.0, MPL-2.0 (certifi), PSF-2.0 (typing-extensions) | `wheels/` in the release tarball; each wheel's `*.dist-info/` carries its own license text |
+| Microsoft C/C++ runtime and standard library | the xwin copy of the Visual Studio 2022 libraries | Microsoft Visual Studio terms (distributable code); the STL is Apache-2.0 WITH LLVM-exception | linked into `msacm32.dll`, not in this repository |
+| Python dependency closure (bundled wheels) | resolved at release time; `wheels/SHA256SUMS` in the tarball and `SHA256SUMS` in the Windows zip list them | MIT, MIT-0 (cffi), BSD-3-Clause, Apache-2.0, MPL-2.0 (certifi), PSF-2.0 (typing-extensions, pywin32), Scintilla (in pywin32) | `wheels/` in the release tarball and the Windows zip; each wheel's `*.dist-info/` carries its own license text |
 
 Each vendored directory also carries its own `LICENSE`.
 

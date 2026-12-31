@@ -5,7 +5,7 @@
 // BuildID e61ff264...), WAR_DB = *(base+0x0bed8888), table *(db+0x20), capacity
 // *(db+0x2c) = 1024; every slot whose war+0x08 low-24 equals the slot and whose
 // war+0x2F8 (IS_ENDED) is 0 — the ten active wars — with war+0x228
-// (PRIMARY_ATK_REF) low-24. Read 2026-11-04 with re/coredump/core_reader.py.
+// (PRIMARY_ATK_REF) low-24. Read 2026-11-04 from a core dump.
 // The dump's controlled ruler 14859 is primary attacker in wars 3 and 4.
 //
 // Built twice: plain (must pass) and with -DWAR_SCOPE_PREFIX_CONTROL, the

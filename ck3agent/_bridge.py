@@ -476,7 +476,7 @@ def handshake_report(sock: str) -> bool:
 def handshake_check(sock: str) -> tuple[bool, str]:
     """Print the handshake lines; return (ok, session_state). The state matters:
     `dormant` means the bridge answers but the game is still loading or on the
-    menu, and doctor used to print "Ready" over it (persona test 2026-10-18)."""
+    menu, and doctor used to print "Ready" over it (seen in a played session)."""
     bootstrap_server()
     from bridge_client import HandshakeRefused  # noqa
     try:

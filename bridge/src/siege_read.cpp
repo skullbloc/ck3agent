@@ -10,6 +10,7 @@
 #include "bridge.h"
 #include "ck3_offsets.h"
 #include "action_dispatch_internal.h"
+#include "read_gaps.h"
 #include "siege_read.h"
 
 #include <cstdint>
@@ -20,7 +21,8 @@ int32_t army_men_and_tier(uintptr_t army, int* siege_tier_out) {
     if (siege_tier_out) *siege_tier_out = 0;
     uintptr_t reg_vec = safe_read<uintptr_t>(army + ck3::army_obj::REG_VEC);
     int32_t reg_count = safe_read<int32_t>(army + ck3::army_obj::REG_COUNT);
-    if (!reg_vec || reg_count <= 0 || reg_count > 5000) return 0;
+    reg_count = read_gaps::list(reg_vec && is_mapped(reg_vec), reg_count, 5000, "an army's regiments");
+    if (reg_count <= 0) return 0;
     int32_t men = 0;
     int tier = 0;
     for (int32_t j = 0; j < reg_count; ++j) {
@@ -49,9 +51,9 @@ int garrison_men(uintptr_t prov) {
     uintptr_t reg = ad_db_lookup(ck3::globals::REGIMENT_DB, gid);
     if (!reg || safe_read<uint32_t>(reg + ::regiment::ID) != gid) return -1;
     uintptr_t chunk = reg + ::regiment::CHUNK_BASE;
-    int32_t allocated = safe_read<int32_t>(chunk + 0x00);
-    int32_t current   = safe_read<int32_t>(chunk + 0x04);
-    int32_t status    = safe_read<int32_t>(chunk + 0x18);
+    int32_t allocated = safe_read<int32_t>(chunk + ::maa_chunk::ALLOCATED_COUNT);
+    int32_t current   = safe_read<int32_t>(chunk + ::maa_chunk::CURRENT_COUNT);
+    int32_t status    = safe_read<int32_t>(chunk + ::maa_chunk::STATUS_FLAG);
     return (status != 3 || current != 0) ? current : allocated;
 }
 
@@ -84,7 +86,7 @@ bool read_siege(uintptr_t siege, siege_view::Reads* out) {
     // The armies on the holding (province::UNIT_IDS: owner-link ids of the map units there).
     uintptr_t ids = safe_read<uintptr_t>(prov + ck3::province::UNIT_IDS);
     int32_t n = safe_read<int32_t>(prov + ck3::province::UNIT_COUNT);
-    if (n < 0 || n > 256) n = 0;
+    n = read_gaps::list(ids && is_mapped(ids), n, 256, "the armies on the holding");
     int men = 0, tier = 0;
     for (int32_t i = 0; ids && i < n; ++i) {
         uint32_t lid = safe_read<uint32_t>(ids + static_cast<uintptr_t>(i) * 4);

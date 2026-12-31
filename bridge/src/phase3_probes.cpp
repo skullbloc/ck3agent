@@ -24,6 +24,7 @@
 #include "ck3_offsets.h"
 
 #include <iterator>
+#include <cinttypes>
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -105,7 +106,7 @@ static uintptr_t resolve_pending_manager_singleton() {
     while (fgets(line, sizeof(line), f)) {
         uintptr_t start, end;
         char perms[8] = {};
-        int n = sscanf(line, "%lx-%lx %7s", &start, &end, perms);
+        int n = sscanf(line, "%" SCNxPTR "-%" SCNxPTR " %7s", &start, &end, perms);
         if (n < 3) continue;
         if (perms[0] != 'r' || perms[1] != 'w') continue;
 
@@ -163,11 +164,11 @@ static uintptr_t resolve_pending_manager_singleton() {
                             stats.rejected_bad_dbref++;
                         } else {
                             found = candidate;
-                            ADLOG("phase3_probes: resolved pending_mgr singleton at 0x%lx "
-                                  "(region %lx-%lx, scanned %lu regions / %lu MB)\n",
+                            ADLOG("phase3_probes: resolved pending_mgr singleton at 0x%" PRIxPTR " "
+                                  "(region %" PRIxPTR "-%" PRIxPTR ", scanned %" PRIu64 " regions / %" PRIu64 " MB)\n",
                                   candidate, start, end,
-                                  (unsigned long)stats.regions_scanned,
-                                  (unsigned long)(stats.bytes_scanned / (1024 * 1024)));
+                                  (uint64_t)stats.regions_scanned,
+                                  (uint64_t)(stats.bytes_scanned / (1024 * 1024)));
                             break;
                         }
                     }
@@ -265,11 +266,11 @@ static std::vector<WarSlotInfo> enumerate_war_db() {
         info.slot_index = idx;
         info.war_ptr = wp;
         // Primary attacker/defender/CB refs §3
-        info.attacker_id = safe_read<uint32_t>(wp + 0x228) & 0xFFFFFF;
-        info.defender_id = safe_read<uint32_t>(wp + 0x22C) & 0xFFFFFF;
-        info.cb_type_ref = safe_read<uint32_t>(wp + 0xA0);
+        info.attacker_id = safe_read<uint32_t>(wp + ck3::war_obj::PRIMARY_ATK_REF) & 0xFFFFFF;
+        info.defender_id = safe_read<uint32_t>(wp + ck3::war_obj::PRIMARY_DEF_REF) & 0xFFFFFF;
+        info.cb_type_ref = safe_read<uint32_t>(wp + ck3::war_obj::CB_TYPE_REF);
         info.cb_type = war_cb_type_name(wp);   // the one read of a war's CB name
-        info.start_date  = safe_read<int32_t>(wp + 0x80);
+        info.start_date  = safe_read<int32_t>(wp + ck3::war_obj::START_DATE_RAW);
         info.is_ended    = safe_read<uint8_t>(wp + ck3::war_obj::IS_ENDED) != 0;
         out.push_back(info);
     }

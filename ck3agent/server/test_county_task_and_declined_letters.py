@@ -97,8 +97,8 @@ def test_d1_the_listing_blocks_a_county_the_rulers_close_family_holds():
     res = env["result"]
     (lein,) = [r for r in res["unavailable"] if r["title_id"] == C_LEINSTER]
     assert lein["blocked"]["gate"] == "target_ineligible" and "do_call" not in lein
-    # Live: the rule the game holds (a living parent's county; its verdict unread in this stub)
-    assert "your parent" in lein["blocked"]["summary"] and "claim" in lein["blocked"]["summary"]
+    # the game's verdict is unread in this stub: the toolkit holds the task back, and says it is the toolkit
+    assert "your parent" in lein["blocked"]["summary"] and "the toolkit holds the task back" in lein["blocked"]["summary"]
     # the rest: validity unknown (the game's verdict did not answer), never `available`, each with its call
     assert res["available"] == []
     (ath,) = [r for r in res["unchecked"] if r["title_id"] == C_ATHLONE]
@@ -161,7 +161,7 @@ def test_d2_after_two_resets_the_same_call_is_not_offered():
                            baseline="turn", fabricate_within="k_ireland"))
         seen.append(n["fabrication"])
     one, two, three = seen
-    assert one["reverted"]["times"] == 1 and one["next_call"]["args"]["args"]["target_title_id"] == C_LEINSTER
+    assert one["reverted"]["times"] == 1 and one["next_call"]["args"]["action_class"] == "fabricate_targets"
     assert one["reverted"]["seat_task_now"] == "task_religious_relations"
     for f in (two, three):
         assert f["reverted"]["times"] >= 2 and "not_offered_again" in f
@@ -219,23 +219,18 @@ def test_d3_the_recorded_price_and_charge():
     assert lost["expected"] == -202.32 and news_of("news_1074_10_16")["purse"]["gold"]["income"]["monthly"] == 5.62
 
 
-def test_d3_the_formula_gives_both_recorded_numbers_and_says_it_moves():
-    at_declare, at_loss = R.loss_price("claim_cb", 3.33), R.loss_price("claim_cb", 5.62)
-    assert at_declare["gold"] == -119.9 and at_loss["gold"] == -202.3      # charged -202.32
-    assert "each +1 a month adds 36" in at_declare["gold_basis"] and "on the day you lose" in at_declare["gold_basis"]
+def test_d3_the_gold_of_a_defeat_is_told_as_years_of_income_and_as_not_read():
+    lp = R.loss_price("claim_cb")
+    assert lp["gold"] == R.GOLD_NOT_READ and "3 years of your yearly income as the game reckons it" in lp["gold_basis"]
 
 
-def test_d3_the_news_says_when_a_running_wars_loss_price_moved():
+def test_d3_the_news_gives_no_figure_for_a_running_war():
     war = {7: {"war_id": 7, "name": "Claim on Athlone", "attacker_id": ME, "is_attacker": True,
                "cb_type": "claim_cb"}}
     gw = Gw({})
-    run(news.block(gw, 0, _snap("1073.10.01", None, wars={}, monthly_income=3.33), offers_served=False))
     run(news.block(gw, 0, _snap("1073.10.29", None, wars=war, monthly_income=3.33), offers_served=False))
-    n = run(news.block(gw, 0, _snap("1074.06.26", None, wars=war, monthly_income=3.4), offers_served=False))
-    assert "loss_price_moved" not in n
     n = run(news.block(gw, 0, _snap("1074.09.24", None, wars=war, monthly_income=5.62), offers_served=False))
-    (m,) = n["loss_price_moved"]
-    assert m["if_you_lose_now"] == -202.3 and m["first_read"] == {"gold": -119.9, "date": "1073.10.29"}
+    assert "loss_price_now" not in n and "202.3" not in str(n)
 
 
 # ── D4: the mercenary price is the game's, per sub-regiment, from the realm's counties ──
@@ -265,10 +260,13 @@ def test_d4_the_estimate_matches_the_charge_and_the_refusal():
 
 def test_d4_the_prices_and_stacks_are_the_game_files():
     v = game_file("common/script_values/00_men_at_arms_values.txt")
-    assert re.search(r"@light_cavalry_recruitment_cost = 85\b", v)
+    assert re.search(r"@light_cavalry_recruitment_cost = \d", v) and "@[light_cavalry_recruitment_cost * " in v
     assert "huscarls_recruitment_cost = @[heavy_infantry_recruitment_cost * 1.28]" in v
     d = game_file("common/defines/00_defines.txt")
-    assert re.search(r"MAA_COST_RATIO = 0\.5\b", d) and re.search(r"REALM_SIZE_MULT = 0\.05\b", d)
+    m = d[d.index("\nNMercenary = {"):].split("\n}")[0]
+    for key, said in (("MAA_COST_RATIO", R.MERC_MAA_RATIO), ("REALM_SIZE_MULT", R.MERC_REALM_MULT),
+                      ("LEVY_COST_PER_100_SOLDIERS", R.MERC_LEVY_PER_100), ("ALLOWED_DEBT_MONTHS", R.MERC_DEBT_MONTHS)):
+        assert float(re.search(rf"\b{key} = ([\d.]+)", m)[1]) == said, key
     stacks = {}
     for f in sorted((GAME / "common/men_at_arms_types").glob("*.txt")):
         name = None
@@ -284,7 +282,7 @@ def test_d4_the_prices_and_stacks_are_the_game_files():
 
 def test_d4_the_listing_reads_the_realms_counties_and_the_hire_shows_both():
     gw = Gw({"query_hireable_mercenaries": {"companies": [dict(_company(157), in_range=True)]},
-             "query_character": lambda p: {"id": ME, "gold": 163.9, "realm_size": 7,
+             "query_character": lambda p: {"id": ME, "liege_id": 0, "gold": 163.9, "realm_size": 7,
                                            "income_breakdown": {"total_monthly": 3.11}},
              "query_realm": {"realm_total_counties": 2},
              "query_maa_types": {"types": [{"maa_type": "light_horsemen", "recruit_cost": 85.0}]}})
@@ -359,7 +357,7 @@ def test_d6_every_hint_carries_the_prefix_and_nothing_else_changes():
     assert out["result"]["news"]["idle"]["claims_no_war"]["next"]["tool"] == "mcp__ck3__cbs"
     assert out["result"]["note"] == ("re-verify via mcp__ck3__inspect(subject='council'); "
                                      "mcp__ck3__do(action_class='x'); undo(1)")
-    assert out["result"]["raw"] == env["result"]["raw"]
+    assert out["result"]["raw"] == {"script": "mcp__ck3__do(x)", "tool": "mcp__ck3__do"}
     assert TP.apply(out, names, "mcp__ck3__") == out          # applied once, not twice
 
 
@@ -425,9 +423,20 @@ def _letter(rules):
 
 def test_d8_a_letter_the_ai_paid_names_the_event_rule_call():
     row = _letter([])
-    assert row["decided_by"].startswith("the game's AI") and row["expected"] == -96.0
-    assert row["lever"]["args"]["args"] == {"op": "set", "event": "court_chaplain_task.0301", "answer": "pay_if",
-                                            "option": "court_chaplain_task.0301.a", "currency": "gold",
-                                            "amount": 96}
+    assert row["decided_by"].startswith("the game's AI") and row["expected"] == -60.0
+    assert row["lever"]["args"]["args"] == {"op": "set", "event": "claim_letter", "answer": "pay_up_to",
+                                            "amount": "<the most gold to pay>", "keep": "<gold to keep>"}
     assert _letter(["court_chaplain_task.0301"])["decided_by"].startswith("your event rule")
     assert "lever" not in _letter(None)
+
+
+def test_a_fall_after_a_hire_of_your_own_alone_reads(monkeypatch):
+    """The only company under contract is one the seat hired: no company of the AI's was ever seen for this ruler."""
+    news._MERC_SEEN.pop(ME, None)
+    gw = _gold_gw([dict(_company(157), hired_by=ME)])
+    run(news.block(gw, 0, _snap("1094.09.08", None, gold=236.08, monthly_income=1.71), offers_served=False))
+    monkeypatch.setitem(news._ACTS, ME, [{"date": "1094.10.01", "what": "hire_merc", "cost_known": True, "gold": -20.0,
+                                          "company_id": 157}])
+    for date, gold in (("1095.01.06", 45.84), ("1095.05.06", 10.0)):       # it lasted as long as the contract did
+        g = run(news.block(gw, 0, _snap(date, None, gold=gold, monthly_income=1.71), offers_served=False))["purse"]["gold"]
+        assert g["unexplained"] < 0 and "mercenaries_hired_for_you" not in g

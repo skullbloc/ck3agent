@@ -29,6 +29,7 @@
 #include "init_order.h"   // CK3_EARLY_INIT
 
 #include <algorithm>
+#include <cinttypes>
 #include <atomic>
 #include <mutex>
 #include <shared_mutex>
@@ -58,7 +59,8 @@ static bool ruler_is_seated(uint32_t ruler_id) {
 const char* council_pin_arm(uint32_t ruler_id, uint32_t position_id,
                             bool have_position, bool readback_matches) {
     ruler_id &= 0xFFFFFF;
-    cp::Arm a = cp::arm_verdict(have_position, readback_matches, ruler_is_seated(ruler_id));
+    cp::Arm a = cp::arm_verdict(have_position, readback_matches, ruler_is_seated(ruler_id),
+                                 g_orig_council_select != nullptr);
     if (a == cp::Arm::kPinned) {
         std::unique_lock<std::shared_mutex> lk(g_council_pin_mutex);
         if (!g_council_pins.add(ruler_id, position_id)) a = cp::Arm::kRefused;
@@ -127,10 +129,10 @@ void init_council_suppress_hook() {
     uintptr_t target = bridge::game_fn(ck3::funcs::AI_COUNCIL_TASK_SELECT_FOR_POSITION);
     g_orig_council_select = install_hook(target, reinterpret_cast<void*>(on_council_select));
     if (g_orig_council_select) {
-        ADLOG("council_pin_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("council_pin_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_council_select);
     } else {
-        ADLOG("council_pin_hook: FAILED to install at 0x%lx "
+        ADLOG("council_pin_hook: FAILED to install at 0x%" PRIxPTR " "
               "(no seat's council task is held; native behaviour unchanged)\n", target);
     }
 }

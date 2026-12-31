@@ -44,7 +44,7 @@ def _check(rows):
 
 def test_1a_the_debug_interaction_is_refused_with_the_games_reason_and_the_real_one():
     r = D.debug_refusal("end_diarchy_interaction")
-    assert "debug_only = yes" in r["summary"] and "nothing was sent" in r["summary"]
+    assert "a debug interaction" in r["summary"] and "debug_only" not in r["summary"] and "nothing was sent" in r["summary"]
     assert r["instead"]["interaction"] == "liege_dismiss_temporary_regency_interaction"
     assert D.debug_refusal("disinherit_interaction") is None
 
@@ -121,7 +121,7 @@ def test_1f_the_read_asks_the_family_and_council_and_nothing_is_sent():
             return _check([{"target_id": t, "sendable": False, "failed_check": "is_shown"} for t in p["candidates"]])
     got = run(D.read(GW(), BERTHOLD, {"children": [GEBHARD, 36857], "spouses": [{"character_id": 5}]},
                      [{"holder_id": 7}, {"holder_id": 8, "vacant": True}]))
-    assert got == {"id": None}
+    assert got["id"] is None and got["asked"] == [GEBHARD, 36857, 5, 7]
     assert [a for a, _ in asked] == ["query_interaction_check"] * 3
     assert [p["interaction_type"] for _, p in asked][2] == "disinherit_interaction"
     assert asked[0][1]["candidates"] == [GEBHARD, 36857, 5, 7]
@@ -146,7 +146,8 @@ def test_1h_a_refused_send_with_the_words_names_it():
 # ── item 2 ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 class _AllyGW:
-    def __init__(self, strength=60, allied=True, house=(1, 2), truce=None):
+    def __init__(self, strength=60, allied=True, house=(1, 2), truce=None, house_call=True):
+        self.house_call = house_call
         self.strength, self.allied, self.house, self.truce = strength, allied, house, truce
         R._truces.forget()                   # the truce map is cached per ruler and day
 
@@ -155,6 +156,8 @@ class _AllyGW:
 
     async def read(self, a, p=None):
         if a == "query_interaction_check":
+            if p["interaction_type"] == "call_house_member_to_war_interaction":
+                return _check([{"target_id": p["target_id"], "sendable": self.house_call}])
             return _check([{"target_id": p["target_id"], "sendable": False,
                             "refused_by": "interaction_not_valid_for_target", "failed_check": "is_shown"}])
         if a == "query_alliances":
@@ -181,11 +184,20 @@ def test_2a_the_causes_read_are_named_and_only_those():
     why = run(R.call_ally_why(_AllyGW(strength=500, allied=False, house=(4, 4)), BERTHOLD, 37306, WAR["war_id"],
                               dict(WAR, defenders=[BERTHOLD, 37306])))
     assert [c["cause"] for c in why["causes_read"]] == ["not_an_ally", "house_member", "already_in_war"]
+    # one of his house to whom the house call is not open: the game does not hide call_ally for it
+    why = run(R.call_ally_why(_AllyGW(strength=500, house=(4, 4), house_call=False), BERTHOLD, 37306, WAR["war_id"], WAR))
+    assert "causes_read" not in why
 
 
-def test_2b_a_truce_with_the_enemy_leader_is_named_when_read():
+def test_2a_a_strength_not_read_is_not_a_strength_under_100():
+    why = run(R.call_ally_why(_AllyGW(strength=None), BERTHOLD, 37306, WAR["war_id"], WAR))
+    assert "causes_read" not in why, why
+
+
+def test_2b_a_truce_with_the_enemy_leader_is_no_cause():
+    """Neither the call nor the joining asks for a truce (00_alliance.txt, 00_war_and_peace_triggers.txt)."""
     why = run(R.call_ally_why(_AllyGW(strength=500, truce="1086.01.01"), BERTHOLD, 37306, WAR["war_id"], WAR))
-    assert [c["cause"] for c in why["causes_read"]] == ["truce_with_enemy"]
+    assert not why.get("causes_read"), why
 
 
 def test_2c_CONTROL_none_read_none_named():
@@ -238,3 +250,9 @@ def test_3d_the_diarch_read_runs_under_the_line_goal_only(monkeypatch):
     assert out["diarch_changed"]["to"] == GEBHARD
 
 
+
+
+def test_a_regent_who_left_those_asked_about_is_not_said_to_be_gone():
+    row = D.news_row({"id": GEBHARD, "kind": "regency"}, {"id": None, "asked": [5, 7]})
+    assert row["to"] == "unread" and "ended" not in row
+    assert "ended" in D.news_row({"id": GEBHARD, "kind": "regency"}, {"id": None, "asked": [GEBHARD]})

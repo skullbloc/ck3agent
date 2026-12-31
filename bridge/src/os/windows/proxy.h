@@ -1,5 +1,5 @@
 #pragma once
-// windows/proxy.h — the version.dll forwarding half of ck3_bridge_win
+// windows/proxy.h — the msacm32.dll forwarding half of ck3_bridge_win
 // (proxy.cpp). Internal to bridge/src/os/windows/; only the DLL target
 // compiles proxy.cpp (it defines the exported forwards).
 
@@ -9,7 +9,7 @@ namespace bridge {
 namespace os {
 namespace proxy {
 
-// What the one published resolution of the real version.dll found.
+// What the one published resolution of the real msacm32.dll found.
 struct Resolution {
     char           trigger[64];     // "init_thread" or the export whose call resolved first
     char           real_path[520];  // UTF-8 full path that was loaded

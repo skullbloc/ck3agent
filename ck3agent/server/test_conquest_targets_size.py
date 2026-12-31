@@ -48,7 +48,6 @@ def _bridge_reply() -> dict:
     duchies = res["duchies"]
     for d in duchies:
         for rc in d["remaining_counties"]:
-            rc.setdefault("holder_top_liege_independent", rc.get("is_independent", True))
             rc.setdefault("is_kin", False)
             rc.setdefault("already_at_war_opposing", False)
     rows = [rc for d in duchies for rc in d["remaining_counties"]]
@@ -213,7 +212,7 @@ def test_the_emitter_walk_finds_the_rows():
     duchy, county = emitted_row_keys()
     assert {"duchy_id", "remaining_counties", "adjacent"} <= set(duchy), duchy
     assert {"county_id", "is_kin", "already_at_war_opposing", "holder_top_liege_unresolved",
-            "holder_top_liege_independent", "declare", "declare_options"} <= set(county), county
+            "war_target_id", "not_asked", "declare", "declare_options"} <= set(county), county
     assert "casus_belli" not in county and "scope" not in county      # nested in declare*
 
 

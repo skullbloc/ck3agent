@@ -1,6 +1,8 @@
 // Bridge DLL initialization — loaded via LD_PRELOAD into CK3 process.
 // Resolves ASLR base, installs hooks, starts IPC server.
 
+#include "asked_as_played.h"
+#include "demo_mode.h"   // CK3_BRIDGE_DEMO: no event-pause release with a human playing
 #include "action_log_row.h"   // emit_action_outcome_log
 #include "ck3_compiler.h"   // CK3_PRINTF_FMT (cl.exe has no __attribute__)
 #include "thread_registry.h"
@@ -8,6 +10,7 @@
 #include "primary_cause.h"   //: cause register
 #include "fault_site.h"
 #include <cerrno>
+#include <cinttypes>
 #include "log_rotate.h"
 #include "log_archive.h"
 #include "skip_held_heir.h"
@@ -18,9 +21,11 @@
 #include "drain_provenance.h"
 #include "log_stamp.h"
 #include "bridge.h"
+#include "quit_game.h"
 #include "reply_record.h"
 #include "init_order.h"   // CK3_EARLY_INIT
 #include "ck3_offsets.h"
+#include "build_gate.h"
 #include "lobby_view_hook.h"
 #include "name_tables.h"
 #include "snapshot.h"
@@ -32,6 +37,7 @@
 #include "budget_ledger.h"
 #include "drain_registry.h"
 #include "scope_slot_policy.h"   // The watchdog counter
+#include "game_state_hold.h"     // where a stuck call was
 #include "world_epoch.h"
 #include "runtime_resolver.h" // leg (e): observe_build_id
 #include "offset_version.h"   // the supported build, for the strict refusal message
@@ -310,7 +316,7 @@ static void bridge_sigsegv_handler(int sig, siginfo_t* info, void* ctx) {
 // chain to whatever handler the engine installed in between. bridge_init()'s
 // dlopen-time sigaction runs before CK3's own crash handler registration, so
 // the engine "wins" the race and every sigsetjmp wrap in the bridge was
-// decorative for the whole session (P4.5, probes-round3.md). Called from the
+// decorative for the whole session (seen in a running game). Called from the
 // first on_tick (game fully started) and re-checked periodically from the
 // same tick loop so a late or re-registered engine handler (save reload)
 // cannot silently displace the net again. Idempotent and cheap (one sigaction
@@ -386,15 +392,31 @@ static void bridge_sigtrap_handler(int /*sig*/, siginfo_t* /*info*/, void* ctx) 
 // dispatch after DISPATCH_TIMEOUT_SECS seconds via longjmp.
 static constexpr unsigned DISPATCH_TIMEOUT_SECS = 10;
 
-static void bridge_sigalrm_handler(int /*sig*/) {
+StuckAt& stuck_at() { static thread_local StuckAt s; return s; }
+
+#ifndef _WIN32
+// A frame of ours above the armed call (watchdog_arm sets it): the handler reads this thread's stack no further.
+static thread_local uintptr_t t_stack_top = 0;
+static constexpr size_t STUCK_WORDS = 1024;
+static void bridge_sigalrm_handler(int /*sig*/, siginfo_t* /*info*/, void* ctx) {
     if (g_in_protected_region) {
         g_in_protected_region = false;
         // Count every watchdog jump (lock-free atomic add:
         // async-signal-safe). The log line is written by the site that lands.
         bridge::g_watchdog_fired.fetch_add(1, std::memory_order_relaxed);
+        // Where it was stuck: reads of this thread's own stack, no call, no lock. `t_stack_top` ends them.
+        if (const auto* uc = static_cast<const ucontext_t*>(ctx)) {
+            const auto sp = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RSP]);
+            const uintptr_t top = t_stack_top;
+            const size_t words = top > sp ? (top - sp) / sizeof(uintptr_t) : 0;
+            bridge::stuck_read(&bridge::stuck_at(), static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RIP]),
+                               reinterpret_cast<const uintptr_t*>(sp & ~uintptr_t{7}),
+                               words < STUCK_WORDS ? words : STUCK_WORDS, g_base_addr, g_image_end);
+        }
         siglongjmp(g_recovery_point, 2);  // 2 = timeout (vs 1 = SIGSEGV)
     }
 }
+#endif
 
 #ifdef _WIN32
 // --- Windows dispatch watchdog (ADR 0001 P6) ---
@@ -554,6 +576,11 @@ void watchdog_arm(unsigned secs) {
     // longjmp never runs and the watchdog appears silent. Re-asserting the
     // unblock on every arm is cheap (one syscall) and idempotent.
     sigset_t alrm_mask;
+    // This frame ends the stack the handler reads; its record is this thread's, touched here so the handler makes nothing.
+#ifndef _WIN32   // the Windows arm returned above; this handler and its record are the POSIX one's
+    t_stack_top = reinterpret_cast<uintptr_t>(&alrm_mask);
+    bridge::stuck_at() = {};
+#endif
     sigemptyset(&alrm_mask);
     sigaddset(&alrm_mask, SIGALRM);
     pthread_sigmask(SIG_UNBLOCK, &alrm_mask, nullptr);
@@ -639,7 +666,7 @@ void refresh_memory_map() {
     char line[256];
     while (fgets(line, sizeof(line), f)) {
         uintptr_t start, end;
-        if (sscanf(line, "%lx-%lx", &start, &end) == 2) {
+        if (sscanf(line, "%" SCNxPTR "-%" SCNxPTR, &start, &end) == 2) {
             // Merge with previous range if contiguous (reduces search time)
             if (!ranges.empty() && ranges.back().end == start) {
                 ranges.back().end = end;
@@ -892,6 +919,19 @@ static bool is_addr_readable(uintptr_t addr) {
     return ok;
 }
 
+// A startup or per-pass stage runs unless this build has no value for something it reads
+// (build_gate.h; the pinned build runs every one). Each one left out is in the log once.
+static bool gated_stage(const char* stage) {
+    if (bridge::build_gate::runs(stage)) return true;
+    static std::vector<std::string> s_said;   // the callers are the loader and then the game thread
+    if (std::find(s_said.begin(), s_said.end(), stage) == s_said.end()) {
+        s_said.push_back(stage);
+        blog("[CK3-Bridge] %s not run on CK3 %s: no value for %s\n", stage, bridge::build_gate::kBuild,
+             bridge::build_gate::stage_missing(stage));
+    }
+    return false;
+}
+
 // Forward declarations
 void init_action_dispatch();
 void init_name_tables();
@@ -1030,9 +1070,9 @@ static bool install_main_tick_hooks() {
     uintptr_t expected_thunk = bridge::game_fn(ck3::funcs::AI_MANAGER_MAIN_TICK_THUNK);
 
     blog("[CK3-Bridge] Installing tick hook via DUAL vtable swap (deferred until game-ready)...\n");
-    blog("[CK3-Bridge]   primary vtable at 0x%lx, internal vtable at 0x%lx\n",
+    blog("[CK3-Bridge]   primary vtable at 0x%" PRIxPTR ", internal vtable at 0x%" PRIxPTR "\n",
          vtable_addr, ivtable_addr);
-    blog("[CK3-Bridge]   looking for MainTick=0x%lx, Thunk=0x%lx\n",
+    blog("[CK3-Bridge]   looking for MainTick=0x%" PRIxPTR ", Thunk=0x%" PRIxPTR "\n",
          expected_tick, expected_thunk);
 
     // --- Scan primary vtable ---
@@ -1110,7 +1150,7 @@ static bool install_main_tick_hooks() {
             g_orig_main_tick = reinterpret_cast<void*>(expected_tick);
             g_hooked_internal_vtable = true;
             blog("[CK3-Bridge] Using internal vtable as primary dispatch path "
-                 "(orig_main_tick=0x%lx)\n", expected_tick);
+                 "(orig_main_tick=0x%" PRIxPTR ")\n", expected_tick);
         }
     }
 
@@ -1361,9 +1401,9 @@ void bridge_init() {
     // Install SIGALRM handler for dispatch timeout watchdog
     {
         struct sigaction sa;
-        sa.sa_handler = bridge_sigalrm_handler;
+        sa.sa_sigaction = bridge_sigalrm_handler;
         sigemptyset(&sa.sa_mask);
-        sa.sa_flags = 0;
+        sa.sa_flags = SA_SIGINFO;
         sigaction(SIGALRM, &sa, nullptr);
         blog("[CK3-Bridge] SIGALRM watchdog installed (%us timeout)\n", DISPATCH_TIMEOUT_SECS);
     }
@@ -1431,7 +1471,7 @@ void bridge_init() {
         }
     }
     if (!is_addr_readable(g_base_addr + ck3::globals::AI_ENABLED_FLAG)) {
-        blog("[CK3-Bridge] ERROR: AI_ENABLED_FLAG (0x%lx) not readable. Wrong binary or version?\n",
+        blog("[CK3-Bridge] ERROR: AI_ENABLED_FLAG (0x%" PRIxPTR ") not readable. Wrong binary or version?\n",
                 g_base_addr + ck3::globals::AI_ENABLED_FLAG);
         return;
     }
@@ -1483,7 +1523,8 @@ void bridge_init() {
         }
     }).detach();
 #endif
-    if (::ck3_bridge::install_lobby_view_hook()) {
+    if (!gated_stage("install_lobby_view_hook")) {
+    } else if (::ck3_bridge::install_lobby_view_hook()) {
         blog("[CK3-Bridge] Step 3b: LobbyView constructor hook installed\n");
     } else {
         blog("[CK3-Bridge] Step 3b: LobbyView constructor hook FAILED (singleton "
@@ -1498,7 +1539,7 @@ void bridge_init() {
     // (before AI manager backing state is constructed). A background thread
     // polls is_game_ready() and installs the hooks atomically when it flips.
     blog("[CK3-Bridge] Step 6: Main-tick hook install DEFERRED until game-ready signal\n");
-    blog("[CK3-Bridge]   gating on *GAME_STATE_ROOT != 0 (base-rel 0x%lx)\n",
+    blog("[CK3-Bridge]   gating on *GAME_STATE_ROOT != 0 (base-rel 0x%" PRIxPTR ")\n",
          static_cast<uintptr_t>(ck3::globals::GAME_STATE_ROOT));
 
     g_initialized = true;
@@ -2332,6 +2373,7 @@ static void refresh_ranges_for_reads(uint64_t tick) {
 }
 
 static void drain_game_thread_work_at(DrainSite site) {
+    if (quit_game_due()) return;
     // Never touch bridge state before the world exists.
     if (!is_game_ready()) return;
     if (!claim_drain_thread(site)) return;
@@ -2342,8 +2384,8 @@ static void drain_game_thread_work_at(DrainSite site) {
     // sampled only in on_tick, i.e. first at the first tick after unpause, and
     // that first loaded sample reads "game_state_appeared" and fires every
     // world reset — so a personality lock written in a tick-0 drain was
-    // quarantined as a "reload" of the world it was written in (12 of 32 pilot
-    // seats' first set_phase). Sampling here, before anything below runs, makes
+    // quarantined as a "reload" of the world it was written in (seen in
+    // recorded games). Sampling here, before anything below runs, makes
     // the first sighting find nothing to drop, and a save loaded between two
     // drains is still caught here before the next drain writes into it.
     world_epoch_sample("drain");
@@ -2423,12 +2465,12 @@ static void drain_game_thread_work_at(DrainSite site) {
         // vtables and dispatch manager keep their header names, which the
         // Windows header poisons where no Windows value is mapped.
         blog("[CK3-Bridge] TLS offsets and runtime discovery not run on Windows "
-             "(Linux code shapes; ADR 0001 P6)\n");
+             "(they read the Linux binary's code)\n");
 #else
         // Init TLS offsets (enables send_interaction's execute_direct_dispatch)
         try {
             blog("[CK3-Bridge] Initializing TLS offsets...\n");
-            init_tls_offsets();
+            if (gated_stage("init_tls_offsets")) init_tls_offsets();
             blog("[CK3-Bridge] TLS offsets initialized OK\n");
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_tls_offsets() threw exception\n");
@@ -2437,7 +2479,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         // Runtime discovery of vtable/dispatch manager from instruction decoding
         try {
             blog("[CK3-Bridge] Running runtime vtable/global discovery...\n");
-            init_runtime_discovery();
+            if (gated_stage("init_runtime_discovery")) init_runtime_discovery();
             blog("[CK3-Bridge] Runtime discovery OK\n");
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_runtime_discovery() threw exception\n");
@@ -2447,7 +2489,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         // Init event handler (enables event observation and response)
         try {
             blog("[CK3-Bridge] Initializing event handler...\n");
-            init_event_handler();
+            if (gated_stage("init_event_handler")) init_event_handler();
             blog("[CK3-Bridge] Event handler initialized OK\n");
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_event_handler() threw exception\n");
@@ -2457,16 +2499,23 @@ static void drain_game_thread_work_at(DrainSite site) {
         // AI_INTERACTION_CORE that invokes GetAiWillDoScore, instead of
         // modifying GetAiWillDoScore's prologue (which corrupted .eh_frame FDE).
         try {
-            install_score_hook();
+            if (gated_stage("install_score_hook")) install_score_hook();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: install_score_hook() threw exception\n");
+        }
+
+        // The seat's ruler asked as a played one, for one evaluation (asked_as_played.h)
+        try {
+            if (gated_stage("init_asked_as_played")) bridge::init_asked_as_played();
+        } catch (...) {
+            blog("[CK3-Bridge] WARNING: init_asked_as_played() threw exception\n");
         }
 
         // War score breakdown hook — post-hooks WAR_SCORE_UPDATE to call
         // sub-functions (imprisonment, battle, occupation, ticking, landless)
         // and cache per-component breakdown for IPC queries.
         try {
-            init_war_score_hook();
+            if (gated_stage("init_war_score_hook")) init_war_score_hook();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_war_score_hook() threw exception\n");
         }
@@ -2474,7 +2523,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         // War declaration observer hook — post-hooks WAR_CREATE_CORE to log
         // every war declaration with full parameters for agent observation.
         try {
-            init_war_declaration_hook();
+            if (gated_stage("init_war_declaration_hook")) init_war_declaration_hook();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_war_declaration_hook() threw exception\n");
         }
@@ -2484,7 +2533,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         // this, an ended war's outcome and end date are unreadable by any
         // client: the object is gone before anything can poll for it.
         try {
-            init_war_history_hook();
+            if (gated_stage("init_war_history_hook")) init_war_history_hook();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_war_history_hook() threw exception\n");
         }
@@ -2492,7 +2541,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         // Scheme initiation observer hook — post-hooks CREATE_ACTIVE_SCHEME to log
         // every scheme creation (murder, fabricate_hook, etc.) with full parameters.
         try {
-            init_scheme_init_hook();
+            if (gated_stage("init_scheme_init_hook")) init_scheme_init_hook();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_scheme_init_hook() threw exception\n");
         }
@@ -2501,7 +2550,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         // S1 verdict (cb_ref/target/score/extra_roll) gated to bridge-initiated
         // execute_war_intent. Replaces the replay probe.
         try {
-            init_ai_cb_selector_hook();
+            if (gated_stage("init_ai_cb_selector_hook")) init_ai_cb_selector_hook();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_ai_cb_selector_hook() threw exception\n");
         }
@@ -2510,7 +2559,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         // declare_war command's WCC args (reveals whether the AI-path command reaches
         // WCC in the engine's scoped context, + the engine's own valid declarations).
         try {
-            init_war_decl_handler_hook();
+            if (gated_stage("init_war_decl_handler_hook")) init_war_decl_handler_hook();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_war_decl_handler_hook() threw exception\n");
         }
@@ -2518,15 +2567,15 @@ static void drain_game_thread_work_at(DrainSite site) {
         // Marriage observation hook — post-hooks INTERACTION_TRY_SEND to observe
         // AI marriage/alliance interactions with full parameters.
         try {
-            init_marriage_observation_hook();
+            if (gated_stage("init_marriage_observation_hook")) init_marriage_observation_hook();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_marriage_observation_hook() threw exception\n");
         }
 
-        // Council task assignment observer hook — post-hooks SET_COUNCIL_TASK
+        // Council task assignment observer hook — post-hooks COUNCIL_TASK_IS_AVAILABLE
         // to log every council task assignment with full parameters.
         try {
-            init_council_task_hook();
+            if (gated_stage("init_council_task_hook")) init_council_task_hook();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_council_task_hook() threw exception\n");
         }
@@ -2538,7 +2587,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         // unchanged); the hook itself fails open (runs the original) on any
         // unexpected state and never writes council memory.
         try {
-            init_council_suppress_hook();
+            if (gated_stage("init_council_suppress_hook")) init_council_suppress_hook();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_council_suppress_hook() threw exception\n");
         }
@@ -2552,7 +2601,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         // circuits to orig before any veto. Fail-safe: install failure logs and
         // continues; the hook fails OPEN on any doubt.
         try {
-            init_offgoal_war_veto_hook();
+            if (gated_stage("init_offgoal_war_veto_hook")) init_offgoal_war_veto_hook();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_offgoal_war_veto_hook() threw exception\n");
         }
@@ -2563,7 +2612,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         // liege; then it returns the FACTION_DEMAND_ACCEPT/REFUSE option for
         // that liege's demand events only, and fails open on any doubt.
         try {
-            init_faction_demand_hook();
+            if (gated_stage("init_faction_demand_hook")) init_faction_demand_hook();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_faction_demand_hook() threw exception\n");
         }
@@ -2572,7 +2621,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         // CK3_BRIDGE_ARMY_HOLD; installs the GameCommandDispatch hold hook ONLY when
         // the second is exactly "1". Unset: nothing installed, army orders refuse.
         try {
-            init_army_orders();
+            if (gated_stage("init_army_orders")) init_army_orders();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_army_orders() threw exception\n");
         }
@@ -2580,7 +2629,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         // Per ai_veto.cpp: reads CK3_BRIDGE_AI_VETO; unless it is "0" the shared
         // GameCommandDispatch hook is installed with an empty veto table (every post passes).
         try {
-            init_ai_veto();
+            if (gated_stage("init_ai_veto")) init_ai_veto();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: init_ai_veto() threw exception\n");
         }
@@ -2715,16 +2764,16 @@ static void drain_game_thread_work_at(DrainSite site) {
         if (sigsetjmp(g_recovery_point, 1) == 0) {
             uintptr_t gs = safe_read_offset<uintptr_t>(ck3::globals::GAME_STATE_ROOT);
             int32_t raw_date = gs ? safe_read<int32_t>(gs + ck3::game_state::GAME_DATE) : 0;
-            if (raw_date != 0) emit_monthly_telemetry(raw_date);
+            if (raw_date != 0 && gated_stage("emit_monthly_telemetry")) emit_monthly_telemetry(raw_date);
         } else {
-            blog("[CK3-Bridge] WARNING: SIGSEGV in emit_monthly_telemetry at tick=%lu\n", tick);
+            blog("[CK3-Bridge] WARNING: SIGSEGV in emit_monthly_telemetry at tick=%" PRIu64 "\n", tick);
         }
         g_in_protected_region = false;
 
         // War DB count-change monitor — detect new wars by polling WAR_DB each tick
         g_in_protected_region = true;
         if (sigsetjmp(g_recovery_point, 1) == 0) {
-            check_war_db_tick();
+            if (gated_stage("check_war_db_tick")) check_war_db_tick();
         } else {
             blog("[CK3-Bridge] WARNING: SIGSEGV in check_war_db_tick\n");
             bridge_strict_check_abort("check_war_db_tick");
@@ -2737,9 +2786,9 @@ static void drain_game_thread_work_at(DrainSite site) {
         // vassal dying in one tick see the root's line already moved.
         g_in_protected_region = true;
         if (sigsetjmp(g_recovery_point, 1) == 0) {
-            check_line_watches();
+            if (gated_stage("check_line_watches")) check_line_watches();
         } else {
-            blog("[CK3-Bridge] WARNING: SIGSEGV in check_line_watches at tick=%lu\n", tick);
+            blog("[CK3-Bridge] WARNING: SIGSEGV in check_line_watches at tick=%" PRIu64 "\n", tick);
             bridge_strict_check_abort("check_line_watches");
         }
         g_in_protected_region = false;
@@ -2750,9 +2799,9 @@ static void drain_game_thread_work_at(DrainSite site) {
         // set_controlled_character uses; bounded title-array scan. (multi-reign play)
         g_in_protected_region = true;
         if (sigsetjmp(g_recovery_point, 1) == 0) {
-            check_controlled_handoff();
+            if (gated_stage("check_controlled_handoff")) check_controlled_handoff();
         } else {
-            blog("[CK3-Bridge] WARNING: SIGSEGV in check_controlled_handoff at tick=%lu\n", tick);
+            blog("[CK3-Bridge] WARNING: SIGSEGV in check_controlled_handoff at tick=%" PRIu64 "\n", tick);
             bridge_strict_check_abort("check_controlled_handoff");
         }
         g_in_protected_region = false;
@@ -2772,9 +2821,9 @@ static void drain_game_thread_work_at(DrainSite site) {
         if (agent_connected()) {
             g_in_protected_region = true;
             if (sigsetjmp(g_recovery_point, 1) == 0) {
-                int notified = poll_and_notify_events();
+                int notified = gated_stage("poll_and_notify_events") ? poll_and_notify_events() : 0;
                 if (notified > 0) {
-                    blog("[CK3-Bridge] Notified agent of %d new event(s) at tick=%lu\n",
+                    blog("[CK3-Bridge] Notified agent of %d new event(s) at tick=%" PRIu64 "\n",
                          notified, tick);
                 }
             } else {
@@ -2782,12 +2831,15 @@ static void drain_game_thread_work_at(DrainSite site) {
                 bridge_strict_check_abort("poll_and_notify_events");
             }
             g_in_protected_region = false;
-        } else if (s_ticked) {
+        } else if (s_ticked && bridge::demo_mode::auto_respond_allowed(bridge::demo_mode::on()) &&
+                   gated_stage("auto_respond_pending_events")) {
+            // CK3_BRIDGE_DEMO=1 (demo_mode.h): a human plays; his event popup holds
+            // the game until HE answers it, client or no client. This branch is off.
             g_in_protected_region = true;
             if (sigsetjmp(g_recovery_point, 1) == 0) {
                 int dismissed = auto_respond_pending_events();
                 if (dismissed > 0) {
-                    blog("[CK3-Bridge] Auto-responded to %d pending events at tick=%lu\n",
+                    blog("[CK3-Bridge] Auto-responded to %d pending events at tick=%" PRIu64 "\n",
                          dismissed, tick);
                 }
             } else {
@@ -2801,14 +2853,14 @@ static void drain_game_thread_work_at(DrainSite site) {
         // AI posts the dispatch hook recorded since yesterday (its own protected
         // region per engine call; a no-op while the hook is not live).
         try {
-            ai_veto_daily();
+            if (gated_stage("ai_veto_daily")) ai_veto_daily();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: ai_veto_daily() threw exception\n");
         }
         // Per factions.cpp: the controlled characters whose faction-demand
         // letters the AI_PICK_EVENT_OPTION hook records (a lock-free copy for the hook).
         try {
-            faction_demand_daily();
+            if (gated_stage("faction_demand_daily")) faction_demand_daily();
         } catch (...) {
             blog("[CK3-Bridge] WARNING: faction_demand_daily() threw exception\n");
         }
@@ -2824,7 +2876,7 @@ static void drain_game_thread_work_at(DrainSite site) {
     if (sigsetjmp(g_recovery_point, 1) == 0) {
         pause_alarm_drain_check();
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV in pause_alarm_drain_check at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV in pause_alarm_drain_check at tick=%" PRIu64 "\n", tick);
         bridge_strict_check_abort("pause_alarm_drain_check");
     }
     g_in_protected_region = false;
@@ -2854,7 +2906,7 @@ static void drain_game_thread_work_at(DrainSite site) {
             blog("[CK3-Bridge] WARNING: check_delayed_unpause() threw exception\n");
         }
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV in check_delayed_unpause at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV in check_delayed_unpause at tick=%" PRIu64 "\n", tick);
         bridge_strict_check_abort("check_delayed_unpause");
     }
     g_in_protected_region = false;
@@ -3186,7 +3238,7 @@ static void drain_game_thread_work_at(DrainSite site) {
         }
         static uint64_t s_batches = 0;
         if (processed > 0 && (++s_batches <= 5 || s_batches % 50 == 0)) {
-            blog("[CK3-Bridge] Processed %d queued actions at tick=%lu (batch %llu)\n",
+            blog("[CK3-Bridge] Processed %d queued actions at tick=%" PRIu64 " (batch %llu)\n",
                  processed, tick, (unsigned long long)s_batches);
         }
     }
@@ -3202,7 +3254,7 @@ static void drain_game_thread_work_at(DrainSite site) {
     if (sigsetjmp(g_recovery_point, 1) == 0) {
         drain_and_execute_intents();
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV in drain_and_execute_intents at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV in drain_and_execute_intents at tick=%" PRIu64 "\n", tick);
         // 2026-06-09: attribute the crash to the in-flight intent (by seq) so
         // its IPC poll gets a real rejection instead of timing out with no result.
         const uint64_t marked = bridge::recover_drain_crash(
@@ -3228,6 +3280,7 @@ static void drain_game_thread_work_at(DrainSite site) {
     // invisible. The sweep restores the saved value, logs pulse_leak{global,
     // saved, observed}, and in experiment mode latches the episode abort.
     pulse_sweep_drain();
+    if (gated_stage("init_asked_as_played")) bridge::asked_as_played_sweep();
 
     // Resolve character names queued by reader-thread queries (cache misses in
     // get_cached_character_name schedule the id). This runs on the GAME THREAD
@@ -3238,9 +3291,9 @@ static void drain_game_thread_work_at(DrainSite site) {
     g_in_protected_region = true;
     watchdog_arm(2);
     if (sigsetjmp(g_recovery_point, 1) == 0) {
-        populate_name_cache();
+        if (gated_stage("populate_name_cache")) populate_name_cache();
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV/timeout in populate_name_cache at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV/timeout in populate_name_cache at tick=%" PRIu64 "\n", tick);
     }
     watchdog_disarm();
     g_in_protected_region = false;
@@ -3424,7 +3477,7 @@ if (bridge::ai_watch_requested()) {
 
     // DIAG logging every 50 ticks
     if (tick <= 5 || tick % 50 == 0) {
-        blog("[CK3-Bridge] DIAG tick=%lu ai_mgr=%p session=%s tid=%d\n",
+        blog("[CK3-Bridge] DIAG tick=%" PRIu64 " ai_mgr=%p session=%s tid=%d\n",
              tick, ai_manager, session_state_string(), bridge::current_tid());
     }
 
@@ -3446,10 +3499,10 @@ if (bridge::ai_watch_requested()) {
         try {
             apply_personality_locks();
         } catch (...) {
-            blog("[CK3-Bridge] WARNING: pre-tick apply_personality_locks() threw at tick=%lu\n", tick);
+            blog("[CK3-Bridge] WARNING: pre-tick apply_personality_locks() threw at tick=%" PRIu64 "\n", tick);
         }
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV in pre-tick apply_personality_locks at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV in pre-tick apply_personality_locks at tick=%" PRIu64 "\n", tick);
         bridge_strict_check_abort("pre_tick_apply_personality_locks");
     }
     g_in_protected_region = false;
@@ -3475,10 +3528,10 @@ if (bridge::ai_watch_requested()) {
         try {
             apply_personality_locks();
         } catch (...) {
-            blog("[CK3-Bridge] WARNING: apply_personality_locks() threw at tick=%lu\n", tick);
+            blog("[CK3-Bridge] WARNING: apply_personality_locks() threw at tick=%" PRIu64 "\n", tick);
         }
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV in post-tick apply_personality_locks at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV in post-tick apply_personality_locks at tick=%" PRIu64 "\n", tick);
         bridge_strict_check_abort("post_tick_apply_personality_locks");
     }
     g_in_protected_region = false;
@@ -3529,10 +3582,10 @@ if (bridge::ai_watch_requested()) {
         try {
             apply_personality_locks();
         } catch (...) {
-            blog("[CK3-Bridge] WARNING: end-of-tick apply_personality_locks() threw at tick=%lu\n", tick);
+            blog("[CK3-Bridge] WARNING: end-of-tick apply_personality_locks() threw at tick=%" PRIu64 "\n", tick);
         }
     } else {
-        blog("[CK3-Bridge] WARNING: SIGSEGV in end-of-tick apply_personality_locks at tick=%lu\n", tick);
+        blog("[CK3-Bridge] WARNING: SIGSEGV in end-of-tick apply_personality_locks at tick=%" PRIu64 "\n", tick);
         bridge_strict_check_abort("end_of_tick_apply_personality_locks");
     }
     g_in_protected_region = false;

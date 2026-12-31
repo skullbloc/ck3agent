@@ -30,6 +30,7 @@ create_title tick_write 1
 pause_game any 0
 unpause_game any 0
 set_speed any 0
+quit_game any 0
 enter_observe_mode any 0
 toggle_ai_subsystem any 0
 set_character_ai any 0
@@ -69,9 +70,9 @@ query_scheme_inits any 0
 query_marriage_observations any 0
 query_council_tasks paused 0
 query_council paused 0
-query_character_memories paused 0
 query_fabricate_targets tick_read 1
 query_create_title_cost tick_read 1
+query_maa_check tick_read 1
 query_factions paused 0
 query_faction_threat paused 0
 query_vassal_loyalty paused 0
@@ -182,3 +183,4 @@ debug inject_mouse_click any 0
 debug select_observe_default any 0
 debug memory_probe paused 0
 debug resolve_global paused 0
+debug query_asked_as_played paused 0

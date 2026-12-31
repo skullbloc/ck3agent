@@ -4,6 +4,7 @@ do(intent="scheme") start/cancel, against a fake gateway that records every brid
 call. What the bridge does with them is proven live (a live scenario
 in the research tree); these pin what the server sends and how it reads the reply."""
 import asyncio
+import json
 import pathlib
 import re
 import pytest
@@ -78,14 +79,28 @@ def _do(gw, **args):
 
 # --- start -------------------------------------------------------------------
 
-def test_start_sends_the_scheme_the_player_named_and_no_default():
-    gw = _Gateway({"success": True, "result": {"scheme_id": 77, "created": True}},
-                  {"schemes": [{"scheme_id": 77, "type": "befriend", "target_id": TARGET}]})
-    env = _do(gw, action="start", scheme="befriend", target_id=TARGET)
-    assert gw.writes == [("scheme_action", {"actor_id": OWNER, "action": "start",
-                                            "target_id": TARGET, "scheme": "befriend"})]
-    assert env["verdict"] == "applied"
-    assert env["result"]["scheme"]["type"] == "befriend"
+@pytest.mark.parametrize("scheme, door", sorted(redesign.SCHEME_START_INTERACTIONS.items()))
+def test_a_start_goes_by_its_button_and_never_by_the_bridges_own_start(scheme, door):
+    import parity_reads
+    assert door in parity_reads.OPEN_INTERACTIONS or door + "_interaction" in parity_reads.OPEN_INTERACTIONS
+    for spelled in (scheme, scheme.upper(), scheme + "_scheme"):
+        gw = _Gateway({"success": False, "reason": "stop_here"})
+        _do(gw, action="start", scheme=spelled, target_id=TARGET)
+        assert gw.writes and all(a != "scheme_action" for a, _ in gw.writes), gw.writes
+        assert door in str(gw.writes) or scheme == "sway" and gw.writes[0][1]["template"] == "sway", gw.writes
+
+
+@pytest.mark.parametrize("scheme", ["befriend", "claim_throne", "generate_claim", "raid_estate", "x\x00murder", " "])
+def test_any_other_start_is_closed_and_nothing_is_sent(scheme):
+    gw = _Gateway()
+    b = _do(gw, action="start", scheme=scheme, target_id=TARGET)["blocked"]
+    assert gw.writes == [] and b["raw_reason"] == "scheme_start_closed"
+
+
+@pytest.mark.parametrize("target", [None, 0, "x"])
+def test_a_start_without_a_target_sends_nothing(target):
+    gw = _Gateway()
+    assert _do(gw, action="start", scheme="murder", target_id=target)["ok"] is False and gw.writes == []
 
 
 def test_a_start_without_a_scheme_is_refused_before_the_bridge():
@@ -95,38 +110,6 @@ def test_a_start_without_a_scheme_is_refused_before_the_bridge():
     assert gw.writes == []
     assert env["blocked"]["gate"] == "missing_required_argument"
     assert env["blocked"]["fix"]["rejected_fields"] == ["scheme"]
-
-
-def test_a_start_the_second_read_does_not_find_is_not_applied():
-    gw = _Gateway({"success": True, "result": {"scheme_id": 77}}, {"schemes": []})
-    env = _do(gw, action="start", scheme="murder", target_id=TARGET)
-    assert env["verdict"] == "rejected"
-    assert env["blocked"]["gate"] == "write_unconfirmed"
-    assert env["blocked"]["measured"]["listed"] is False
-
-
-def test_the_readback_is_a_different_read_than_the_write():
-    gw = _Gateway({"success": True, "result": {"scheme_id": 5}},
-                  {"schemes": [{"scheme_id": 5, "type": "sway", "target_id": TARGET}]})
-    _do(gw, action="start", scheme="sway", target_id=TARGET)
-    assert ("query_schemes", {"character_id": OWNER}) in gw.reads
-
-
-def test_the_engine_refusal_carries_the_engine_reasons():
-    # The bridge's row shape (scheme_engine.cpp emit_reasons).
-    reasons = [{"check": "allow", "text": ""}]
-    gw = _Gateway({"success": False, "reason": "engine_refused_can_start_scheme",
-                   "result": {"created": False, "engine_reasons": reasons}})
-    env = _do(gw, action="start", scheme="murder", target_id=TARGET)
-    b = env["blocked"]
-    assert b["gate"] == "scheme_start_refused"
-    assert b["measured"]["engine_reasons"] == [
-        {"check": "allow", "summary": redesign.NO_BRIDGE_WORDS}]
-    assert b["retry"] == "never"
-    # One shape per reply: the bridge's {check, text} copy is not
-    # carried beside measured's {check, summary}.
-    assert "engine_reasons" not in env["result"]["raw"].get("result", {}), env["result"]
-    assert env["result"]["raw"]["result"] == {"created": False}
 
 
 def test_an_allow_trigger_says_the_bridge_reads_no_words_not_that_the_game_has_none():
@@ -195,6 +178,22 @@ def test_cancel_is_applied_only_when_the_scheme_is_gone():
     assert env["blocked"]["gate"] == "write_unconfirmed"
 
 
+def test_a_finished_scheme_is_not_abandoned():
+    """The window greys "Abandon Scheme" out once the bar is full; one short of it goes through."""
+    full, short = dict(MINE, progress=10, max_progress=10), dict(MINE, progress=9, max_progress=10)
+    gw = _Gateway(DONE, {"schemes": []}, schemes_before={"schemes": [full]})
+    env = _do(gw, action="cancel", scheme_id=152)
+    assert env["verdict"] == "rejected" and gw.writes == [] and env["blocked"]["raw_reason"] == "scheme_finished"
+    gw = _Gateway(DONE, {"schemes": []}, schemes_before={"schemes": [short]})
+    assert _do(gw, action="cancel", scheme_id=152)["verdict"] == "applied"
+
+
+def test_the_first_scheme_of_a_world_has_the_number_0_and_can_be_cancelled():
+    gw = _Gateway(DONE, {"schemes": []}, schemes_before={"schemes": [dict(MINE, scheme_id=0)]})
+    assert _do(gw, action="cancel", scheme_id=0)["verdict"] == "applied"
+    assert gw.writes[0][1]["scheme_id"] == 0
+
+
 def test_a_freed_id_given_to_a_new_scheme_is_not_the_cancelled_scheme():
     """The game reuses a freed scheme id: the read after the cancel lists id 152
     again, a different scheme. The cancel applied; the reply says so and names
@@ -221,14 +220,6 @@ def test_a_cancel_whose_list_cannot_be_read_first_sends_nothing():
     assert env["blocked"]["gate"] == "read_timeout"
 
 
-def test_a_start_whose_id_holds_another_scheme_is_not_applied():
-    """The start's id read back with another type or target is not the new scheme."""
-    gw = _Gateway({"success": True, "result": {"scheme_id": 152}}, {"schemes": [NEXT]})
-    env = _do(gw, action="start", scheme="learn_language", target_id=10447)
-    assert env["verdict"] == "rejected"
-    assert env["blocked"]["gate"] == "write_unconfirmed"
-
-
 def test_a_cancel_without_scheme_id_is_refused_before_the_bridge():
     gw = _Gateway()
     env = _do(gw, action="cancel")
@@ -244,23 +235,34 @@ def test_an_unknown_scheme_action_names_the_read_that_answers_it():
     assert "scheme_targets" in env["blocked"]["summary"]
 
 
-def test_a_timed_out_start_is_pending_not_applied():
-    gw = _Gateway({"success": False, "reason": "intent_timeout_no_result"})
-    env = _do(gw, action="start", scheme="murder", target_id=TARGET)
-    assert env["verdict"] == "pending"
-
-
 # --- discover ------------------------------------------------------------------
 
 def test_scheme_targets_asks_the_bridge_check():
-    result = {"scheme": "befriend", "valid_count": 1, "targets": [{"id": TARGET}]}
+    result = {"scheme": "sway", "valid_count": 1, "targets": [{"id": TARGET}]}
     gw = _Gateway(check_reply={"success": True, "result": result})
-    env = asyncio.run(redesign.scheme_targets_impl(gw, "befriend", character_id=OWNER,
+    env = asyncio.run(redesign.scheme_targets_impl(gw, "sway", character_id=OWNER,
                                                    candidates=[TARGET, 0], max_results=3))
-    assert gw.checks == [("scheme_action", {"actor_id": OWNER, "action": "check",
-                                              "scheme": "befriend", "candidates": [TARGET],
-                                              "max_results": 3})]
-    assert env["ok"] is True and env["result"] == result
+    assert gw.checks[0] == ("scheme_action", {"actor_id": OWNER, "action": "check",
+                                              "scheme": "sway", "candidates": [TARGET],
+                                              "max_results": 3})
+    # the button that starts it did not answer: its target is not called valid
+    assert env["ok"] is True and env["result"]["targets"] == [] and env["result"]["valid_count"] == 0
+    assert env["result"]["unchecked"] == [{"id": TARGET}]
+
+
+@pytest.mark.parametrize("button", [True, False])
+def test_a_scheme_target_is_valid_only_when_its_button_is_too(button):
+    gw = _Gateway(check_reply={"success": True, "result": {"scheme": "sway", "valid_count": 1, "targets": [{"id": TARGET}]}})
+    asked = gw.read
+
+    async def read(action, params=None, **kw):
+        if action == "query_interaction_check":
+            return {"success": True, "result": {"results": [{"target_id": TARGET, "sendable": button, "answer": "yes"}]}}
+        return await asked(action, params, **kw)
+    gw.read = read
+    out = asyncio.run(redesign.scheme_targets_impl(gw, "sway", character_id=OWNER, candidates=[TARGET]))["result"]
+    assert [t["id"] for t in out["targets"]] == ([TARGET] if button else [])
+    assert out["valid_count"] == int(button) and len(out.get("refused") or []) == int(not button)
 
 
 def test_scheme_targets_without_a_scheme_is_refused():
@@ -272,8 +274,19 @@ def test_scheme_targets_without_a_scheme_is_refused():
 
 def test_scheme_targets_refusal_is_typed():
     gw = _Gateway(check_reply={"success": False, "reason": "scheme_type_not_found:murdr"})
-    env = asyncio.run(redesign.scheme_targets_impl(gw, "murdr", character_id=OWNER))
+    env = asyncio.run(redesign.scheme_targets_impl(gw, "murder", character_id=OWNER))
     assert env["blocked"]["gate"] == "name_not_found"
+
+
+@pytest.mark.parametrize("scheme", ["befriend", "seduce", "convert_to_witchcraft", "generate_claim", "murdr", "x" * 200])
+def test_a_scheme_no_call_starts_asks_the_game_nothing_of_anyone(scheme):
+    """Its check would answer of the person named, for an act the seat cannot do. CONTROL: an open one is asked."""
+    gw = _Gateway(check_reply={"success": True, "result": {"scheme": scheme, "valid": True, "target_id": TARGET}})
+    env = asyncio.run(redesign.scheme_targets_impl(gw, scheme, character_id=OWNER, target_id=TARGET))
+    assert env["ok"] is False and gw.checks == [] and "result" not in {k for k, v in env.items() if v}
+    assert "fabricate_targets" in json.dumps(env["blocked"])
+    asyncio.run(redesign.scheme_targets_impl(gw, "murder", character_id=OWNER, target_id=TARGET))
+    assert gw.checks
 
 
 def test_scheme_types_passes_the_database_through():
@@ -290,7 +303,7 @@ def test_the_discover_vocabulary_names_both_scheme_reads():
 
 def test_the_do_argument_table_lists_the_scheme_keys():
     table = do_intent_args.extract(pathlib.Path(redesign.__file__).read_text())
-    assert table["scheme"] == ["action", "target_id", "scheme", "scheme_id"]
+    assert table["scheme"] == ["action", "check", "target_id", "scheme", "scheme_id"]
 
 
 # --- the bridge side the routes rely on (read from the source) -----------------
@@ -337,7 +350,7 @@ def test_scheme_targets_with_no_list_checks_the_rulers_own_circle():
             return await super().read(action, params)
 
     gw = _Circle(check_reply={"success": True, "result": {"targets": []}})
-    env = asyncio.run(redesign.scheme_targets_impl(gw, "befriend", character_id=OWNER))
+    env = asyncio.run(redesign.scheme_targets_impl(gw, "sway", character_id=OWNER))
     assert gw.checks[0][1]["candidates"] == [1, 2, 77, 3, 88, 4]
     assert [s["from"] for s in env["result"]["candidates_from"]] == [
         f"court_of:{OWNER}", "liege", "court_of:77", "court_of:88", "claim_holders"]
@@ -432,14 +445,14 @@ def _refused_via_server(row):
             if action == "query_character":
                 return {"id": 9238, "name": "X", "alive": True}
             if action == "scheme_action":
-                return {"success": True, "result": {"scheme": "befriend", "targets": [],
+                return {"success": True, "result": {"scheme": "sway", "targets": [],
                                                     "refused": [row]}}
             return {}
 
         def game(self):
             return {"tick": 1, "date": "867.1.1", "paused": True, "speed": 1}
 
-    env = asyncio.run(R.scheme_targets_impl(Gw(), "befriend", character_id=9238, candidates=[4242]))
+    env = asyncio.run(R.scheme_targets_impl(Gw(), "sway", character_id=9238, candidates=[4242]))
     (out,) = env["result"]["refused"]
     return out
 
@@ -485,23 +498,6 @@ def test_the_discover_description_promises_no_debug_on_a_scheme_row():
 
 # --- The do path names the title-claim door ------
 
-def test_a_title_scheme_start_is_refused_with_the_fabricate_door():
-    """do(intent="scheme", scheme="generate_claim") was refused
-    engine_refused_can_start_scheme with no next call, while discover's check named
-    do(action_class="fabricate_targets"). The bridge's start now refuses a
-    title-target type as the check does (scheme_target_refusal) and the server
-    answers both with title_scheme_blocked."""
-    gw = _Gateway({"success": False, "action": "scheme_action", "actor_id": OWNER,
-                   "target_id": TARGET, "scheme": "generate_claim",
-                   "reason": "scheme_type_targets_a_title"})
-    env = _do(gw, action="start", scheme="generate_claim", target_id=TARGET)
-    b = env["blocked"]
-    assert env["verdict"] == "rejected"
-    assert b["gate"] == "target_ineligible" and b["raw_reason"] == "scheme_type_targets_a_title"
-    assert b["fix"] == redesign.TITLE_CLAIM_DOOR == {"tool": "do", "args": {"action_class": "fabricate_targets"}}
-    assert "task_fabricate_claim" in b["summary"], b
-
-
 def test_the_start_and_the_check_refuse_a_title_scheme_through_one_reader():
     """One definition: scheme_target_refusal is the only reader of TARGET_TYPE for a
     refusal, and the start asks it before CanStartScheme."""
@@ -513,3 +509,35 @@ def test_the_start_and_the_check_refuse_a_title_scheme_through_one_reader():
     assert start.index("scheme_target_refusal(type_ptr)") < start.index("scheme_can_start(")
     check = eng[eng.index("bool execute_scheme_check_intent(Intent* intent) {"):]
     assert "scheme_target_refusal(type_ptr)" in check.split("\n}\n", 1)[0]
+
+
+# --- what the reply says of whom it asked, and of a sway the game refuses ------
+
+def _sway_gateway(opinion):
+    class G(_Gateway):
+        async def read(self, action, params=None):
+            if action == "query_opinion":
+                return {"opinion": 5, "reverse_opinion": opinion}
+            return await super().read(action, params)
+    return G(check_reply={"success": True, "result": {"valid": False, "target_id": TARGET, "reasons": [
+        {"check": "allow", "text": ""}]}})
+
+
+@pytest.mark.parametrize("opinion, said", [(63, True), (50, False), (None, False)])
+def test_a_refused_sway_above_opinion_50_says_the_games_rule(opinion, said):
+    out = asyncio.run(redesign.scheme_targets_impl(_sway_gateway(opinion), "sway", character_id=OWNER,
+                                                   target_id=TARGET))["result"]
+    assert (out.get("sway_rule") == redesign.SWAY_AI_RULE) is said
+    assert out.get("his_opinion_of_you") == (63 if said else None)
+
+
+def test_a_court_that_did_not_read_is_not_an_empty_one():
+    class G(_Gateway):
+        async def read(self, action, params=None):
+            if action == "query_character":
+                return {"id": OWNER, "alive": True, "liege_id": 0}
+            if action in ("search_characters", "query_claims"):
+                return {}
+            return await super().read(action, params)
+    _pool, sources = asyncio.run(redesign._scheme_target_pool(G(), OWNER))
+    assert [s["from"] for s in sources if s.get("unread")] == [f"court_of:{OWNER}", "claim_holders"]

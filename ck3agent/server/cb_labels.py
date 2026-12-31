@@ -1,11 +1,8 @@
 """What a casus belli takes and grants, from the game's own files.
 
 The cbs rows' `scope` and `grants` come from a static table in the bridge (query_handlers.cpp
-cb_semantics_for). The map study found ducal_conquest_cb labelled "scope duchy, grants the targeted
-de-jure duchy": the game's file says it targets a COUNTY next to your land, in an uncreated de jure
-duchy where you hold a county, and only for a ruler with the Ducal Conquest perk; and its invalid row
-gave no reason. Each row below was checked against CK3 1.18.3.1's common/casus_belli_types/ (the file
-and lines named in `source`); `requires` names what the file's allowed_for_character and
+cb_semantics_for). Each row below is held against the game's common/casus_belli_types/ by
+test_map_digest_and_turn_one_notes and test_game_facts_1212; `requires` names what the file's allowed_for_character and
 valid_to_start ask. This table overrides the bridge's text for these casus belli (the bridge's table
 carries the same words; test_map_digest_and_turn_one_notes checks the two agree), and `missing_now` says which requirement a
 read shows unmet.
@@ -19,52 +16,44 @@ from typing import Any, Optional
 
 DUCAL_CONQUEST_PERK = "ducal_conquest_perk"
 
-#: cb -> (scope, grants, requires, source)
+#: cb -> (scope, grants, requires)
 LABELS: dict = {
     "ducal_conquest_cb": (
-        "county",
-        "one county next to your land in an uncreated de jure duchy where you hold a county",
+        "duchy",
+        "every county the defender or his vassals hold in one uncreated de jure duchy where you hold a county",
         ["the Ducal Conquest perk (ducal_conquest_perk: diplomacy, Foreign Affairs, after Thoughtful)",
-         "a county of yours in the target's de jure duchy, that duchy not created",
-         "the target county borders your land (neighbor_land)",
-         "50 prestige as a count, 100 above, times the common multipliers"],
-        "00_conquest.txt ducal_conquest_cb (allowed_for_character, target_titles, valid_to_start, cost)"),
+         "a county of your realm in the target duchy, that duchy not created",
+         "the duchy holds land of his that borders yours",
+         "a price in prestige, shown before you declare"]),
     "county_conquest_cb": (
         "county",
         "one de jure county (the targeted county)",
-        ["conquest casus belli by government or faith (can_use_conquest_cbs_trigger: tribal, clan, "
-         "nomadic or a faith's parameter)"],
-        "00_conquest.txt county_conquest_cb (allowed_for_character, target_title_tier county)"),
+        ["conquest casus belli by government or faith (tribal, clan, nomadic or a faith that allows it)"]),
     "duchy_conquest_cb": (
         "duchy",
         "the whole targeted de jure duchy (every county held by the defender or his vassals)",
-        ["conquest casus belli by government or faith (can_use_conquest_cbs_trigger)"],
-        "00_conquest.txt duchy_conquest_cb (allowed_for_character, target_title_tier duchy)"),
+        ["conquest casus belli by government or faith",
+         "prestige level 3 (less for some cultures, and for a clan of an antagonistic house); a king or above: not prestige level -1"]),
     "de_jure_cb": (
         "titles",
-        "every title of the defender's whose de jure liege title, or one above it, you or your liege hold",
-        ["the culture innovation innovation_divine_right"],
-        "00_dejure_war.txt de_jure_cb (allowed_for_character, target_titles de_jure, valid_to_start)"),
+        "every title of the defender's whose de jure liege title, or one above it, you or a vassal of yours hold",
+        ["the culture innovation innovation_divine_right"]),
     "individual_duchy_de_jure_cb": (
         "duchy",
-        "one de jure duchy under a title you or your liege hold",
-        ["the culture innovation innovation_casus_belli"],
-        "00_dejure_war.txt individual_duchy_de_jure_cb (allowed_for_character, valid_to_start tier_duchy)"),
+        "one de jure duchy under a title you or a vassal of yours hold",
+        ["the culture innovation innovation_casus_belli"]),
     "individual_county_de_jure_cb": (
         "county",
-        "one county under a de jure title you or your liege hold",
-        ["the culture innovation innovation_casus_belli", "100 prestige times the common multipliers"],
-        "00_dejure_war.txt individual_county_de_jure_cb (allowed_for_character, valid_to_start, cost)"),
+        "one county under a de jure title you or a vassal of yours hold",
+        ["the culture innovation innovation_casus_belli", "a price in prestige, shown before you declare"]),
     # A holy war for one county (the bridge said "faith_counties"; the file's target is a county)
     "minor_religious_war": (
         "county",
         "one county next to your land or across water, held by the defender or his vassals, with what lies under it",
-        ["your faith hostile or worse to his (faith_hostility_level), holy wars not forbidden, not unreformed",
+        ["your faith hostile or worse to his, holy wars not forbidden, not unreformed",
          "he is not your liege nor under your top liege",
-         "piety level 1 (0 with cb_lower_piety_level_requirement); a king or above: not piety level -1",
-         "100 piety times the common and holy-war multipliers"],
-        "00_religious_war.txt minor_religious_war (allowed_for_character(_display_regardless), "
-        "allowed_against_character, target_titles, valid_to_start, cost)"),
+         "piety level 2 (one less for some cultures and houses); a king or above: not piety level -1",
+         "a price in piety, shown before you declare"]),
 }
 
 
@@ -74,12 +63,11 @@ def relabel(opt: dict) -> dict:
     lab = LABELS.get(str(opt.get("cb") or ""))
     if lab is None:
         return opt
-    scope, grants, requires, source = lab
+    scope, grants, requires = lab
     if (opt.get("scope"), opt.get("grants")) != (scope, grants):
         opt["bridge_label"] = {"scope": opt.get("scope"), "grants": opt.get("grants")}
     opt["scope"], opt["grants"] = scope, grants
     opt["requires"] = list(requires)
-    opt["label_source"] = source
     return opt
 
 
@@ -118,12 +106,12 @@ async def ducal_conquest_row(gw, me: int, all_opts: list) -> Optional[dict]:
 #: conditions the reads here do not evaluate, the file). Built, not proven live.
 PERK_GATED: dict = {
     # cb -> (perk, the alternatives and target conditions not read; source 00_vassalization.txt allowed_for_character,
-    # allowed_against_character: a struggle that unlocks it, the conqueror variable, the defender independent,
-    # bordering your realm, at most vassalization_size_limit counties)
-    "vassalization_cb": ("forced_vassalage_perk", "struggle, conqueror, his size, border"),
+    # allowed_against_character: a Guelph or a Ghibelline, a struggle that unlocks it, a conqueror; the defender
+    # independent, of a lower rank, bordering your realm, at most vassalization_size_limit counties)
+    "vassalization_cb": ("forced_vassalage_perk", "struggle, Guelph or Ghibelline, conqueror, his size, rank, border"),
 }
 #: kept short: the cbs reply is bounded (test_declare_war_cost_gates)
-ENGINE_FAILED_UNREAD = "no condition named; allowed_for_character, valid_to_start not evaluated"
+ENGINE_FAILED_UNREAD = "no condition named, and which was not met is not read"
 
 
 async def engine_failed_rows(gw, me: int, all_opts: list) -> Optional[dict]:

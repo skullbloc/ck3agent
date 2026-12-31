@@ -4,6 +4,10 @@
 //
 // Split from action_dispatch.cpp (mechanical refactor, no logic changes).
 
+#include "holding_districts_game.h"
+#include "tier_and_id.h"
+#include "demo_mode.h"   // CK3_BRIDGE_DEMO: UI-input verbs refused
+#include "script_templates.h"   // demo_actor_unowned_ok
 #include "played_line.h"
 #include "log_redact.h"   // No token reaches the log
 #include "pause_alarm.h"
@@ -17,10 +21,12 @@
 #include "skip_held_heir.h"
 #include "game_date.h"
 #include "snapshot.h"
+#include "read_gaps.h"        // What a read could not see is named in its reply
 #include "pipeline.h"
 #include "episode_policy.h"
 #include "budget_ledger.h"
 #include "vassal_roster.h"
+#include "build_gate.h"   // unavailable_on_build by name
 #include "win_anchor_refusal.h"   // not_on_windows by name
 #include "engine_id.h"           // the whole id a game function compares
 #ifdef _WIN32
@@ -64,54 +70,35 @@ void init_action_dispatch() {
 // =============================================================================
 // Liege Resolution Helper
 // =============================================================================
-// The liege is stored as CCharacter* at SLandedCharacterData + 0x448 (LIEGE_PTR).
-// Confirmed this with 8 accessor functions.
-// Previous code incorrectly read core_data + 0x274 which is NOT the liege.
+// The liege: SLandedCharacterData + 0x1C0 (the realm record), + 0x28 in it, a CCharacter*
+// (the getter behind the script's is_vassal_of). +0x448 is the ruler's royal court.
 // Returns 0 if independent or unlanded.
-// Resolve title_realm (SLandedCharacterData) for a character, with fallback probing.
-// Primary path: char+0x1b8 (TITLE_REALM_DATA).
-// Fallback: if null but core_data::IS_RULER is set, probe neighboring pointer slots
-// for a valid title_realm struct (handles +-8 byte layout shifts across patches).
+// Resolve title_realm (SLandedCharacterData) for a character: *(char+0x1b8), null for
+// everyone who holds no land. No other slot is asked: this once tried +0x1c0 and +0x1b0
+// behind a null and took what looked like a realm (a tier 1..5, a count 1..499), but
+// those are the diplomatic and the courtier data. In a dump of 40,138 characters all
+// 35,545 without land had +0x1b8 null, and none of their neighbours passed; one that did
+// would have given a stranger's titles to a landless man, and a script its target.
 uintptr_t resolve_title_realm(uintptr_t char_addr) {
     // safe_read returns 0 on unmapped addresses, so we don't need an
     // entry is_mapped(char_addr) check. Derived pointers ARE validated below
     // before any further dereference.
     uintptr_t title_realm = safe_read<uintptr_t>(char_addr + ck3::character::TITLE_REALM_DATA);
     if (title_realm && is_mapped(title_realm)) return title_realm;
+    if (title_realm) read_gaps::unread("the realm");   // held, and out of reach: not a landless character
 
-    // Fallback: probe neighboring slots (cross-patch layout shift)
-    // core_data::IS_RULER at 0x54C is unreliable — always probe if primary fails
-    static const size_t probe_offsets[] = { 0x1c0, 0x1b0 };
-    for (size_t off : probe_offsets) {
-        uintptr_t candidate = safe_read<uintptr_t>(char_addr + off);
-        if (!candidate || !is_mapped(candidate)) continue;
-        // Validate: TIER at +0x1D4 should be 1-5 for a landed ruler
-        int32_t tier = safe_read<int32_t>(candidate + ck3::title_realm::TIER);
-        if (tier < 1 || tier > 5) continue;
-        // Validate: TITLE_ARRAY_COUNT should be positive and reasonable
-        int32_t tcnt = safe_read<int32_t>(candidate + ck3::title_realm::TITLE_ARRAY_COUNT);
-        if (tcnt <= 0 || tcnt >= 500) continue;
-        if (g_logfile) {
-            fprintf(g_logfile,
-                "[CK3-Bridge] resolve_title_realm: char %u RECOVERED at +0x%zx (tier=%d, titles=%d)\n",
-                safe_read<uint32_t>(char_addr + ck3::character::ID) & 0xFFFFFF, off, tier, tcnt);
-            fflush(g_logfile);
-        }
-        return candidate;
-    }
     if (g_logfile) {
-        // FIRST PER CHARACTER, then a rollup. This line was 19-85% of
-        // every bridge log in the recorded episodes (one: 195,823 of 229,852
-        // lines) and was eating the 64MB rotation headroom that sealed
-        // evidence depends on. Keyed on the character so every distinct fact
-        // still reaches the log exactly once.
+        // The first few characters, then the rollup. Most people hold no land, so
+        // this is no fault, and one search over the characters wrote 48,600 of
+        // these lines (5.4 MB). The rollup still counts every one.
+        constexpr size_t kNamed = 20;
         static bridge::FirstPerKeyLog gate;
         const uint32_t cid =
             safe_read<uint32_t>(char_addr + ck3::character::ID) & 0xFFFFFF;
         const auto d = gate.observe(cid);
-        if (d.log_line) {
+        if (d.log_line && d.distinct <= kNamed) {
             fprintf(g_logfile,
-                "[CK3-Bridge] resolve_title_realm: char %u IS_RULER=1 but"
+                "[CK3-Bridge] resolve_title_realm: char %u holds no land:"
                 " no valid title_realm found (first for this char)\n", cid);
             fflush(g_logfile);
         }
@@ -148,25 +135,8 @@ uint32_t get_liege_id_from_addr(uintptr_t char_addr) {
 
     uint32_t self_id = safe_read<uint32_t>(char_addr + ck3::character::ID) & 0xFFFFFF;
 
-    // PATH 1 (title_realm+0x448 LIEGE_PTR) is UNRELIABLE in
-    // this build. For an INDEPENDENT ruler it is either NULL (Asian tier-5 emperors) or a
-    // non-null *mapped sentinel/economy* object whose char-id field reads 0xFFFFFF (and is
-    // occasionally junk e.g. 0x6) — it does NOT point to a real liege CCharacter. The old
-    // code returned `liege_ptr+0x18 & 0xFFFFFF` for any safe_ptr, so it leaked the 0xFFFFFF
-    // sentinel (and self/garbage) as a bogus "liege id". We now (FIX #liege_id) require the
-    // resolved id to ROUND-TRIP through the character DB (validate_liege_id): the DB entry
-    // pointer for that id must equal the pointer we read it from. A small garbage/stale id
-    // (the liege_id=3 symptom) no longer passes; we fall through to PATH 2, else return 0.
-    uintptr_t liege_ptr = safe_read<uintptr_t>(title_realm + ck3::title_realm::LIEGE_PTR);
-    if (safe_ptr(liege_ptr)) {
-        uint32_t lid = safe_read<uint32_t>(liege_ptr + ck3::character::ID) & 0xFFFFFF;
-        uint32_t v = validate_liege_id(lid, self_id, liege_ptr);
-        if (v) return v;
-        // else: sentinel/self/garbage/stale 0x448 -> fall through to PATH 2
-    }
-
-    // PATH 2: Realm parent at title_realm+0x1C0 -> +0x28 (mirroring FUN_067539c0).
-    // This is the AUTHORITATIVE liege signal. A real, different, non-sentinel, DB-roundtrip
+    // The realm record at title_realm+0x1C0 -> +0x28 (as FUN_067539c0, the getter behind
+    // the script's is_vassal_of and 33 more triggers). A real, different, non-sentinel, DB-roundtrip
     // holder id => vassal. Null/0/0xFFFFFF/self/stale => independent (return 0).
     uintptr_t realm_parent = safe_read<uintptr_t>(title_realm + ck3::title_realm::REALM_PARENT_OBJ);
     if (safe_ptr(realm_parent)) {
@@ -385,10 +355,13 @@ void* lookup_interaction(const char* interaction_type) {
 }
 
 void* lookup_decision(const char* decision_type) {
+    return decision_by_hash(game_string_hash(decision_type, static_cast<uint32_t>(strlen(decision_type))));
+}
+
+void* decision_by_hash(uint32_t hash) {
     uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::DECISION_DB);
     if (!db) return nullptr;
 
-    uint32_t hash = game_string_hash(decision_type, static_cast<uint32_t>(strlen(decision_type)));
     uintptr_t table_base = safe_read<uintptr_t>(db + ck3::decision_ht::TABLE_OFFSET);
     uint32_t capacity_mask = safe_read<uint32_t>(db + ck3::decision_ht::CAPACITY_OFFSET);
     if (!table_base) return nullptr;
@@ -529,11 +502,16 @@ std::vector<std::pair<uint32_t, uintptr_t>> vassal_contracts(uintptr_t title_rea
 // of 1.1 builds at 0.91 days a day; `time_factor` is that raw factor. A factor
 // below 1e-5 (the execute's 0) finishes the build on the next advance, so the rate
 // is reported as null there.
+#ifdef CK3_TARGET_1_21_2   // the start of one construction, not of the holding
+static constexpr uintptr_t kConstructionLeft = bridge::districts::C_LEFT, kConstructionFactor = bridge::districts::C_FACTOR;
+#else
+static constexpr uintptr_t kConstructionLeft = ck3::building_slots::CONSTRUCTING_REMAINING, kConstructionFactor = ck3::building_slots::CONSTRUCTING_SPEED;
+#endif
 void emit_construction_progress(ResponseBuilder& r, uintptr_t slot_container) {
     const double left = static_cast<double>(
-        safe_read<int64_t>(slot_container + ck3::building_slots::CONSTRUCTING_REMAINING)) / 100000.0;
+        safe_read<int64_t>(slot_container + kConstructionLeft)) / 100000.0;
     const double factor = static_cast<double>(
-        safe_read<int64_t>(slot_container + ck3::building_slots::CONSTRUCTING_SPEED)) / 100000.0;
+        safe_read<int64_t>(slot_container + kConstructionFactor)) / 100000.0;
     r.key("days_left"); r.value_float(left);
     r.key("progress_per_day");
     if (factor >= 1e-5) r.value_float(1.0 / factor); else r.value_null();
@@ -578,7 +556,7 @@ void emit_culture_fields(ResponseBuilder& r, uintptr_t culture_obj, uint32_t cul
 
 void emit_culture_fields_by_id(ResponseBuilder& r, uint32_t culture_id,
                                const char* id_key, const char* name_key, const char* script_key) {
-    uintptr_t obj = (culture_id != 0 && culture_id != 0xFFFFFFFF)
+    uintptr_t obj = (bridge::is_culture_or_faith(culture_id))
         ? ad_db_lookup(ck3::globals::CULTURE_INDEXED_DB, culture_id) : 0;
     emit_culture_fields(r, obj, culture_id, id_key, name_key, script_key);
 }
@@ -601,14 +579,15 @@ CharName ad_read_char_name_full(uintptr_t c) {
     CharName out{std::string(), std::string(), false};
     if (!safe_ptr(c)) return out;
     // The name cache first. A miss QUEUES the id for the game thread.
-    uint32_t char_id = safe_read<uint32_t>(c + ck3::character::ID) & 0xFFFFFF;
-    if (char_id != 0 && char_id != 0xFFFFFF) {
+    // By the whole id: the 24-bit slot may have been a dead man's (name_tables.cpp).
+    uint32_t char_id = safe_read<uint32_t>(c + ck3::character::ID);
+    if ((char_id & 0xFFFFFF) != 0 && char_id != 0xFFFFFFFF) {
         std::string cached = get_cached_character_name(char_id);
         if (!cached.empty()) { out.name = std::move(cached); return out; }
     }
     // Miss: read the key off the object for the diagnostic field. It is NOT
     // the name.
-    uintptr_t override_flag = safe_read<uintptr_t>(c + ck3::character::OVERRIDE_FLAG);
+    uintptr_t override_flag = safe_read<uintptr_t>(c + ck3::character::OVERRIDE_NAME_LEN);
     uintptr_t name_addr = (override_flag != 0)
         ? (c + ck3::character::OVERRIDE_NAME)
         : (c + ck3::character::FIRST_NAME);
@@ -621,7 +600,7 @@ CharName ad_read_char_name_full(uintptr_t c) {
     out.key.clear();
     return out;
 #else
-    out.pending = !out.key.empty();
+    out.pending = !out.key.empty() && safe_read<uintptr_t>(c + ck3::character::DEATH_DATE) == 0;
     return out;
 #endif
 }
@@ -636,9 +615,18 @@ void emit_char_name(ResponseBuilder& r, uintptr_t c) {
         r.key("name"); r.value_string(n.name.c_str(), n.name.size());
         return;
     }
-    if (n.pending) {
+    if (!n.key.empty()) {
         r.key("name_key"); r.value_string(n.key.c_str(), n.key.size());
-        r.key("name_pending"); r.value_bool(true);
+        if (n.pending) { r.key("name_pending"); r.value_bool(true); }
+    }
+}
+
+void emit_char_name_as(ResponseBuilder& r, const char* as_name, const char* script_key, uintptr_t c) {
+    const CharName n = ad_read_char_name_full(c);
+    if (!n.name.empty()) {
+        r.key(as_name); r.value_string(n.name.c_str(), n.name.size());
+    } else if (!n.key.empty()) {
+        r.key(script_key); r.value_string(n.key.c_str(), n.key.size());
     }
 }
 
@@ -669,7 +657,7 @@ std::string house_name(uintptr_t house_obj) {
 std::string char_house_name(uintptr_t c) {
     if (!c || !is_mapped(c)) return {};
     const uint32_t house_id = safe_read<uint32_t>(c + ck3::character::HOUSE_ID_DIRECT);
-    if (house_id == 0 || house_id == 0xFFFFFFFF) return {};
+    if (!bridge::is_house(house_id)) return {};
     uintptr_t hobj = ad_db_lookup(ck3::globals::HOUSE_DB, house_id & 0xFFFFFF);
     if (!hobj || !is_mapped(hobj)) return {};
     return house_name(hobj);
@@ -701,7 +689,7 @@ uintptr_t faith_lookup(uint32_t faith_id) {
 // FAITH_KEY (+0x98, "norse_pagan"). Both empty when the id does not resolve.
 NamePair faith_names(uint32_t faith_id) {
     NamePair out;
-    if (faith_id == 0 || faith_id == 0xFFFFFFFF) return out;
+    if (!bridge::is_culture_or_faith(faith_id)) return out;
     uintptr_t fo = faith_lookup(faith_id);
     if (!fo) return out;
     out.name = ad_read_std_string(fo + faith::DISPLAY_NAME);
@@ -715,12 +703,12 @@ NamePair culture_obj_names(uintptr_t culture_obj) {
     NamePair out;
     if (!culture_obj || !is_mapped(culture_obj)) return out;
     out.name = ad_read_std_string(culture_obj + culture::NAME);
-    out.key  = ad_read_std_string(culture_obj + culture::SCRIPT_KEY);
+    out.key  = culture_script_key(culture_obj);
     return out;
 }
 
 NamePair culture_names(uint32_t culture_id) {
-    if (culture_id == 0 || culture_id == 0xFFFFFFFF) return {};
+    if (!bridge::is_culture_or_faith(culture_id)) return {};
     return culture_obj_names(ad_db_lookup(ck3::globals::CULTURE_INDEXED_DB, culture_id));
 }
 
@@ -738,11 +726,11 @@ void emit_faith_fields(ResponseBuilder& r, uint32_t faith_id,
 std::string char_dynasty_name(uintptr_t c) {
     if (!c || !is_mapped(c)) return {};
     const uint32_t house_id = safe_read<uint32_t>(c + ck3::character::HOUSE_ID_DIRECT);
-    if (house_id == 0 || house_id == 0xFFFFFFFF) return {};
+    if (!bridge::is_house(house_id)) return {};
     uintptr_t hobj = ad_db_lookup(ck3::globals::HOUSE_DB, house_id & 0xFFFFFF);
     if (!hobj || !is_mapped(hobj)) return {};
     const uint32_t d = safe_read<uint32_t>(hobj + dynasty_house_obj::DYNASTY_ID);
-    if (d == 0 || d == 0xFFFFFFFF) return {};
+    if (!bridge::is_dynasty(d)) return {};
     return dynasty_name(ad_db_lookup(ck3::globals::DYNASTY_DB, d & 0xFFFFFF));
 }
 
@@ -754,16 +742,11 @@ void emit_char_names(ResponseBuilder& r, uintptr_t c) {
     // Character name: `name` when localized, else `name_key` + `name_pending`
     // (the key is stored directly on CCharacter at +0x20, with
     // the override at +0x40).
-    CharName n = ad_read_char_name_full(c);
-    if (!n.name.empty()) {
-        r.key("name"); r.value_string(n.name.c_str(), n.name.size());
-    } else if (n.pending) {
-        r.key("name_key"); r.value_string(n.key.c_str(), n.key.size());
-        r.key("name_pending"); r.value_bool(true);
-    } else if (g_logfile) {
+    emit_char_name(r, c);
+    if (const CharName n = ad_read_char_name_full(c); n.name.empty() && n.key.empty() && g_logfile) {
         uint32_t cid = safe_read<uint32_t>(c + ck3::character::ID) & 0xFFFFFF;
         fprintf(g_logfile, "[CK3-Bridge] emit_char_names: char %u name empty (override_flag=%p)\n",
-                cid, (void*)safe_read<uintptr_t>(c + ck3::character::OVERRIDE_FLAG));
+                cid, (void*)safe_read<uintptr_t>(c + ck3::character::OVERRIDE_NAME_LEN));
         fflush(g_logfile);
     }
     // House name (char_house_name: the one reader, NAME +0x248).
@@ -841,6 +824,9 @@ void enable_all_ai() {
 static constexpr uintptr_t ai_toggle_rva(size_t i) {
 #ifdef _WIN32
     return ck3_win::globals::AI_TOGGLE[i];
+#elif defined(CK3_TARGET_1_21_2)
+    // Two passes more: TenetsAndRites at 0x04, TradeRoutes at 0x10.
+    return ck3::globals::AI_TOGGLE_BASE + i + (i >= 0x04 ? 1 : 0) + (i >= 0x0F ? 1 : 0);
 #else
     return ck3::globals::AI_TOGGLE_BASE + i;
 #endif
@@ -2004,7 +1990,7 @@ bool is_bridge_management_verb(const char* action_type) {
         "set_character_ai",
         // bridge automation / observer
         "set_controlled_character", "release_character",
-        "select_observe_default", "enter_observe_mode", "inject_mouse_click",
+        "select_observe_default", "enter_observe_mode", "inject_mouse_click", "quit_game",
         // steering overrides (bridge-local flags consumed by hooks)
         "set_cb_selector_override", "set_offgoal_veto",
         "set_war_stance_record_walk",
@@ -2223,6 +2209,7 @@ static const char* action_log_kind(const char* action_type) {
     if (!action_type || !action_type[0]) return nullptr;
     static const char* const kLoggedMgmt[] = {
         "pause_game", "unpause_game", "set_pause", "set_speed",
+        "quit_game",
         "set_character_ai",
         "set_offgoal_veto",
         "set_faction_demand_response",
@@ -2661,10 +2648,6 @@ static bool case_query_meta(const char* params_json, std::string* response_out) 
         return do_query_memory_probe(params_json, response_out);
     }
 #endif
-    if (strcmp(query_type, "character_memories") == 0
-            || strcmp(query_type, "memories") == 0) {
-        return do_query_character_memories(params_json, response_out);
-    }
 #ifdef CK3_BRIDGE_DEBUG_VERBS
     if (strcmp(query_type, "resolve_global") == 0) {
         return do_query_resolve_global(params_json, response_out);
@@ -2707,7 +2690,7 @@ static bool fail_if_no_context(const char* action_name, std::string* response_ou
 // the define adds to action_registry.inc.
 static const char* const kDebugVerbs[] = {
     "memory_probe", "resolve_global", "inject_mouse_click",
-    "select_observe_default", "set_cb_selector_override",
+    "select_observe_default", "set_cb_selector_override", "query_asked_as_played",
 };
 
 bool debug_verb_compiled_out(const char* verb) {
@@ -2754,6 +2737,21 @@ bool dispatch_action(const char* action_type, const char* params_json,
     if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] Action: %s params: %s\n", action_type,
                            bridge::redact_for_log(params_json ? params_json : "").c_str());   // log_redact.h
     if (refuse_debug_verb(action_type, response_out)) return false;
+    // CK3_BRIDGE_DEMO=1 (demo_mode.h): a human plays this game. No synthetic
+    // click and no lobby unpause reaches his screen, whatever the build.
+    if (bridge::demo_mode::verb_refused(bridge::demo_mode::on(), action_type)) {
+        if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] %s refused: %s\n", action_type,
+                               bridge::demo_mode::kRefusalHuman);
+        if (response_out) {
+            ResponseBuilder r; r.begin_object();
+            r.key("success"); r.value_bool(false);
+            r.key("action");  r.value_string(action_type);
+            r.key("reason");  r.value_string(bridge::demo_mode::kRefusalHuman);
+            r.end_object();
+            *response_out = r.take();
+        }
+        return false;
+    }
 
     // M1: per-session ownership + mode choke point.  Read-only actions are
     // allowed for everyone.  Mutations are refused in observe mode.  Mutations
@@ -2879,7 +2877,14 @@ bool dispatch_action(const char* action_type, const char* params_json,
             return false;
         }
 
-        if (strcmp(action_type, "set_controlled_character") != 0 &&
+        // CK3_BRIDGE_DEMO=1: a demo template's actor is addressed by title and
+        // guarded in script, never by claim (script_templates.h
+        // demo_actor_unowned_ok). The observe refusal above still applies.
+        const char* demo_tname = json_get_string(params_json, "template");
+        const bool demo_unowned = bridge::script_tpl::demo_actor_unowned_ok(
+            bridge::demo_mode::on(), action_type, demo_tname ? demo_tname : "");
+        if (!demo_unowned &&
+            strcmp(action_type, "set_controlled_character") != 0 &&
             strcmp(action_type, "release_character") != 0) {
             int actor_id = json_get_int(params_json, "actor_id");
             if (actor_id <= 0) actor_id = json_get_int(params_json, "character_id");
@@ -2937,6 +2942,24 @@ bool dispatch_action(const char* action_type, const char* params_json,
     // -> silent 20s+ stall; bit query_war_stance, query_dejure_progress and
     // query_map_graph before that). Add new actions to action_registry.inc, not
     // here.
+    // A library made for another CK3 build has no value there for something this action
+    // reads or calls: refused by name (build_gate.h; never on the pinned build).
+    if (const char* missing = bridge::build_gate::action_missing(action_type)) {
+        if (response_out) {
+            ResponseBuilder r; r.begin_object();
+            r.key("success"); r.value_bool(false);
+            r.key("action"); r.value_string(action_type);
+            r.key("reason"); r.value_string("unavailable_on_build");
+            r.key("game_version"); r.value_string(bridge::build_gate::kBuild);
+            r.key("missing"); r.value_string(missing);
+            r.key("detail"); r.value_string(
+                "this library has no value on this version of the game for something the action reads or calls; "
+                "nothing was asked of the game");
+            r.end_object();
+            *response_out = r.take();
+        }
+        return false;
+    }
     // Every registered handler runs inside an actor scope, so the
     // one resolver (actor_resolve.h) knows whether this call reads or writes
     // and the reply carries a typed `no_actor` refusal when it refused.
@@ -3008,7 +3031,13 @@ bool dispatch_action_with_response(const char* action_type, const char* params_j
     // FaultScope that saw an empty reply had nothing to mark.
     safe_read_clear();
     std::string resp;
-    bool ok = dispatch_action(action_type, params_json, response_out ? response_out : &resp);
+    bool ok;
+    {
+        // What a handler could not read, or cut, is named in the reply it left (read_gaps.h);
+        // a write's reply is about what was sent, and gains nothing
+        read_gaps::Scope gaps(!action_is_mutation(action_type) || call_is_read_only(action_type, params_json) ? (response_out ? response_out : &resp) : nullptr);
+        ok = dispatch_action(action_type, params_json, response_out ? response_out : &resp);
+    }
 
     // If handler succeeded but didn't populate response, generate one
     if (response_out && response_out->empty()) {

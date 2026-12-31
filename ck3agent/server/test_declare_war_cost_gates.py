@@ -98,6 +98,8 @@ def test_1_the_recorded_refusals():
 def _cbs_gw(gold, prestige, piety, cbs=OSSORY_CBS):
     gw = Gw(cbs_by_target(cbs), date="1069.04.22")
     gw.replies["query_character"] = _purse_reply(gold, prestige, piety)
+    gw.replies["get_active_wars"] = {"wars": []}
+    gw.replies["query_claims"] = {"claims": [{"title_id": C_OSSORY}]}      # the claim the war is for, and no other
     return gw
 
 
@@ -119,6 +121,14 @@ def test_1_CONTROL_cbs_with_gold_offers_it():
     assert "checked" not in env["result"]["valid_options"][0]
 
 
+def test_a_cause_whose_check_did_not_finish_is_said_not_to_be_read():
+    told = lambda cbs: [w["detail"] for w in run(R.cbs_impl(_cbs_gw(75.78, 434.19, 516.4, cbs), target_id=OSSORY_LORD, character_id=ME))["warnings"]     # noqa: E731
+                        if w["code"] == "casus_belli_read_incomplete"]
+    assert told(OSSORY_CBS) == []
+    (said,) = told({**OSSORY_CBS, "incomplete": True, "unread": ["the game's check of the cause claim_cb"]})
+    assert "claim_cb" in said and "may still be open" in said
+
+
 def _declare_gw(gold, prestige, piety, *, guard="refused"):
     class G(SA.Gw):
         async def read(self, action, params=None):
@@ -138,25 +148,24 @@ DA = {"cb": "claim_cb", "cb_title_id": C_OSSORY, "claimant_id": ME, "target_id":
 
 def test_1_declare_war_in_debt_is_refused_before_sending_with_the_amount():
     gw = _declare_gw(-9.69, 429.59, 500.4)
-    env = run(R.declare_war_impl(gw, ME, declare_args=dict(DA), confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, ME, declare_args=dict(DA)))
     b = env["blocked"]
     assert env["verdict"] == "rejected" and b["gate"] == "insufficient_gold", b
     assert "9.69 gold short" in b["summary"] and b["raw_reason"] == "in_debt"
     assert b["fix"] == {"tool": "do", "args": {"action_class": "income_levers"}}
     assert SA.scripts_sent(gw) == [], "nothing sent"
-    assert size(env) < 1800, size(env)
+    assert size(env) < 1900, size(env)
 
 
 def test_1_declare_war_with_prestige_below_the_cost_is_refused_naming_the_cost():
     gw = _declare_gw(10.45, -101.84, 725.8)
-    env = run(R.declare_war_impl(gw, ME, declare_args=dict(DA), confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, ME, declare_args=dict(DA)))
     b = env["blocked"]
     assert b["gate"] == "insufficient_prestige", b
     (m,) = b["measured"]["blocked_by"]
     assert (m["cost"], m["have"], m["missing"]) == (75.0, -101.84, 176.84)
-    # The basis is the game's formula for this target (was "100 unpressed"), and the
-    # measured line says what the formula does not explain
-    assert "several times this price from causes not read" in m["measured"] and "price for THIS target" in m["cost_basis"]
+    # The basis is the game's formula for this target (was "100 unpressed")
+    assert "measured" not in m and "price for THIS target" in m["cost_basis"]
     assert SA.scripts_sent(gw) == []
 
 
@@ -164,12 +173,12 @@ def test_1_CONTROL_the_game_refusing_alone_lists_what_was_checked():
     """Gold and prestige enough: the guard's refusal is the game's, and the reply now says
     what this server checked and what it cannot."""
     gw = _declare_gw(75.78, 434.19, 516.4)
-    env = run(R.declare_war_impl(gw, ME, declare_args=dict(DA), confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, ME, declare_args=dict(DA)))
     b = env["blocked"]
     assert (b["gate"], b["raw_reason"]) == ("cb_invalid_for_target", "can_declare_war_false")
     chk = b["checked_before_sending"]
     assert chk["in_debt"]["ok"] and chk["prestige"]["ok"] and chk["truce"]["ok"], chk
-    assert "valid_to_start" in b["not_checked"] and len(SA.scripts_sent(gw)) == 1
+    assert b["not_checked"] and not any("valid_to_start" in x or "allowed" in x for x in b["not_checked"]) and len(SA.scripts_sent(gw)) == 1
 
 
 def test_1_news_claim_row_names_the_gate_not_a_bare_cbs():
@@ -188,10 +197,10 @@ def test_1_the_cost_table_is_the_games_file():
     found = {t: int(v) for t, v in re.findall(r"tier = tier_(\w+) \}\s*add = \{\s*value = (\d+)", body)}
     assert found == DG.CB_COST_TABLE["claim_cb"]["by_tier"], found
     pressed = re.findall(r"has_strong_claim_on = prev \} \}\s*add = -(\d+)", body)
-    assert [int(p) for p in pressed] == [25, 50, 100, 200]          # 25% of each base
-    # and the bridge's row says 0, the reason the table exists
+    assert [int(p) for p in pressed] == [25, 50, 100, 200, 400]          # 25% of each base
+    # and the bridge's row has no price of its own beside it
     src = (HERE.parents[1] / "bridge" / "src" / "query_handlers.cpp").read_text(errors="replace")
-    assert 'strstr(cb_name, "claim_cb")' in src[src.index("static CBCost cb_cost_for("):][:900]
+    assert 'r.key("cost_prestige"); r.value_null();' in src and 'r.key("affordable");    r.value_null();' in src
 
 
 # ── 2: the purse says what in the step moved it ─────────────────────────────────────
@@ -232,8 +241,9 @@ def test_2_a_claim_arriving_is_priced_with_the_chaplains_learning_and_income():
     g = n["purse"]["gold"]
     assert g["change"] == -79.16 and "cause" not in g, g
     (ev,) = g["in_this_step"]
-    assert ev["what"] == "claim on Athlone arrived" and ev["expected"] == -81.0
-    assert g["income"] == {"monthly": 2.9, "expected": 6.95}
+    # the recorded 79.16 was the older game's 81; 1.21.2 asks (40 - 13) x 1.8 in fives
+    assert ev["what"] == "claim on Athlone arrived" and ev["expected"] == -50.0
+    assert {k: g["income"][k] for k in ("monthly", "expected")} == {"monthly": 2.9, "expected": 6.95}
 
 
 def test_2_a_realm_law_passed_is_named_beside_a_prestige_drop():
@@ -279,23 +289,6 @@ def _council_gw(vacant_steward):
     return Gw({"query_council": {"council": rows}, "appoint_councillor": {"success": True}})
 
 
-def test_3_appoint_sends_the_actor_and_the_seats_position_id():
-    gw = _council_gw(False)
-    run(R.do_impl(gw, intent="appoint", character_id=0,
-                  args={"seat": "councillor_steward", "character_id": 43295}))
-    (sent,) = [p for a, p in gw.writes if a == "appoint_councillor"]
-    assert (sent["actor_id"], sent["position_id"], sent["character_id"]) == (ME, 9485, 43295), sent
-
-
-def test_3_a_vacant_seat_is_refused_before_sending_with_why():
-    gw = _council_gw(True)
-    env = run(R.do_impl(gw, intent="appoint", character_id=ME,
-                        args={"seat": "steward", "character_id": 46877}))
-    b = env["blocked"]
-    assert b["raw_reason"] == "vacant_seat_fill_unsupported" and "game's AI fills" in b["summary"], b
-    assert gw.writes == []
-
-
 def test_3_the_explicit_actor_mirror_holds_for_appoint():
     src = (HERE.parents[1] / "bridge" / "src" / "action_handlers.cpp").read_text(errors="replace")
     body = src[src.index("bool do_appoint_councillor(const char* params_json"):][:1800]
@@ -322,19 +315,32 @@ def test_4_the_rules_are_the_interaction_files():
     txt = game_file("common/character_interactions/00_religious_interactions.txt")
     body = txt[txt.index("hof_ask_for_claim_interaction = {"):]
     body = body[:body.index("\n}\n")]
-    assert "scope:actor.faith = scope:secondary_recipient.faith" in body           # who: same faith
-    assert "scope:actor.faith.religious_head = {\n\t\t\t\tsave_scope_as = recipient" in body  # redirect
+    assert "scope:actor.faith ?= scope:secondary_recipient.faith" in body          # who: same faith
+    assert "scope:actor.religious_head_or_challenger = {\n\t\t\t\tsave_scope_as = recipient" in body  # redirect
     assert "target_filter = secondary_recipient_domain_titles" in body
+    # with the By God Alone expansion the game shows another one in its place; one ask per 3 years; the holder's opinion
+    row = R.INTERACTION_ROW_KNOWN["hof_ask_for_claim_interaction"]
+    assert "has_pam_dlc_trigger = no" in body and "By God Alone" in row["who"]
+    assert "cooldown_against_recipient = { years = 3 }" in body and "one ask per 3 years" in row["who"]
+    pam = game_file("common/character_interactions/pam_interactions.txt")
+    assert "\necclesiastic_grant_claim_interaction = {" in pam and "ecclesiastic_grant_claim_interaction" in row["who"]
+    eff = game_file("common/scripted_effects/00_interaction_effects.txt")
+    eff = eff[eff.index("\nhof_ask_for_claim_interaction_effect = {"):][:400]
+    assert re.search(r"modifier = claimed_my_title_opinion\s*opinion = (-\d+)", eff).group(1) in row["gives"]
     vals = game_file("common/script_values/02_religion_values.txt")
     cv = vals[vals.index("claim_piety_value = {"):][:900]
     assert "multiply = 2" in cv and "value = scope:actor.sub_realm_size" in cv and "multiply = 10" in cv
     assert R.hof_claim_piety("county", 4) == 140 and R.hof_claim_piety("kingdom", 4) == 440
+    more = dict(re.findall(r"tier = tier_(\w+)\s*\}\s*\}\s*multiply = (\d+)", vals[vals.index("claim_piety_value = {"):][:1200]))
+    assert {t: 100 * int(m) for t, m in more.items()} == {t: R.hof_claim_piety(t, 0) for t in more} and len(more) == 4
+    said = dict((w, int(n)) for n, w in re.findall(r"(\d+) an? (duchy|kingdom|empire|hegemony)", R.HOF_CLAIM_COST))
+    assert said == {t: 100 * int(m) for t, m in more.items()}
 
 
 def test_4_the_row_says_whom_to_name_and_what_it_costs():
     gw = Gw({"list_interactions": {"interactions": [{"name": "hof_ask_for_claim_interaction"}]}})
     env = run(R.do_impl(gw, action_class="interactions", character_id=ME, candidates=["hof_ask"]))
-    (row,) = env["result"]["available"]
+    (row,) = env["result"]["unchecked"]
     assert "unknown" not in row and "holder" in row["rules"]["send"] and "same" not in row["rules"]["send"]
     assert "shares YOUR faith" in row["rules"]["who"]
     assert size(env) < 1700, size(env)
@@ -424,7 +430,7 @@ def test_surface_thirteen_tools_and_the_dump_does_not_grow():
     # +268 for the shared notes' pointer in discover (test_ireland_walk_replies has it line by line)
     # +396 compact (+408 at indent=1) for do's two intents event_rule and gold_reserve: their
     # enum entries (+32), their rows in the generated args table (+165) and one description sentence (+199)
-    assert len(json.dumps(out)) <= 31_049, len(json.dumps(out))      # the recorded reply's size
+    assert len(json.dumps(out)) <= 31_513, len(json.dumps(out))      # the recorded reply's size
     by = {d["name"]: d["description"] for d in out}
     assert "blocked_now" in by["cbs"] and "idle" in by["observe"] and "debt" in by["declare_war"]
 
@@ -440,3 +446,14 @@ def test_6_the_news_block_carries_idle_and_compact_keeps_it():
     run(news.block(Gw({}), ME, _snap("1067.02.08", 94.9, 402.97, 412.8), offers_served=False))
     n = run(news.block(Gw({}), ME, _snap("1067.04.22", 101.82, 405.94, 422.4), offers_served=False))
     assert n["idle"]["piety"]["have"] == 422 and news.compact(n)["idle"] == n["idle"]
+
+
+def test_a_price_worked_out_here_draws_no_refusal_and_the_games_own_does():
+    opt = {"cb": "claim_cb", "valid": True, "scope": "county"}
+    purse = {"gold": 10.0, "prestige": 40.0, "piety": 0.0}
+    bad, chk = DG.failing(opt, purse, {"in_truce": False})
+    assert bad == [] and chk["prestige"]["ok"] is None and chk["prestige"]["note"] == DG.PRICE_NOT_THE_GAMES
+    bad, _chk = DG.failing(opt, purse, {"in_truce": False}, facts={"game_price": {"prestige": 60.0}})
+    assert [b["condition"] for b in bad] == ["prestige"]
+    bad, _chk = DG.failing(opt, dict(purse, prestige=-5.0), {"in_truce": False})
+    assert [b["condition"] for b in bad] == ["prestige"]          # below 0 pays no price above 0

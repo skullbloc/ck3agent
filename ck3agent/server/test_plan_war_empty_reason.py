@@ -12,17 +12,11 @@ def _row(name, blocked):
     return {"target_name": name, "blocked": blocked}
 
 
-# 12037 (ally_free_only False): holder_not_independent (unmapped then) + claim_not_pressed
+# 12037: holder_not_independent (unmapped then) + claim_not_pressed
 EXCLUDED_12037 = [
     _row("Ælfgar", R.map_raw_reason("holder_not_independent", summary="holder_not_independent")),
     _row("Comgal", R.map_raw_reason("claim_not_pressed", summary="claim_not_pressed")),
 ]
-# 9460: one row, the ruler is 76
-EXCLUDED_9460 = [
-    _row("Cerball", R.why_blocked("succession_straddle",
-                                  summary="ruler is 76 (>= 62): the war is expected to cross his succession")),
-]
-
 
 def test_holder_not_independent_is_a_typed_gate_with_words():
     b = R.map_raw_reason("holder_not_independent")
@@ -31,7 +25,7 @@ def test_holder_not_independent_is_a_typed_gate_with_words():
 
 
 def test_12037_names_claim_not_pressed_and_every_gate_with_its_count():
-    e = R.plan_war_empty_reason(EXCLUDED_12037, ally_free_only=False, exclude_straddling=True)
+    e = R.plan_war_empty_reason(EXCLUDED_12037)
     assert e["gate"] == "claim_not_pressed", e
     assert e["measured"]["by_gate"] == {"target_not_independent": 1, "claim_not_pressed": 1}, e
     assert e["measured"]["excluded"] == 2
@@ -40,29 +34,20 @@ def test_12037_names_claim_not_pressed_and_every_gate_with_its_count():
     assert "fix" not in e                     # no plan_war parameter admits these rows
 
 
-def test_9460_names_the_straddle_and_the_parameter_that_admits_it():
-    e = R.plan_war_empty_reason(EXCLUDED_9460, ally_free_only=True, exclude_straddling=True)
-    assert e["gate"] == "succession_straddle", e
-    assert e["fix"]["succession_straddle"]["retry_with"] == {"exclude_straddling": False}, e
-    assert "confirm_straddle=True" in e["fix"]["succession_straddle"]["then"], e
-    assert e["retryable"] is True
-    # already admitted: no fix to offer
-    e = R.plan_war_empty_reason(EXCLUDED_9460, ally_free_only=True, exclude_straddling=False)
-    assert "fix" not in e
-
-
-def test_the_commonest_gate_wins_and_allied_rows_name_ally_free_only():
-    rows = [_row("a", R.why_blocked("target_allied", summary="target pulls allies")),
-            _row("b", R.why_blocked("target_allied", summary="target pulls allies")),
+def test_the_commonest_gate_wins_and_rows_left_out_name_the_argument():
+    rows = [_row("a", R.why_blocked("target_allied", summary="he is your ally")),
+            _row("b", R.why_blocked("target_allied", summary="he is your ally")),
             _row("c", R.map_raw_reason("claim_not_pressed"))]
-    e = R.plan_war_empty_reason(rows, ally_free_only=True, exclude_straddling=True)
+    e = R.plan_war_empty_reason(rows)
     assert e["gate"] == "target_allied" and "2 of 3" in e["summary"], e
-    assert e["fix"]["target_allied"]["retry_with"] == {"ally_free_only": False}
+    assert "ally_free_only" not in str(e)             # your own allies: no argument lists a war on them
+    e = R.plan_war_empty_reason(rows, left_out=2)
+    assert e["gate"] == "no_valid_targets" and "2 row(s) left out" in e["summary"], e
+    assert e["fix"] == {"retry_with": {"ally_free_only": False}}
 
 
 def test_nothing_enumerated_is_still_no_valid_targets():
-    assert R.plan_war_empty_reason([], ally_free_only=True,
-                                   exclude_straddling=True)["gate"] == "no_valid_targets"
+    assert R.plan_war_empty_reason([])["gate"] == "no_valid_targets"
 
 
 def test_plan_war_impl_uses_it():

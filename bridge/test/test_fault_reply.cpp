@@ -266,7 +266,7 @@ int main() {
         check(out == MEMORY_ACCESS_FAULT_REPLY, "the memory_access_fault reply is untouched: " + out);
     }
 
-    std::cout << "[2b] FaultScope nests (audit 3(iii)): a handler another calls\n"
+    std::cout << "[2b] FaultScope nests: a handler another calls\n"
                  "     leaves its caller's fault record as it found it\n";
     {
         std::string inner;

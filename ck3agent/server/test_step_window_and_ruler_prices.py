@@ -28,6 +28,7 @@ import faction_letters as FL  # noqa: E402
 import news  # noqa: E402
 import redesign as R  # noqa: E402
 import seat_events as SE  # noqa: E402
+import shown as SH  # noqa: E402
 from test_ireland_walk_replies import Gw  # noqa: E402
 
 MURCHAD, BRIAN = 31762, 36303
@@ -196,9 +197,9 @@ def test_2_control_a_fall_with_the_head_of_faiths_letter_is_read_as_his_gold(gam
 
 
 def test_2_the_option_reads_its_piety_from_the_file(game):
-    assert EP.option_piety("tradition_test.0100", "tradition_test.0100.b")["amount"] == -500
-    assert EP.option_piety("tradition_test.0100", "tradition_test.0100.a") is None
-    assert EP.option_prestige("tradition_test.0100", "tradition_test.0100.b") is None
+    assert SH.option_moves("tradition_test.0100", "tradition_test.0100.b", "add_piety") == -500
+    assert SH.option_moves("tradition_test.0100", "tradition_test.0100.a", "add_piety") is None
+    assert SH.option_moves("tradition_test.0100", "tradition_test.0100.b", "add_prestige") is None
 
 
 # ── 3: a price read for the bound ruler ─────────────────────────────────────────────────────────────────────────

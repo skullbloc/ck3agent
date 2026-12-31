@@ -47,6 +47,10 @@ jobs:
               echo "== $t"; "./$t"
             done
           fi
+      - name: Library for the supported game compiles
+        run: |
+          cmake -S bridge -B "$RUNNER_TEMP/target" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCK3_STRICT_BUILD_ID=ON -DCK3_TARGET=1_21_2
+          cmake --build "$RUNNER_TEMP/target" -j"$(nproc)"
       - name: Library dependencies are allow-listed
         run: |
           so=bridge/build/libck3_bridge.so
@@ -146,10 +150,8 @@ jobs:
   # before the Linux bridge) with no game, no hooks. windows-latest builds the
   # Win32 cells, the ck3_bridge_win DLL and every os test and runs them (the
   # ADR "P2 cell status" table names the same test_os_win_<cell> tests); it
-  # gates. macos-15 builds the typed-refusal stubs and their test. The Python
-  # side runs on Linux only (the MCP server and the CLI use fcntl, signals and
-  # Unix sockets), so these legs run only the portable tools/inspect_binary.py
-  # tests, not the server suite.
+  # gates. macos-15 builds the typed-refusal stubs and their test. These
+  # legs run only the portable tools/inspect_binary.py tests, not the server suite.
   platform-windows:
     name: platform layer (windows-latest)
     runs-on: windows-latest

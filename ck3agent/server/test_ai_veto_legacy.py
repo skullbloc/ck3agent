@@ -54,10 +54,20 @@ def _dispatch_flags(data: bytes, after: int) -> int:
     raise AssertionError("no GameCommandDispatch call within 0x100 bytes of " + hex(after))
 
 
+#: these offsets are the 1.18.3.1 binary's; beside another version's files there is another binary
+BINARY_MD5 = "09ba163bbff47f2eb8a69692536307e6"
+
+
 def _binary() -> bytes:
+    """The bytes of the 1.18.3.1 binary, or a skip."""
+    import hashlib
     if not BINARY.is_file():
-        pytest.skip("the game binary is not installed here")
-    return BINARY.read_bytes()
+        pytest.skip("no binary: the game binary is not installed here")
+    data = BINARY.read_bytes()
+    got = hashlib.md5(data).hexdigest()
+    if got != BINARY_MD5:
+        pytest.skip(f"another build: {got}")
+    return data
 
 
 def test_1_the_legacy_vtable_is_what_the_constructor_stores_at_cmd_0():

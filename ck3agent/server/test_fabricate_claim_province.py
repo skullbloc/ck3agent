@@ -96,58 +96,51 @@ def test_progress_unread_from_an_older_bridge():
     assert fs["progress"] is None and fs["progress_unread"].startswith("unknown")
 
 
-def test_measured_rate_gives_days_left():
+def test_two_reads_give_what_was_gained_and_no_day_it_ends():
     news.fabrication_status(ME, R.council_task_seats(refab_seats(40.0)), "1066.10.20")
     fs = news.fabrication_status(ME, R.council_task_seats(refab_seats(46.0)), "1066.11.19")
-    # 6 points in 30 days: one monthly step of 6 (live: the progress moves once every 30 days), 54 left
-    assert {k: fs["progress_rate"][k] for k in ("per_day", "from", "days", "steps", "monthly_step")} == \
-        {"per_day": 0.2, "from": "1066.10.20", "days": 30, "steps": 1, "monthly_step": 6.0}
-    assert fs["days_left_measured"] == 270
+    assert fs["progress_rate"] == {"from": "1066.10.20", "days": 30, "gained": 6.0}
+    assert "days_left_measured" not in fs and fs["ends_on"] == news.FABRICATION_END_UNREAD
 
 
 def test_a_progress_drop_restarts_the_measure():
     news.fabrication_status(ME, R.council_task_seats(refab_seats(80.0)), "1066.10.20")
     fs = news.fabrication_status(ME, R.council_task_seats(refab_seats(2.0)), "1066.11.19")
-    assert "progress_rate" not in fs and "days_left_measured" not in fs
-    # the measure starts again at the drop: 2 -> 8 in 30 days is one step of 6; 92 points are 16 steps
+    assert "progress_rate" not in fs
+    # the measure starts again at the drop
     fs = news.fabrication_status(ME, R.council_task_seats(refab_seats(8.0)), "1066.12.19")
-    assert fs["progress_rate"]["from"] == "1066.11.19" and fs["progress_rate"]["monthly_step"] == 6.0
-    assert fs["days_left_measured"] == 480
+    assert fs["progress_rate"] == {"from": "1066.11.19", "days": 30, "gained": 6.0}
 
 
-def test_days_left_at_most_from_the_rate_and_no_overdue_guess():
+def test_months_left_at_this_rate_from_the_rate_and_no_overdue_guess():
     gw = Gw({"query_county_neighbors": {"neighbors": [{"realm_ruler_id": ME}]}})
     fs = news.fabrication_status(ME, R.council_task_seats(refab_seats(50.0)), "1068.09.15")
     snap = {"actor_id": ME, "date": "1068.09.15", "chaplain_learning": 10,
             "council": {"councillor_court_chaplain": {"holder_id": 46877}}}
     run(news._fabrication_timing(gw, snap, {"date": "1068.08.15"}, fs))
-    # 3 + 10/5 = 5 %/month at least, applied daily as /30: 50 points take at most 300 days
-    assert fs["expected"]["monthly_pct_at_least"] == 5.0
-    assert fs["expected"]["days_left_at_most"] == 300
+    # 3 + 10/5 = 5 %/month at least: 50 points take at most 10 months
+    assert fs["expected"]["monthly_pct"] == 5.0
+    assert fs["expected"]["months_left_at_this_rate"] == 10
     assert "overdue" not in fs, "with the progress read, months elapsed are not a guess at it"
     assert "progress_unread" not in fs
 
 
 # ── the letter's price ────────────────────────────────────────────────────────────────
 
-def test_letter_price_exact_up_to_learning_20_then_a_range():
-    assert news.claim_letter_price(10)["gold"] == 90.0 and news.claim_letter_price(10)["exact"] is True
-    assert news.claim_letter_price(20)["gold"] == 60.0
-    p = news.claim_letter_price(25)
-    assert p["exact"] is False and (p["gold_low"], p["gold_high"]) == (45.0, 60.0)
-    p = news.claim_letter_price(35)
-    assert (p["gold_low"], p["gold_high"]) == (40.0, 60.0)
+def test_letter_price_goes_in_fives_down_to_its_least():
+    # (40 - learning) x 0.6 x 3, to the nearest 5, at least 30; a duchy x 7, at least 60
+    assert [news.claim_letter_price(n)["gold"] for n in (0, 10, 12, 20, 25, 35, 45)] == [70, 55, 50, 35, 30, 30, 30]
+    assert [news.claim_letter_price(n, duchy=True)["gold"] for n in (0, 14, 25, 30, 45)] == [170, 110, 65, 60, 60]
     assert news.claim_letter_price(None) is None
-    assert "40-60" in news.CLAIM_PRICE_RULE
 
 
-def test_letter_price_rides_the_running_fabrication():
+def test_letter_price_does_not_ride_the_running_fabrication():
     gw = Gw({"query_county_neighbors": {"neighbors": [{"realm_ruler_id": ME}]}})
     fs = news.fabrication_status(ME, R.council_task_seats(refab_seats(50.0)), "1068.09.15")
     snap = {"actor_id": ME, "date": "1068.09.15", "chaplain_learning": 12,
             "council": {"councillor_court_chaplain": {"holder_id": 46877}}}
     run(news._fabrication_timing(gw, snap, {"date": "1068.08.15"}, fs))
-    assert fs["letter_price"]["gold"] == 84.0
+    assert "letter_price" not in fs and "84" not in str(fs)
 
 
 def test_price_formula_is_the_game_files():
@@ -155,12 +148,16 @@ def test_price_formula_is_the_game_files():
     if not p.is_file():
         pytest.skip(f"no game install at {GAME}")
     t = p.read_text(encoding="utf-8-sig", errors="replace")
-    block = t[t.index("court_chaplain_fabricate_claim_county_cost = {"):]
-    block = block[:block.index("\n}")]
-    assert "add = 40" in block and "subtract = learning" in block
-    assert "multiply = court_chaplain_fabricate_claim_county_base" in block
-    assert re.search(r"court_chaplain_fabricate_claim_county_base = 3\b", t)
-    assert re.search(r"court_chaplain_fabricate_claim_county_min_cost = \{\s*value = \{ 40 60 \}", t)
+    for k in ("county", "duchy"):
+        block = t[t.index(f"court_chaplain_fabricate_claim_{k}_cost = {{"):]
+        block = block[:block.index("\n}")]
+        assert "add = 40" in block and "subtract = learning" in block
+        assert "multiply = court_chaplain_fabricate_claim_factor" in block
+        assert f"multiply = court_chaplain_fabricate_claim_{k}_base" in block
+        assert re.search(r"divide = 5\s*round = yes\s*multiply = 5\s*min = court_chaplain_fabricate_claim_%s_min_cost" % k, block)
+        assert float(re.search(rf"court_chaplain_fabricate_claim_{k}_base = (\d+)", t)[1]) == news.CLAIM_LETTER_BASE[k]
+        assert float(re.search(rf"court_chaplain_fabricate_claim_{k}_min_cost = (\d+)\b", t)[1]) == news.CLAIM_LETTER_MIN[k]
+    assert float(re.search(r"court_chaplain_fabricate_claim_factor = ([\d.]+)", t)[1]) == news.CLAIM_LETTER_FACTOR
 
 
 # ── the game's verdict: from a current bridge, acted on ─────────────────

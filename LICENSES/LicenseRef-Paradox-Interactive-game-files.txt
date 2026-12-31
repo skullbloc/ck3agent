@@ -1,0 +1,6 @@
+Names and short pieces of script from the files of Crusader Kings III.
+
+Copyright Paradox Interactive AB. They are not this project's to license, and
+the Apache License of this repository does not cover them. This project grants
+no rights in them. What you may do with them is between you and Paradox
+Interactive: see the user agreement of the game and Paradox's own terms.

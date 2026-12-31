@@ -15,6 +15,7 @@
 
 #include "bridge.h"
 #include "ck3_offsets.h"
+#include "read_gaps.h"
 
 #include <cstdint>
 
@@ -22,7 +23,7 @@ namespace bridge {
 namespace war_side {
 
 //: A side's count field above this is not a reading (the array is corrupt or
-//: freed): the side is read as empty.
+//: freed): the side is read as empty, and named unread in the reply.
 constexpr int32_t kMaxParticipants = 100;
 
 // The participant character ids (low 24 bits) of the side at war_ptr+side_off,
@@ -30,11 +31,11 @@ constexpr int32_t kMaxParticipants = 100;
 inline int ids(uintptr_t war_ptr, size_t side_off, uint32_t* out, int cap) {
     const uintptr_t arr = safe_read<uintptr_t>(war_ptr + side_off + pdx_array::DATA_PTR);
     const int32_t count = safe_read<int32_t>(war_ptr + side_off + pdx_array::COUNT);
-    if (!arr || !is_mapped(arr) || count <= 0 || count > kMaxParticipants) return 0;
+    if (read_gaps::list(is_mapped(arr), count, kMaxParticipants, "the participants of a war") <= 0) return 0;
     int n = 0;
     for (int32_t j = 0; j < count && n < cap; j++) {
         const uintptr_t part = safe_read<uintptr_t>(arr + static_cast<uintptr_t>(j) * 8);
-        if (!part || !is_mapped(part)) continue;
+        if (!part || !is_mapped(part)) { read_gaps::unread("the participants of a war"); continue; }
         const uint32_t pid = safe_read<uint32_t>(part + ck3::war_participant::CHAR_ID) & 0xFFFFFF;
         if (pid) out[n++] = pid;
     }

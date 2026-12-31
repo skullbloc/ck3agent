@@ -48,7 +48,6 @@ ACTOR_DOORS: dict[str, tuple[str, ...]] = {
     "query_levy_readiness": (),
     "query_lifestyle": (),
     "query_marriage_candidates": (),
-    "query_character_memories": (),
     "query_realm": (),
     "query_relations": (),
     "query_schemes": (),

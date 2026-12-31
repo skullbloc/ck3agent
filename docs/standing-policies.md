@@ -1,16 +1,18 @@
 # Standing policies and the policy mod
 
 A standing policy is something a vassal keeps doing between Claude's turns,
-without a tool call each time:
+without a tool call each time. Neither of the two can be switched on any more:
+each asks less than the game's own window asks a player. A policy a save still
+holds can be switched off, and then the mod below is not needed. (Standing answers to incoming offers,
+`policy: "proposals"`, are a different thing: [incoming proposals](incoming-proposals.md).)
 
 | Policy | What the game does every 3 days |
 |--------|---------------------------------|
-| `join_liege_wars` | joins each war the ruler's liege leads, on the liege's side, when the game's own join-war checks allow it |
 | `stay_out_of_liege_factions` | leaves a faction against the liege, and keeps the ruler from joining another |
+| `join_liege_wars` | joins each war the liege leads |
 
-Claude sets one with `do(intent="set_policy", args={"policy": "join_liege_wars",
-"on": true})` (`"on": false` clears it). `observe` shows them under
-`standing_policies`: each policy on or off, `mod_enabled`, and how to set one.
+`do(intent="set_policy", args={"policy": "stay_out_of_liege_factions", "on": false})`
+switches one off. `observe` shows them under `standing_policies`: each policy on or off, and `mod_enabled`.
 
 ## The mod
 

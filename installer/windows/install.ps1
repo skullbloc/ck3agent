@@ -11,7 +11,7 @@
      CodeView GUID+age and SizeOfImage the bridge's own identity gate compares).
      On a mismatch it stops before touching the game directory; -Force installs
      anyway, and the bridge then refuses to start (the game runs unmodified).
-  4. Places the bridge, version.dll, beside ck3.exe. A version.dll there that this
+  4. Places the bridge, msacm32.dll, beside ck3.exe. A msacm32.dll there that this
      installer did not put there is never overwritten.
   5. Writes the play directory Claude Code is started in (%USERPROFILE%\ck3agent-play,
      else $env:CK3AGENT_PLAY_DIR or -PlayDir) as `ck3agent setup` does on Linux:
@@ -42,7 +42,7 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 function Die([string]$msg) { Write-Error $msg -ErrorAction Continue; exit 1 }
 function Step([string]$msg) { Write-Host "-- $msg" }
 
-foreach ($f in 'VERSION', 'pin.json', 'version.dll', 'SHA256SUMS') {
+foreach ($f in 'VERSION', 'pin.json', 'msacm32.dll', 'SHA256SUMS') {
     if (-not (Test-Path (Join-Path $here $f))) { Die "$f not found in $here; run install.ps1 from the unpacked release zip" }
 }
 $version = (Get-Content (Join-Path $here 'VERSION') -Raw).Trim()
@@ -94,12 +94,13 @@ $exe = Join-Path $bin 'ck3.exe'
 if (-not (Test-Path $exe)) { Die "no ck3.exe at $exe" }
 Step "game: $exe"
 
-# 2. The ck3agent command, in a private venv.
+# 2. The ck3agent command, in a private venv. Python runs with -I throughout: a .py file in the folder
+# this is started from (Downloads, say) must not stand in for one of Python's own modules.
 $py = $null
 foreach ($c in @(@('py', '-3'), @('python3'), @('python'))) {
     $cmd = Get-Command $c[0] -ErrorAction SilentlyContinue
     if (-not $cmd) { continue }
-    $args2 = @($c | Select-Object -Skip 1) + @('-c', 'import sys; sys.exit(sys.version_info < (3, 11))')
+    $args2 = @($c | Select-Object -Skip 1) + @('-I', '-c', 'import sys; sys.exit(sys.version_info < (3, 11))')
     & $cmd.Source @args2 2>$null
     if ($LASTEXITCODE -eq 0) { $py = @($cmd.Source) + @($c | Select-Object -Skip 1); break }
 }
@@ -107,33 +108,35 @@ if (-not $py) { Die 'need Python 3.11 or newer (python.org installer, "Add to PA
 $venv = Join-Path $localAppData 'venv'
 Step "venv: $venv"
 New-Item -ItemType Directory -Force -Path $localAppData | Out-Null
-$pyArgs = @($py | Select-Object -Skip 1) + @('-m', 'venv', '--clear', $venv)
+$pyArgs = @($py | Select-Object -Skip 1) + @('-I', '-m', 'venv', '--clear', $venv)
 & $py[0] @pyArgs
 if ($LASTEXITCODE -ne 0) { Die 'python -m venv failed' }
 $vpy = @((Join-Path $venv 'Scripts\python.exe'), (Join-Path $venv 'bin/python')) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $vpy) { Die "no python in the new venv $venv" }
-& $vpy -m pip install --quiet --no-index --find-links (Join-Path $here 'wheels') ck3agent
+& $vpy -I -m pip install --quiet --no-index --find-links (Join-Path $here 'wheels') ck3agent
 if ($LASTEXITCODE -ne 0) { Die 'pip install ck3agent from the bundled wheels failed' }
 $ck3agentExe = @((Join-Path $venv 'Scripts\ck3agent.exe'), (Join-Path $venv 'bin/ck3agent')) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 # 3. The build (the same check the bridge makes at load).
 Step 'checking the game build against pin.json'
-$probe = 'import sys, json; from ck3agent._pe import read_pe_identity as r; i = r(sys.argv[1]); ' +
-         'print(json.dumps({"codeview": i.codeview_key, "size_of_image": i.size_of_image}))'
-$idJson = & $vpy -c $probe $exe
+# Python's strings in single quotes: Windows PowerShell 5.1 drops double quotes from a program's arguments.
+$probe = "import sys, json; from ck3agent._pe import read_pe_identity as r; i = r(sys.argv[1]); " +
+         "print(json.dumps({'codeview': i.codeview_key, 'size_of_image': i.size_of_image}))"
+$idJson = & $vpy -I -c $probe $exe
 if ($LASTEXITCODE -ne 0) { Die "could not read the identity of $exe" }
 $id = $idJson | ConvertFrom-Json
 $match = ($id.codeview -eq $pin.codeview_hex) -and ([uint64]$id.size_of_image -eq [uint64]$pin.size_of_image)
 if (-not $match) {
+    $where = if ($pin.steam_branch) { " (Steam: Properties > Betas > $($pin.steam_branch))" } else { '' }
     $msg = "ck3.exe is not $($pin.label) (CodeView $($id.codeview), SizeOfImage $($id.size_of_image)); " +
-           "this release supports only that build (Steam: Properties > Betas > $($pin.steam_branch))."
+           "this release supports only that build$where."
     if (-not $Force) { Die "$msg Nothing was placed beside the game. -Force installs anyway (the bridge then stays off)." }
     Write-Warning "$msg Installing anyway (-Force): the bridge will refuse to start."
 }
 
 # 4. The bridge.
-$dst = Join-Path $bin 'version.dll'
-$ours = (Get-FileHash -Algorithm SHA256 (Join-Path $here 'version.dll')).Hash.ToLowerInvariant()
+$dst = Join-Path $bin 'msacm32.dll'
+$ours = (Get-FileHash -Algorithm SHA256 (Join-Path $here 'msacm32.dll')).Hash.ToLowerInvariant()
 $state = Join-Path $localAppData 'install.json'
 $prev = if (Test-Path $state) { Get-Content $state -Raw | ConvertFrom-Json } else { $null }
 if (Test-Path $dst) {
@@ -143,7 +146,12 @@ if (Test-Path $dst) {
         Die "$dst exists and was not placed by this installer (another mod or tool uses the same name); not overwritten"
     }
 }
-Copy-Item -Force (Join-Path $here 'version.dll') $dst
+Copy-Item -Force (Join-Path $here 'msacm32.dll') $dst
+# A bridge an earlier install placed under another name (version.dll) goes, if it is still the file placed then.
+if ($prev -and $prev.dll_path -ne $dst -and (Test-Path $prev.dll_path) -and
+    (Get-FileHash -Algorithm SHA256 $prev.dll_path).Hash.ToLowerInvariant() -eq $prev.dll_sha256) {
+    Remove-Item -Force $prev.dll_path; Step "removed the earlier bridge: $($prev.dll_path)"
+}
 Step "bridge: $dst"
 
 # 5. Claude Code's play directory.
@@ -164,8 +172,8 @@ Step ".mcp.json: $mcpPath"
 
 # The play protocol (the tools, the reply envelope, binding a ruler), from the installed
 # package; an existing CLAUDE.md is kept unless -Force.
-$protoProbe = 'import pathlib, ck3agent; print(pathlib.Path(ck3agent.__file__).parent / "protocol" / "CLAUDE.md")'
-$proto = (& $vpy -c $protoProbe | Select-Object -First 1)
+$protoProbe = "import pathlib, ck3agent; print(pathlib.Path(ck3agent.__file__).parent / 'protocol' / 'CLAUDE.md')"
+$proto = @(& $vpy -I -c $protoProbe)[0]      # no `| Select-Object -First 1`: 5.1 then stops the program and reads its exit code as a failure
 if ($LASTEXITCODE -ne 0 -or -not $proto -or -not (Test-Path $proto)) { Die 'the installed ck3agent has no protocol/CLAUDE.md; the zip is incomplete' }
 $playMd = Join-Path $PlayDir 'CLAUDE.md'
 if ((Test-Path $playMd) -and -not $Force) { Step "CLAUDE.md kept: $playMd (-Force replaces it)" }
@@ -200,12 +208,20 @@ Write-Utf8NoBom $state ([pscustomobject]@{
     play_dir = $PlayDir; game_dir = $GameDir; identity_match = $match
 } | ConvertTo-Json)
 
+# The game's script files, kept together ahead of the first game (ck3agent/server/game_text.py). Without them the server
+# makes them itself, more slowly, while the game runs: so no failure here stops the installation.
+Step "keeping the game's script files together (about 105 MB)"
+$keep = 'import sys, ck3agent; ck3agent.bootstrap_server(); import game_text as g; ' +
+        'print(sum(v or 0 for v in g.make_all(sys.argv[1]).values()))'
+$kept = & $vpy -I -c $keep (Join-Path $GameDir 'game')
+if ($LASTEXITCODE -eq 0) { Step "$kept files" } else { Write-Warning 'not done; the first answers in a game will be slower' }
+
 Write-Host ""
 Write-Host "Installed ck3agent $version."
 # The bridge's own base directory (bridge/src/os/win_paths.cpp): %LOCALAPPDATA%\ck3agent,
 # not CK3AGENT_DATA_DIR (an installer setting only).
 $bridgeBase = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'ck3agent' } else { Join-Path $userHome 'AppData\Local\ck3agent' }
 Write-Host "  1. Start Crusader Kings III from Steam and load a save. The bridge logs to"
-Write-Host "     $bridgeBase\bridge.log and listens once the save is loaded."
+Write-Host "     $bridgeBase\bridge.log and answers once the save is loaded."
 Write-Host "  2. cd `"$PlayDir`" and run claude. Claude cannot play your own character: bind an AI ruler."
-Write-Host "uninstall.ps1 removes everything this installer placed."
+Write-Host "uninstall.ps1 removes the bridge, the command and the ck3 entry of .mcp.json; the rest of the play directory stays."

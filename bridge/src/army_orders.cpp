@@ -27,12 +27,14 @@
 #include "ck3_offsets.h"
 #include "action_dispatch_internal.h"
 #include "army_orders.h"
+#include "win_anchor_refusal.h"   // rva_unmapped
 #include "armies_around.h"
 #include "siege_read.h"
 #include "engine_text.h"
 #include "scope_slot_policy.h"   // The scope latch + its one refusal text
 
 #include <atomic>
+#include <cinttypes>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -50,6 +52,9 @@ ao::HoldTable g_holds;
 std::atomic<uint64_t> g_hold_drops{0};
 void* g_orig_dispatch = nullptr;
 uintptr_t g_move_vtable = 0;                   // runtime address of MOVE_UNIT_CMD_VTABLE
+#ifdef CK3_TARGET_1_21_2
+uintptr_t g_halt_vtable = 0;                   // CHaltUnitsCommand, new there: the AI stops a stack with it
+#endif
 
 using fn_dispatch = uint64_t (*)(void* mgr, void** cmd_pp, uint32_t flags, uint32_t extra);
 
@@ -211,9 +216,21 @@ uint64_t on_game_command_dispatch(void* mgr, void** cmd_pp, uint32_t flags, uint
     if (cmd < 0x10000 || !is_mapped_range(cmd, ck3::move_unit_cmd::UNIT_ID + 4))
         return orig(mgr, cmd_pp, flags, extra);
     uintptr_t vt = *reinterpret_cast<volatile uintptr_t*>(cmd);
-    const bool is_move = g_move_vtable && vt == g_move_vtable;
+    bool is_move = g_move_vtable && vt == g_move_vtable;
     uint32_t src = is_move ? *reinterpret_cast<volatile uint32_t*>(cmd + ck3::move_unit_cmd::SOURCE) : 0;
     uint32_t unit = is_move ? *reinterpret_cast<volatile uint32_t*>(cmd + ck3::move_unit_cmd::UNIT_ID) : 0;
+#ifdef CK3_TARGET_1_21_2
+    // The AI's halt order names a list of units, one unit in the AI's own; a held stack keeps its march
+    if (g_halt_vtable && vt == g_halt_vtable && is_mapped_range(cmd, ::halt_units_cmd::UNITS_COUNT + 4) &&
+        *reinterpret_cast<volatile int32_t*>(cmd + ::halt_units_cmd::UNITS_COUNT) == 1) {
+        const uintptr_t ids = *reinterpret_cast<volatile uintptr_t*>(cmd + ::halt_units_cmd::UNITS_PTR);
+        if (ids > 0x10000 && is_mapped_range(ids, 4)) {
+            is_move = true;
+            src = *reinterpret_cast<volatile uint32_t*>(cmd + ::halt_units_cmd::SOURCE);
+            unit = *reinterpret_cast<volatile uint32_t*>(ids);
+        }
+    }
+#endif
     int32_t now = 0;
     uintptr_t gsa = g_base_addr + ck3::globals::GAME_STATE_ROOT;
     if (is_move && is_mapped_range(gsa, sizeof(uintptr_t))) {
@@ -253,13 +270,16 @@ bool ensure_dispatch_hook() {
     const int st = g_dispatch_hook_state.load(std::memory_order_acquire);
     if (st != 0) return st == 1;
     g_move_vtable = g_base_addr + ck3::globals::MOVE_UNIT_CMD_VTABLE;
+#ifdef CK3_TARGET_1_21_2
+    g_halt_vtable = g_base_addr + ::halt_units_cmd::VTABLE;
+#endif
     uintptr_t target = game_fn(ck3::funcs::GAME_COMMAND_DISPATCH);
     g_orig_dispatch = install_hook(target, reinterpret_cast<void*>(on_game_command_dispatch));
     g_dispatch_hook_state.store(g_orig_dispatch ? 1 : 2, std::memory_order_release);
     if (g_orig_dispatch)
-        ADLOG("dispatch hook installed at 0x%lx (army hold and AI veto; inert until one is set)\n", target);
+        ADLOG("dispatch hook installed at 0x%" PRIxPTR " (army hold and AI veto; inert until one is set)\n", target);
     else
-        ADLOG("dispatch hook FAILED to install at 0x%lx\n", target);
+        ADLOG("dispatch hook FAILED to install at 0x%" PRIxPTR "\n", target);
     return g_orig_dispatch != nullptr;
 }
 
@@ -563,7 +583,7 @@ bool do_army_raid(const char* params_json, std::string* response_out) {
     auto execute = reinterpret_cast<void (*)(void*)>(game_fn(ck3::funcs::TOGGLE_RAIDING_CMD_EXECUTE));
     auto base_dtor = reinterpret_cast<void (*)(void*)>(game_fn(ck3::funcs::CJOMINI_COMMAND_BASE_DTOR));
     alignas(16) uint8_t cmd[0x40];   // the struct is 0x30 (toggle_raiding_cmd::SIZE)
-    static_assert(sizeof(cmd) >= ck3::toggle_raiding_cmd::SIZE, "command buffer");
+    static_assert(sizeof(cmd) >= ck3::toggle_raiding_cmd::SIZE || win_anchor::rva_unmapped(ck3::toggle_raiding_cmd::SIZE), "command buffer");
     memset(cmd, 0, sizeof(cmd));
     std::string reason;
     uint8_t can = 0;

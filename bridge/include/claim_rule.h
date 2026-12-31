@@ -82,4 +82,18 @@ uint32_t claim_war_defender(uint32_t holder_id, Handle holder, uint32_t attacker
     return 0;
 }
 
+// Whether `attacker_id` may fight a claim war against `defender_id` by where the two stand under their lieges: he is
+// independent, or the two have the same direct liege, or he is a liege above the attacker. The game's own check
+// (can_attack_in_hierarchy, declare_war_interaction) and its can_declare_war said yes to a claim of a vassal's on a
+// fellow vassal of the king's (opt5: 27159 on 35395, liege of both 30853), where every read here said
+// target_not_independent. Kept to what is known: a target deeper in another realm stays refused, his war is his realm
+// ruler's. A liege id of 0 or 0xFFFFFF is none.
+inline bool target_in_reach_of_hierarchy(uint32_t defender_id, uint32_t defender_liege, uint32_t attacker_liege,
+                                         const std::set<uint32_t>& attacker_lieges) {
+    auto none = [](uint32_t l) { l &= 0xFFFFFF; return l == 0 || l == 0xFFFFFF; };
+    if (none(defender_liege)) return true;
+    if (!none(attacker_liege) && (attacker_liege & 0xFFFFFF) == (defender_liege & 0xFFFFFF)) return true;
+    return attacker_lieges.count(defender_id & 0xFFFFFF) != 0;
+}
+
 }  // namespace claim_rule

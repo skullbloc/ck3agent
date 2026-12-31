@@ -25,6 +25,7 @@
 #endif
 
 #include <atomic>
+#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 
@@ -114,7 +115,7 @@ bool install_lobby_view_hook() {
     if (!tramp) {
         if (bridge::g_logfile) {
             fprintf(bridge::g_logfile,
-                    "[CK3-Bridge] LobbyView hook: install_hook failed at 0x%lx\n",
+                    "[CK3-Bridge] LobbyView hook: install_hook failed at 0x%" PRIxPTR "\n",
                     ctor_addr);
         }
         return false;
@@ -124,7 +125,7 @@ bool install_lobby_view_hook() {
 
     if (bridge::g_logfile) {
         fprintf(bridge::g_logfile,
-                "[CK3-Bridge] LobbyView hook: installed at 0x%lx (trampoline=%p)\n",
+                "[CK3-Bridge] LobbyView hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
                 ctor_addr, tramp);
     }
     return true;

@@ -3,36 +3,58 @@
 //
 // Split from action_dispatch.cpp (mechanical refactor, no logic changes).
 
+#include "character_scope.h"
+#include "holding_districts_game.h"
+#include "tier_and_id.h"
 #include "council_holder.h"
 #include "pause_alarm.h"
 #include "council_task_family.h"
 #include "council_pin.h"        // The per-seat council-task pin verdicts
+#include "engine_string.h"     // the string an engine check writes its words into
 #include "council_task_target.h"  // County task target = a province; task progress
 #include "optional_id.h"     // An optional id read through json_get_int
 #include "game_date.h"
+#include "birth_date.h"         // whole years since a birth
 #include "action_dispatch_internal.h"
+#include "truce_read.h"
+#include "dejure_bar.h"               // query_create_title_cost's `land`
+#include <sstream>
 #include "action_args.h"      // action_sub_op
 #include "diag_dtor.h"   // The diag record dtor, witnessed from the engine's call
 #include "declare_war_outcome.h"
 #include "refusal_record.h"
 #include "scope_slot_policy.h"   // The scope latch + its one refusal text
+#include "game_state_hold.h"     // The console call under the game's own guard
 #include "latch_guarded_rows.h"  // construction_check's list: the latch before every row
 #include "scheme_engine.h"     // is_json_object
 #include "war_side.h"          // which side of a war a character is on
 #include "lobby_view_hook.h"
 #include "observer_data_functions.h"
 #include "script_templates.h"   // The script action layer
+#include "cb_price_file.h"       // A war's price, from the player's own files
+#include "demo_mode.h"          // CK3_BRIDGE_DEMO: the demo templates' gate
 #include "console_call.h"       // The console-handler ABI per OS
+#include "demo_text_store.h"    // demo_letter_text: the engine's per-character text store
+#ifdef _WIN32
+#include "localized_text_win.h"  // the same store in the Windows binary
+#endif
 #include "os/game_logs.h"      // The game's debug.log/error.log per OS
 #include "maa_currency.h"       // A tribal ruler buys men-at-arms with prestige
 #include "engine_text.h"        // maa_disband's game reason
+#include "build_gate.h"
 #include "win_anchor_refusal.h"  // The uncosted law setter's anchor, by value
+#include "asked_as_played.h"
+#include "reopened.h"
+#include "played_acts.h"
 #include "engine_id.h"          // The whole id a game function compares
 #ifdef _WIN32
 #include "windows/ck3_offsets_win.h"   // CAddLawCommand's second vtable
 #endif
 #include <dirent.h>
+#include <cinttypes>
+#include <algorithm>
 #include <map>
+#include <vector>
 #include <mutex>
 #include <sys/stat.h>
 #include <thread>
@@ -149,8 +171,8 @@ bool do_queue_intent(const char* params_json, std::string* response_out) {
     // Generate a unique request_id for tracking this intent
     uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
     char req_id_buf[64];
-    snprintf(req_id_buf, sizeof(req_id_buf), "qi_%u_%lu_%u",
-             actor_id & 0xFFFFFF, (unsigned long)current_tick,
+    snprintf(req_id_buf, sizeof(req_id_buf), "qi_%u_%" PRIu64 "_%u",
+             actor_id & 0xFFFFFF, (uint64_t)current_tick,
              generate_rng() & 0xFFFF);
     std::string request_id(req_id_buf);
 
@@ -584,8 +606,8 @@ bool do_send_interaction(const char* params_json, std::string* response_out) {
     // Generate a unique request_id for tracking this intent
     uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
     char req_id_buf[64];
-    snprintf(req_id_buf, sizeof(req_id_buf), "si_%u_%lu_%u",
-             actor_id & 0xFFFFFF, (unsigned long)current_tick,
+    snprintf(req_id_buf, sizeof(req_id_buf), "si_%u_%" PRIu64 "_%u",
+             actor_id & 0xFFFFFF, (uint64_t)current_tick,
              generate_rng() & 0xFFFF);
     std::string request_id(req_id_buf);
 
@@ -732,7 +754,7 @@ bool do_query_interaction_check(const char* params_json, std::string* response_o
     const uint32_t actor_id = static_cast<uint32_t>(actor_raw) & 0xFFFFFF;
     const uint64_t tick = g_tick_id.load(std::memory_order_relaxed);
     char rid[64];
-    snprintf(rid, sizeof rid, "ci_%u_%lu_%u", actor_id, (unsigned long)tick, generate_rng() & 0xFFFF);
+    snprintf(rid, sizeof rid, "ci_%u_%" PRIu64 "_%u", actor_id, (uint64_t)tick, generate_rng() & 0xFFFF);
     Intent intent = {};
     intent.type = IntentType::INTERACTION;
     intent.actor_id = actor_id;
@@ -740,13 +762,16 @@ bool do_query_interaction_check(const char* params_json, std::string* response_o
     intent.interaction_name = interaction_name;
     intent.interaction_hash = game_string_hash(interaction_name.c_str(),
                                                static_cast<uint32_t>(interaction_name.size()));
-    intent.title_id = -1;
-    // The war a call_ally / join_war check is about, parsed as send_interaction parses it,
-    // so the check runs the send's own validity with the same target scope (the send refused
-    // call_ally_interaction "interaction_not_valid_for_target" and gave no words)
+    // The title and the war the check is about, parsed as send_interaction parses them, so the check runs the
+    // send's own validity with the same target scope. War 0 is a war (the first of a start), and a key left out is
+    // none. Each result row names the title and the war it was asked with; a library before this names neither.
+    {
+        const int title = json_get_int(params_json, "title_id");
+        intent.title_id = title > 0 ? title : -1;
+    }
     if (json_has_key(params_json, "war_id")) {
         const uint32_t war_ref = static_cast<uint32_t>(json_get_int(params_json, "war_id"));
-        intent.has_target_war = war_ref != 0xFFFFFFFFu && war_ref != 0u;
+        intent.has_target_war = war_ref != 0xFFFFFFFFu;
         intent.target_war_id = intent.has_target_war ? war_ref : 0u;
     }
     // The pair and the send options, as send_interaction takes them, so the
@@ -917,11 +942,11 @@ bool do_send_decision(const char* params_json, std::string* response_out) {
                                                              : "controller_character_ptr");
             if (g_logfile) fprintf(g_logfile,
                 "[CK3-Bridge] send_decision '%s': REFUSING — %s is null "
-                "(core=0x%lx ctrl=0x%lx bound=0x%lx). AI_DECISION_EVALUATION "
+                "(core=0x%" PRIxPTR " ctrl=0x%" PRIxPTR " bound=0x%" PRIxPTR "). AI_DECISION_EVALUATION "
                 "would read controller+0x18 and hand it to GetPrestige "
                 "unchecked.\n",
-                type, which, (unsigned long)core, (unsigned long)ctrl,
-                (unsigned long)bound);
+                type, which, (uintptr_t)core, (uintptr_t)ctrl,
+                (uintptr_t)bound);
             if (response_out) {
                 ResponseBuilder r;
                 r.begin_object();
@@ -947,32 +972,15 @@ bool do_send_decision(const char* params_json, std::string* response_out) {
         }
     }
 
-    void* decision = lookup_decision(type);
-    if (!decision) {
-        if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] send_decision: unknown decision '%s'\n", type);
-        if (response_out) {
-            ResponseBuilder r; r.begin_object();
-            r.key("success"); r.value_bool(false);
-            r.key("action"); r.value_string("send_decision");
-            r.key("reason"); r.value_string("decision_not_found");
-            r.key("attempted_type"); r.value_string(type);
-            r.end_object();
-            *response_out = r.take();
-        }
-        return false;
-    }
-
-    // Validate decision via vtable[7] (CDecisionType::is_valid) — confirmed in Phase 18
-    // Signature: bool(void*). Returns false for null sentinel TPdxNullObject<CDecisionType>.
-    uintptr_t decision_addr = reinterpret_cast<uintptr_t>(decision);
-    uintptr_t vtable = safe_read<uintptr_t>(decision_addr);
-    auto is_valid = reinterpret_cast<bool(*)(void*)>(
-        safe_read<uintptr_t>(vtable + ck3::interaction_cmd::VTABLE_IS_VALID));
-    // An unreadable decision object or is_valid slot is a fault, not a decision
-    // that is "not valid" (vtable_validation_failed); nothing is called through it.
+    // Everything read so far is decided on before the game is first called.
     if (safe_read_had_fault()) return answer_memory_access_fault("send_decision", response_out);
 
-    // SIGSEGV protection for vtable call (decision pointer could be stale)
+    // The name is hashed by the game's own function, and is_valid is the decision's vtable[7]
+    // (CDecisionType::is_valid, Phase 18: bool(void*), false for the null sentinel
+    // TPdxNullObject<CDecisionType>). Both run under this body's own guard: on the game thread the drain's
+    // guard is a crash net, never the answer (is_game_thread_action).
+    void* volatile found = nullptr;
+    volatile bool valid = false;
     watchdog_arm(3);
     g_in_protected_region = true;
     int sig = sigsetjmp(g_recovery_point, 1);
@@ -990,15 +998,45 @@ bool do_send_decision(const char* params_json, std::string* response_out) {
         }
         return false;
     }
-
-    bool valid = false;
     try {
-        valid = is_valid && is_valid(decision);   // a null slot is not a valid decision
+        const uint32_t name_hash = game_string_hash(type, static_cast<uint32_t>(strlen(type)));
+        found = decision_by_hash(name_hash);
+        if (found) {
+            const uintptr_t vtable = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(found));
+#if defined(_WIN32) && defined(CK3_TARGET_1_21_2)
+            const uintptr_t first_slot = safe_read<uintptr_t>(vtable);   // the class has no IS_VALID slot there (it only ever said yes)
+            if (safe_read_had_fault()) valid = false;
+            else valid = first_slot != 0;
+#else
+            auto is_valid = reinterpret_cast<bool(*)(void*)>(
+                safe_read<uintptr_t>(vtable + ck3::interaction_cmd::VTABLE_IS_VALID));
+            if (safe_read_had_fault()) valid = false;
+            else valid = is_valid && is_valid(found);   // a null slot is not a valid decision
+#endif
+        }
     } catch (...) {
         valid = false;
     }
     g_in_protected_region = false;
     watchdog_disarm();
+    // An unreadable decision object or is_valid slot is a fault, not a decision that is unknown or "not valid"
+    // (vtable_validation_failed); nothing is called through it.
+    if (safe_read_had_fault()) return answer_memory_access_fault("send_decision", response_out);
+    void* const decision = found;
+
+    if (!decision) {
+        if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] send_decision: unknown decision '%s'\n", type);
+        if (response_out) {
+            ResponseBuilder r; r.begin_object();
+            r.key("success"); r.value_bool(false);
+            r.key("action"); r.value_string("send_decision");
+            r.key("reason"); r.value_string("decision_not_found");
+            r.key("attempted_type"); r.value_string(type);
+            r.end_object();
+            *response_out = r.take();
+        }
+        return false;
+    }
 
     if (!valid) {
         if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] send_decision: decision '%s' not valid\n", type);
@@ -1014,6 +1052,35 @@ bool do_send_decision(const char* params_json, std::string* response_out) {
         return false;
     }
 
+    // The seat's own ruler takes it as a player does, where the bridge can (take_decision_as_played); what cannot be
+    // taken otherwise is refused, and everything else goes the AI's way below.
+    {
+        const uint32_t full = char_get_id(actor);
+        const char* why = nullptr;
+        const uint32_t him = decision_as_played(full, type, &why);
+        const char* option = json_get_string(params_json, "option");
+        if (acts_reopened() && !him && !why && option && option[0]) why = "decision_option_unavailable";
+        if (!him && !why) why = choice_left_to_the_ai(reinterpret_cast<uintptr_t>(decision));
+        if (him || why) {
+            DecisionOutcome o;
+            if (him) o = take_decision_as_played(him, decision, type, option);
+            else o.reason = why;
+            const bool took = him && o.reason.empty();
+            if (response_out) {
+                ResponseBuilder r; r.begin_object();
+                r.key("success"); r.value_bool(took);
+                r.key("action"); r.value_string("send_decision");
+                r.key("decision_type"); r.value_string(type);
+                r.key("as_played"); r.value_bool(him != 0);
+                if (!took) { r.key("reason"); r.value_string(o.refusal().c_str()); }
+                if (!o.option.empty()) { r.key("option"); r.value_string(o.option.c_str()); }
+                r.end_object();
+                *response_out = r.take();
+            }
+            return took;
+        }
+    }
+
     // AI_TRY_DECISION_CORE — Phase 18 confirmed:
     // Signature: std::string*(std::string* result_out, CCharacter* char, CDecisionType* decision)
     // 3 params (not 4). Returns diagnostic string via hidden first param.
@@ -1022,8 +1089,7 @@ bool do_send_decision(const char* params_json, std::string* response_out) {
     auto ai_try_decision = reinterpret_cast<void*(*)(void*, void*, void*)>(
         bridge::game_fn(ck3::funcs::AI_TRY_DECISION_CORE));
 
-    // Use aligned buffer for std::string (24 bytes SSO + padding)
-    // Must call destructor to prevent memory leak from heap-allocated strings
+    // The game builds its std::string (0x20 bytes) here; it is freed after the read.
     alignas(8) char result_storage[32] = {};
     void* result_ptr = result_storage;
 
@@ -1075,27 +1141,10 @@ bool do_send_decision(const char* params_json, std::string* response_out) {
             }
         }
 #else
-        // Read result string — std::string layout: [ptr/sso_buf(16B), size(8B)]
-        // SSO: if size <= 15, string data is at result_storage+0 (inline)
-        // Heap: if size > 15, ptr at result_storage+0 points to heap data
-        size_t str_size = *reinterpret_cast<size_t*>(result_storage + 16);
-        if (str_size > 0 && str_size < 4096) {
-            const char* str_data;
-            if (str_size <= 15) {
-                str_data = result_storage;  // SSO inline
-            } else {
-                str_data = *reinterpret_cast<const char**>(result_storage);  // heap pointer
-            }
-            engine_message.assign(str_data, str_size);
-            took_decision = (engine_message.find("Took decision") != std::string::npos);
-        }
-
-        // Call std::string destructor to free heap memory
-        // libstdc++ layout: if capacity > 15 (non-SSO), free the heap pointer
-        if (str_size > 15) {
-            char* heap_ptr = *reinterpret_cast<char**>(result_storage);
-            if (heap_ptr) free(heap_ptr);  // libstdc++ uses malloc/free for std::string
-        }
+        // The game's std::string: length at +8 (console_call.h take_message_libstdcxx).
+        engine_message = bridge::console_call::take_message_libstdcxx(
+            reinterpret_cast<std::uint64_t*>(result_storage), 4095);
+        took_decision = (engine_message.find("Took decision") != std::string::npos);
 #endif
     } catch (...) {
         if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] send_decision '%s': exception\n", type);
@@ -1123,12 +1172,284 @@ bool do_send_decision(const char* params_json, std::string* response_out) {
 }
 
 // ===========================================================================
+// The player's own order, asked before it is carried out. Every order a window gives is a command whose
+// vtable slot 7 is the game's CanExecute(cmd, text): what a click passes and the effect behind it does not
+// ask (cooldowns, caps, prices, who may give it). ask_and_run builds the command, asks, and only on yes runs
+// its Execute. The words of a no are the game's. re/findings/re_asked_as_played.md section 5. The Windows build of
+// 1.18.3.1 maps none of these commands and keeps what it had; the one of 1.21.2 builds them (os/windows/recipes.cpp).
+// ===========================================================================
+#if !defined(_WIN32) || defined(CK3_TARGET_1_21_2)
+#define CK3_WINDOW_ORDERS 1
+#else
+#define CK3_WINDOW_ORDERS 0
+#endif
+#if CK3_WINDOW_ORDERS
+// Windows has these two acts as the window gives them alone, whatever the acts of reopened.h say.
+#if defined(_WIN32)
+constexpr bool kWindowOrderAlways = true;
+#else
+constexpr bool kWindowOrderAlways = false;
+#endif
+enum class Order { Done, Refused, Crashed };
+// Where a no's words come from when the command's own check drops them: bool(who, what, text).
+struct WordsFrom { uintptr_t check_off; void* who; void* what; };
+template <typename... Args>
+static Order ask_and_run(const char* action, uintptr_t ctor_off, uintptr_t canexec_off, uintptr_t execute_off,
+                         std::string* words, WordsFrom from, Args... args) {
+    auto ctor = reinterpret_cast<void (*)(void*, Args...)>(bridge::game_fn(ctor_off));
+    auto canexec = reinterpret_cast<bridge::EngineBoolFn<void*, std::string*>>(bridge::game_fn(canexec_off));
+    auto execute = reinterpret_cast<void (*)(void*)>(bridge::game_fn(execute_off));
+    auto base_dtor = reinterpret_cast<void (*)(void*)>(bridge::game_fn(ck3::funcs::CJOMINI_COMMAND_BASE_DTOR));
+    alignas(16) uint8_t cmd[0x48];
+    memset(cmd, 0, sizeof(cmd));
+    volatile bool ran = false;
+    // Armed before the guard: the crash branch restores the scope in the frame that armed it.
+    uint64_t saved_rng = 0; const bool rng_armed = arm_fake_random_scope(&saved_rng);
+    watchdog_arm(4);
+    g_in_protected_region = true;
+    const int sig = sigsetjmp(g_recovery_point, 1);
+    if (sig != 0) {
+        if (rng_armed) restore_fake_random_scope(saved_rng);
+        g_in_protected_region = false; watchdog_disarm();
+        ADLOG("%s: the game's order faulted (sig=%d)\n", action, sig);
+        return Order::Crashed;
+    }
+    ctor(cmd, args...);
+    if (canexec(cmd, words)) { execute(cmd); ran = true; }
+    else if (from.check_off && words->empty())
+        reinterpret_cast<bridge::EngineBoolFn<void*, void*, std::string*>>(bridge::game_fn(from.check_off))(from.who, from.what, words);
+    base_dtor(cmd);
+    if (rng_armed) restore_fake_random_scope(saved_rng);
+    g_in_protected_region = false; watchdog_disarm();
+    if (!ran) ADLOG("%s: the game refuses: %s\n", action, words->c_str());
+    return ran ? Order::Done : Order::Refused;
+}
+
+// The reply for an order that did not run.
+static bool answer_order_not_run(const char* action, Order o, const std::string& words, std::string* response_out) {
+    if (response_out) {
+        ResponseBuilder r; r.begin_object();
+        r.key("success"); r.value_bool(false);
+        r.key("action"); r.value_string(action);
+        r.key("reason"); r.value_string(o == Order::Crashed ? "apply_crashed" : "order_conditions_not_met");
+        r.key("detail");
+        const std::string text = clean_engine_text(words);
+        r.value_string(o == Order::Crashed ? "the game's order faulted; whether it applied is not known"
+                       : text.empty()      ? "the game's own check says no and gives no words"
+                                           : text.c_str());
+        r.end_object();
+        *response_out = r.take();
+    }
+    return false;
+}
+#endif
+
+// ===========================================================================
+// The seat's own decision, given as the window gives it (asked_as_played.h). The game's AI way asks ai_potential and
+// ai_will_do, which no player is asked, picks the option itself and posts the order for later; this builds the order,
+// asks it, and runs it in the call, with the ruler asked as a played one all the while. The order does not ask whether
+// the option taken was one the window shows and allows, so that is asked here first, of the option's own triggers.
+// ===========================================================================
+uint32_t decision_as_played(uint32_t actor_id, const char* name, const char** why) {
+    *why = nullptr;
+    if (!acts_reopened()) return 0;                 // as before: the game's AI takes it
+    const auto needs = played::decision_needs(name);
+    const uint32_t him = seat_ruler(actor_id);
+    if (him && act_as_played_ready(needs == played::Needs::PlayedLater)) return him;
+    if (needs != played::Needs::Nothing) *why = "asked_as_played_unavailable";
+    return 0;
+}
+
+// The object behind the choice in the decision's window (its `controller` in the script); 0 for a decision without one.
+static uintptr_t window_controller(uintptr_t decision) {
+    const uintptr_t part = safe_read<uintptr_t>(decision + ck3::decision_type::CUSTOM_VALIDATOR);
+    return part ? safe_read<uintptr_t>(part + ck3::decision_order::WINDOW_CONTROLLER) : 0;
+}
+static bool is_option_list(uintptr_t ctl) {
+    return ctl && safe_read<uintptr_t>(ctl) == g_base_addr + ck3::decision_order::OPTION_LIST_VTABLE;
+}
+const char* decision_choice(uintptr_t decision) {
+#if defined(_WIN32) && !defined(CK3_TARGET_1_21_2)
+    return nullptr;   // the window's part of a decision is not read on that build
+#else
+    const uintptr_t ctl = window_controller(decision);
+    return !ctl ? "" : is_option_list(ctl) ? "option" : "unlisted";
+#endif
+}
+
+#if defined(_WIN32)
+DecisionOutcome take_decision_as_played(uint32_t, void*, const char*, const char*) {
+    DecisionOutcome o;
+    o.reason = "asked_as_played_unavailable";
+    return o;
+}
+#else
+DecisionOutcome take_decision_as_played(uint32_t full_id, void* decision, const char* name, const char* option) {
+    namespace dx = ck3::decision_order;
+    DecisionOutcome out;
+    const uintptr_t dec = reinterpret_cast<uintptr_t>(decision);
+    void* const him = lookup_character(full_id & 0xFFFFFF);
+    const std::string want = option ? option : "";
+    const uintptr_t ctl = window_controller(dec);
+    const bool list = is_option_list(ctl);
+    const uintptr_t items = list ? safe_read<uintptr_t>(ctl + dx::ITEMS_ARRAY) : 0;
+    const int n_items = list ? safe_read<int32_t>(ctl + dx::ITEMS_COUNT) : 0;
+    if (!him || (list && (!items || n_items <= 0 || n_items > 256))) { out.reason = "decision_unreadable"; return out; }
+    // The window has him choose a person, a title or a place. The game's AI would pick it below, and he would pay for it.
+    if (ctl && !list) {
+        ADLOG("decision '%s': decision_choice_unlisted\n", name);
+        out.reason = "decision_choice_unlisted";
+        return out;
+    }
+    if (!list && !want.empty()) { out.reason = "decision_has_no_options"; return out; }
+    std::vector<uint32_t> ids;
+    std::vector<std::string> names;
+    for (int i = 0; i < n_items; ++i) {
+        ids.push_back(safe_read<uint32_t>(items + static_cast<uintptr_t>(i) * dx::ITEM_STRIDE + dx::ITEM_NAME));
+        names.push_back(scope_name_for_id(ids.back()));
+    }
+    std::vector<uint8_t> open(ids.size(), 0);
+    int taken = -1;
+    alignas(16) uint8_t cmd[0x48] = {};
+    alignas(16) uint8_t ctx[::scope_object::SIZE] = {};
+    void* picks = nullptr;
+    volatile int stage = 0;   // 1 the options asked, 2 the order asked, 3 the order running, 4 run
+
+    // Declared before the sigsetjmp, so a fault's jump leaves it to end at the return.
+    played::PlayedScope as_played(full_id);
+    played::BridgeCall call(played::Where::Act);
+    uint64_t saved_rng = 0; const bool rng_armed = arm_fake_random_scope(&saved_rng);
+    watchdog_arm(5);
+    g_in_protected_region = true;
+    const int sig = sigsetjmp(g_recovery_point, 1);
+    if (sig != 0) {
+        if (rng_armed) restore_fake_random_scope(saved_rng);
+        g_in_protected_region = false; watchdog_disarm();
+        out.reason = stage >= 3 ? "apply_crashed" : "check_crashed";
+        out.words = stage >= 3 ? "the game's order faulted; whether it applied is not known" : "the game's check faulted; nothing was done";
+        ADLOG("decision '%s': the game's order faulted (sig=%d stage=%d)\n", name, sig, static_cast<int>(stage));
+        return out;
+    }
+    auto picks_of = [&] {
+#ifdef CK3_TARGET_1_21_2   // a fourth argument there; the game's AI gives 0
+        reinterpret_cast<void* (*)(void**, void*, void*, int)>(game_fn(dx::AI_PICKS))(&picks, decision, him, 0);
+#else
+        reinterpret_cast<void* (*)(void**, void*, void*)>(game_fn(dx::AI_PICKS))(&picks, decision, him);
+#endif
+    };
+    if (list) {
+        stage = 1;
+        auto ask = reinterpret_cast<EngineBoolFn<void*, void*>>(game_fn(ck3::trigger_eval_funcs::SCRIPT_TRIGGER_EVALUATOR));
+        auto end = reinterpret_cast<void (*)(void*)>(game_fn(::scope_ctx_fns::SCOPE_OBJ_SUB_DTOR));
+#ifdef CK3_TARGET_1_21_2   // the number goes by pointer there
+        reinterpret_cast<void* (*)(void*, const uint32_t*)>(game_fn(ck3::funcs::AI_SCOPE_FROM_CHAR))(ctx, &full_id);
+#else
+        reinterpret_cast<void* (*)(void*, uint32_t)>(game_fn(ck3::funcs::AI_SCOPE_FROM_CHAR))(ctx, full_id);
+#endif
+        for (int i = 0; i < n_items; ++i) {
+            const uintptr_t it = items + static_cast<uintptr_t>(i) * dx::ITEM_STRIDE;
+            const bool shown = !names[i].empty() && !played::choice_closed(name, names[i]) &&
+                               ask(reinterpret_cast<void*>(it + dx::ITEM_IS_SHOWN), ctx);
+            open[i] = shown && ask(reinterpret_cast<void*>(it + dx::ITEM_IS_VALID), ctx);
+            if (shown) (open[i] ? out.options : out.shut).push_back(names[i]);
+            if (open[i] && names[i] == want) taken = i;
+        }
+        end(ctx);
+        // No option named and one alone open: that one. With several, the ruler names his.
+        if (want.empty() && out.options.size() == 1)
+            for (int i = 0; i < n_items; ++i) if (open[i]) taken = i;
+        if (taken < 0) out.reason = out.options.empty() ? "decision_no_option_open" : want.empty() ? "decision_option_required" : "decision_option_not_open";
+    }
+    if (out.reason.empty()) {
+        picks_of();
+        if (list && !picks) out.reason = "decision_unreadable";
+    }
+    if (list && out.reason.empty()) {
+        auto set = reinterpret_cast<void (*)(void*, uint32_t, void*)>(game_fn(ck3::saved_scopes::SET));
+        for (int i = 0; i < n_items; ++i) {
+            alignas(8) uint8_t v[16] = {};
+            reinterpret_cast<void (*)(void*, int)>(game_fn(::scope_ctx_fns::SCOPE_OBJ_SET_TYPE))(v, dx::PICK_TYPE);
+            reinterpret_cast<void (*)(void*, int64_t)>(game_fn(::scope_ctx_fns::SCOPE_OBJ_SET_VAL))(v, i == taken ? 1 : 0);
+            set(static_cast<uint8_t*>(picks) + dx::PICKS_SCOPES, ids[static_cast<size_t>(i)], v);
+        }
+    }
+    if (out.reason.empty()) {
+        stage = 2;
+        reinterpret_cast<void (*)(void*, uint32_t, void*, void**)>(game_fn(dx::CTOR))(cmd, full_id, decision, &picks);
+        std::string words;
+        if (reinterpret_cast<EngineBoolFn<void*, std::string*>>(game_fn(dx::CAN_EXECUTE))(cmd, &words)) {
+            stage = 3;
+            reinterpret_cast<void (*)(void*)>(game_fn(dx::EXECUTE))(cmd);
+            stage = 4;
+        } else {
+            out.reason = "decision_conditions_not_met";
+        }
+        reinterpret_cast<void (*)(void*)>(game_fn(dx::DTOR))(cmd);
+        out.words = clean_engine_text(words);
+    }
+    if (rng_armed) restore_fake_random_scope(saved_rng);
+    g_in_protected_region = false; watchdog_disarm();
+    if (taken >= 0) out.option = names[static_cast<size_t>(taken)];
+    if (out.reason.empty() || out.reason == "decision_conditions_not_met") { out.options.clear(); out.shut.clear(); }
+    ADLOG("decision '%s': %s %s\n", name, out.reason.empty() ? "taken" : out.refusal().c_str(), out.option.c_str());
+    return out;
+}
+#endif
+
+#if CK3_WINDOW_ORDERS
+// The window's own order (CSetCharacterFocusCommand): the game's 60 months between two changes, one change for a child, and
+// who may set it. `child_id` names the child whose education the actor sets; without it the actor sets his own.
+static bool focus_by_order(void* actor, uintptr_t focus_obj, const std::string& want, const char* params_json,
+                           std::string* response_out) {
+    void* whose = actor;
+    if (const int child = json_get_int(params_json, "child_id"); child > 0) {
+        whose = lookup_character(static_cast<uint32_t>(child) & 0xFFFFFF);
+        if (const char* why = actor_refusal(whose)) {
+            if (response_out) *response_out = actor_refusal_reply("set_lifestyle_focus", why);
+            return false;
+        }
+        if (reject_player_actor(whose, "set_lifestyle_focus", response_out)) return false;
+    }
+    const uint32_t whose_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(whose) + ck3::character::ID);
+    const uint32_t setter_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::ID);
+    // (G-commit): a read that faulted decides before the engine is touched.
+    if (safe_read_had_fault()) return answer_memory_access_fault("set_lifestyle_focus", response_out);
+    if (bridge::scope_latched()) {
+        bridge::g_arm_refused_latched.fetch_add(1, std::memory_order_relaxed);
+        if (response_out) *response_out = bridge::scope_latched_refusal_json("set_lifestyle_focus");
+        return false;
+    }
+    std::string words;
+    const Order order = ask_and_run("set_lifestyle_focus", ck3::funcs::SET_FOCUS_CMD_CTOR,
+        ck3::funcs::SET_FOCUS_CMD_CANEXEC, ck3::funcs::SET_FOCUS_CMD_EXECUTE, &words, WordsFrom{},
+        whose_id, reinterpret_cast<void*>(focus_obj), setter_id);
+    if (order != Order::Done) return answer_order_not_run("set_lifestyle_focus", order, words, response_out);
+    std::string applied;
+    const uintptr_t realm = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(whose) + ck3::character::REALM_DATA);
+    const uintptr_t af = realm && is_mapped(realm) ? safe_read<uintptr_t>(realm + ck3::lifestyle::ACTIVE_FOCUS_PTR) : 0;
+    const uintptr_t ft = af && is_mapped(af) ? safe_read<uintptr_t>(af + ck3::active_focus::FOCUS_TYPE_PTR) : 0;
+    if (ft && is_mapped(ft)) applied = ad_read_std_string(ft + ck3::db_object::NAME_KEY);
+    if (response_out) {
+        ResponseBuilder r; r.begin_object();
+        r.key("success"); r.value_bool(applied == want);
+        r.key("action"); r.value_string("set_lifestyle_focus");
+        r.key("requested"); r.value_string(want.c_str(), want.size());
+        if (!applied.empty()) { r.key("active_focus"); r.value_string(applied.c_str(), applied.size()); }
+        r.end_object();
+        *response_out = r.take();
+    }
+    return applied == want;
+}
+#endif
+
+// ===========================================================================
 // do_set_lifestyle_focus — set a character's lifestyle focus by name.
 // Resolves the CFocus* type object from FOCUS_DB (CGameDatabase: game_db::ENTRIES_ARRAY,
 // game_db::LIVE_COUNT; match db_object NAME_KEY), then calls the resolved 2-arg game
 // function SET_FOCUS_APPLY(CCharacter*, CFocus*) under crash protection.
 // (signature resolved by decompile 20260612; see ck3_offsets.h SET_FOCUS_APPLY).
 // Player-protection guarded — never sets the human player's focus.
+// With the acts of reopened.h open (Linux) it is the window's own order instead (focus_by_order).
 // ===========================================================================
 bool do_set_lifestyle_focus(const char* params_json, std::string* response_out) {
     FaultScope fault_scope("set_lifestyle_focus", response_out);   // A fault after the commit marks the reply degraded
@@ -1151,8 +1472,8 @@ bool do_set_lifestyle_focus(const char* params_json, std::string* response_out) 
     uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::FOCUS_DB);
     uintptr_t entries = db ? safe_read<uintptr_t>(db + ck3::game_db::ENTRIES_ARRAY) : 0;
     uint32_t count = db ? safe_read<uint32_t>(db + ck3::game_db::LIVE_COUNT) : 0;
-    ADLOG("set_lifestyle_focus: FOCUS_DB db=%lx entries=%lx count=%u\n",
-          (unsigned long)db, (unsigned long)entries, count);
+    ADLOG("set_lifestyle_focus: FOCUS_DB db=%" PRIxPTR " entries=%" PRIxPTR " count=%u\n",
+          (uintptr_t)db, (uintptr_t)entries, count);
     if (!entries || !is_mapped(entries) || count == 0 || count > 5000) {
         if (response_out) *response_out = R"({"success":false,"action":"set_lifestyle_focus","reason":"focus_db_unavailable"})";
         return false;
@@ -1163,7 +1484,7 @@ bool do_set_lifestyle_focus(const char* params_json, std::string* response_out) 
         if (!f || !is_mapped(f)) continue;
         if (ad_read_std_string(f + ck3::db_object::NAME_KEY) == want) { focus_obj = f; break; }
     }
-    ADLOG("set_lifestyle_focus: scan done, focus_obj=%lx\n", (unsigned long)focus_obj);
+    ADLOG("set_lifestyle_focus: scan done, focus_obj=%" PRIxPTR "\n", (uintptr_t)focus_obj);
     if (!focus_obj) {
         if (response_out) {
             ResponseBuilder r; r.begin_object();
@@ -1192,6 +1513,9 @@ bool do_set_lifestyle_focus(const char* params_json, std::string* response_out) 
     uint64_t saved_rng = 0;
     // (G-commit): a read that faulted decides before the engine is touched.
     if (safe_read_had_fault()) return answer_memory_access_fault("set_lifestyle_focus", response_out);
+#if CK3_WINDOW_ORDERS
+    if (kWindowOrderAlways || acts_reopened()) return focus_by_order(actor, focus_obj, want, params_json, response_out);
+#endif
     // Scope latch: a restore was refused earlier in this
     // process, so the slot cannot be reasoned about. REFUSE — do not
     // proceed unarmed, which is what ignoring the arm's false would do.
@@ -1270,6 +1594,11 @@ bool do_set_education_focus(const char* params_json, std::string* response_out) 
             r.end_object();
             *response_out = r.take();
         }
+        return false;
+    }
+    // Whose: the child's, never the ruler who sets it (the game's check then asks who may set it for him).
+    if (acts_reopened() && json_get_int(params_json, "child_id") <= 0) {
+        if (response_out) *response_out = R"({"success":false,"action":"set_education_focus","reason":"child_id_required"})";
         return false;
     }
     // Delegate to the proven hardened setter (same slot, same readback).
@@ -1404,12 +1733,12 @@ bool do_unlock_perk(const char* params_json, std::string* response_out) {
 
 // ===========================================================================
 // do_set_council_task — assign a council task to a ruler's councillor by name.
-// RESOLVED & RUNTIME-VALIDATED 20260612 (DC12-14 + live DB walk). Single-call
+// RESOLVED & RUNTIME-VALIDATED (live DB walk). Single-call
 // setter CHANGE_COUNCIL_TASK(ruler, position_instance, task_type_obj, target)
 // builds CChangeCouncilTaskCommand internally and dispatches via
 // GAME_COMMAND_DISPATCH (mode 0xe) — no object graph to fabricate.
 //   - task_type_obj: linear name-scan of CCouncilTaskTypeDatabase flat hash map
-//     (singleton @ COUNCIL_TASK_TYPE_DB; table @ inst+0x1b0, mask @ inst+0x1bc,
+//     (singleton @ COUNCIL_TASK_TYPE_DB; 1.18: table @ inst+0x1b0, mask @ inst+0x1bc,
 //      bucket stride 0x18, value ptr @ bucket+0x10, key std::string @ value+0x10).
 //   - position_instance: COUNCIL_POSITION_DB[ COUNCIL_POSITION_RESOLVE(ruler,
 //      *(task_type+0x30), 0) ] — same derivation the setter does internally.
@@ -1419,23 +1748,46 @@ bool do_unlock_perk(const char* params_json, std::string* response_out) {
 // Player-protection guarded.
 // ===========================================================================
 namespace {
+// The script scope type of a province: 1.21.2 gave the types after "title" (5) other numbers.
+#ifdef CK3_TARGET_1_21_2
+constexpr int16_t kScopeProvince = 13;
+#else
+constexpr int16_t kScopeProvince = 8;
+#endif
+    constexpr uintptr_t CTT_NAME        = ck3::db_object::NAME_KEY;                       // key std::string on the task type
+    constexpr uintptr_t TASKTYPE_POSREF = ck3::council_task_type::POSITION_TYPE_PTR;       // its position type
+#ifndef CK3_TARGET_1_21_2
     // CCouncilTaskTypeDatabase flat string-hash map layout (instance-relative).
     constexpr uintptr_t CTT_TABLE_PTR  = 0x1b0;  // ptr to first bucket
     constexpr uintptr_t CTT_MASK       = 0x1bc;  // u32 mask (capacity-1)
     constexpr uintptr_t CTT_STRIDE     = 0x18;   // bucket stride
     constexpr uintptr_t CTT_CTRL       = 0x04;   // u8 control byte (0xff = empty)
     constexpr uintptr_t CTT_VALUE      = 0x10;   // ptr to CCouncilTaskType
-    constexpr uintptr_t CTT_NAME       = 0x10;   // key std::string on the task-type obj
-    constexpr uintptr_t TASKTYPE_POSREF = 0x30;  // position-type ref on the task-type obj
+#endif
 
     // Every task type of the flat map, with its clone template and
     // its seat (council_task_family.h). Pure reads; one pass, as the name scan was.
-    std::vector<bridge::council_task_family::Row> read_council_task_rows(uintptr_t table, uint32_t mask) {
+    // `why` names what could not be read; the rows are empty then.
+    std::vector<bridge::council_task_family::Row> read_council_task_rows(const char** why) {
         std::vector<bridge::council_task_family::Row> rows;
+        *why = nullptr;
+        const uintptr_t inst = safe_read_offset<uintptr_t>(ck3::globals::COUNCIL_TASK_TYPE_DB);
+        if (!inst || !is_mapped(inst)) { *why = "task_db_unavailable"; return rows; }
+#ifdef CK3_TARGET_1_21_2   // the array every type database keeps its objects in
+        const uintptr_t table = safe_read<uintptr_t>(inst + ck3::game_db::ENTRIES_ARRAY);
+        const uint32_t count = safe_read<uint32_t>(inst + ck3::game_db::LIVE_COUNT);
+        if (!table || !is_mapped(table) || count == 0 || count > 0xffff) { *why = "task_db_malformed"; return rows; }
+        for (uint32_t i = 0; i < count; i++) {
+            const uintptr_t val = safe_read<uintptr_t>(table + static_cast<uintptr_t>(i) * 8);
+#else
+        const uintptr_t table = safe_read<uintptr_t>(inst + CTT_TABLE_PTR);
+        const uint32_t mask = safe_read<uint32_t>(inst + CTT_MASK);
+        if (!table || !is_mapped(table) || mask == 0 || mask > 0xffff) { *why = "task_db_malformed"; return rows; }
         for (uint32_t i = 0; i <= mask; i++) {
             uintptr_t bucket = table + static_cast<uintptr_t>(i) * CTT_STRIDE;
             if (safe_read<uint8_t>(bucket + CTT_CTRL) == 0xff) continue;
             uintptr_t val = safe_read<uintptr_t>(bucket + CTT_VALUE);
+#endif
             if (!val || !is_mapped(val)) continue;
             bridge::council_task_family::Row row;
             row.obj = val;
@@ -1453,16 +1805,15 @@ namespace {
 
     // The ruler's council position whose seat is `postype_ref` (a task type's +0x30
     // position-type ref), by walking the council (pure reads). Mirrors the engine's
-    // FUN_068b6f10: for each of the council's positions (council+0x230 = id array,
-    // +0x23c = count), look it up in COUNCIL_POSITION_DB and match on the position's
+    // FUN_068b6f10: for each of the council's positions, look it up in COUNCIL_POSITION_DB and match on the position's
     // TYPE — which the engine reads as *(*(position+0x18 [current task]) + 0x30).
     // (Calling FUN_067e2b20 directly returned -1 here; the manual walk is what the
     // engine does internally and reliably finds the slot.) 0 = not found.
     uintptr_t find_council_position(void* actor, uintptr_t postype_ref, uintptr_t* council_out) {
-        constexpr uintptr_t COUNCIL_POS_ARRAY = 0x230;  // ptr to u32[] position ids
-        constexpr uintptr_t COUNCIL_POS_COUNT = 0x23c;  // u32 position count
-        constexpr uintptr_t POS_CURRENT_TASK  = 0x18;   // position instance → current task obj
-        uintptr_t council = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(actor) + 0x1b8);
+        constexpr uintptr_t COUNCIL_POS_ARRAY = ck3::globals::COUNCIL_POS_ID_ARRAY;
+        constexpr uintptr_t COUNCIL_POS_COUNT = ck3::globals::COUNCIL_POS_ID_COUNT;
+        constexpr uintptr_t POS_CURRENT_TASK  = ck3::globals::COUNCIL_POS_CURRENT_TASK;
+        uintptr_t council = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::TITLE_REALM_DATA);
         if (council_out) *council_out = council;
         uintptr_t posdb = safe_read_offset<uintptr_t>(ck3::globals::COUNCIL_POSITION_DB);
         if (!council || !is_mapped(council) || !posdb || !is_mapped(posdb)) return 0;
@@ -1578,30 +1929,22 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
 
     // --- Resolve task-type object by linear name scan (pure reads) ---
     ADLOG("set_council_task: ENTER task='%s' actor=%p title=%d\n", want.c_str(), actor, target_title_id);
-    uintptr_t inst = safe_read_offset<uintptr_t>(ck3::globals::COUNCIL_TASK_TYPE_DB);
-    if (!inst || !is_mapped(inst)) {
-        if (response_out) *response_out = R"({"success":false,"action":"set_council_task","reason":"task_db_unavailable"})";
-        return false;
-    }
-    uintptr_t table = safe_read<uintptr_t>(inst + CTT_TABLE_PTR);
-    uint32_t mask = safe_read<uint32_t>(inst + CTT_MASK);
-    ADLOG("set_council_task: task_db inst=%lx table=%lx mask=%u\n",
-          (unsigned long)inst, (unsigned long)table, mask);
-    if (!table || !is_mapped(table) || mask == 0 || mask > 0xffff) {
-        if (response_out) *response_out = R"({"success":false,"action":"set_council_task","reason":"task_db_malformed"})";
-        return false;
-    }
     // Every type, with its clone template and its seat, so the task
     // can be resolved to the family member on the asked seat
     // (council_task_family.h: task_fabricate_claim is the chaplain's;
     // task_fabricate_claim_minister_of_rites, its clone, is minister_justice's).
     const char* seat_arg = json_get_string(params_json, "seat");
     const std::string want_seat = seat_arg ? std::string(seat_arg) : std::string();
-    const std::vector<bridge::council_task_family::Row> task_rows = read_council_task_rows(table, mask);
+    const char* rows_why = nullptr;
+    const std::vector<bridge::council_task_family::Row> task_rows = read_council_task_rows(&rows_why);
+    if (rows_why) {
+        if (response_out) *response_out = std::string(R"({"success":false,"action":"set_council_task","reason":")") + rows_why + "\"}";
+        return false;
+    }
     const bridge::council_task_family::Pick task_pick =
         bridge::council_task_family::resolve(task_rows, want, want_seat);
     uintptr_t tasktype = task_pick.asked ? task_pick.asked->obj : 0;
-    ADLOG("set_council_task: scan done, tasktype=%lx family=%zu\n", (unsigned long)tasktype,
+    ADLOG("set_council_task: scan done, tasktype=%" PRIxPTR " family=%zu\n", (uintptr_t)tasktype,
           task_pick.family.size());
     if (!tasktype) {
         if (response_out) {
@@ -1690,7 +2033,33 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
     // of letting Validate silently fail. (RE: re_council_fabricate_claim_118.md)
     int32_t target_disc = safe_read<int32_t>(tasktype + ck3::funcs::TASKTYPE_TARGET_DISC);
     bool task_needs_target = (target_disc != 0);
-    if (task_needs_target && target_title_id <= 0) {
+    // A court task (2) is set on another ruler's court. Of these the search for secrets alone: its two questions about who runs
+    // the ruler are answered as for a player (played_places.h), here and at each later check of the game's own.
+    uint32_t court_of = 0;                                  // his whole id
+    if (target_disc == 2) {
+        const char* no = task_pick.asked->name.rfind("task_find_secrets", 0) == 0
+                             ? spy_places_refusal(seat_ruler(char_get_id(actor))) : "council_court_task_closed";
+        if (!no && target_character_id <= 0) no = "target_character_required";
+        if (!no) {
+            void* him = lookup_character(static_cast<uint32_t>(target_character_id));
+            if (!him || is_sentinel(him)) no = "target_not_found";
+            else court_of = engine_char_id(char_get_id(him));
+        }
+        if (no) {
+            if (response_out) {
+                ResponseBuilder r; r.begin_object();
+                r.key("success"); r.value_bool(false);
+                r.key("action"); r.value_string("set_council_task");
+                r.key("requested"); r.value_string(want.c_str(), want.size());
+                r.key("applied"); r.value_bool(false);
+                r.key("reason"); r.value_string(no);
+                r.end_object();
+                *response_out = r.take();
+            }
+            return false;
+        }
+    }
+    if (task_needs_target && target_title_id <= 0 && !court_of) {
         ADLOG("set_council_task: task '%s' requires a target title (disc=%d) but none supplied\n",
               want.c_str(), (int)target_disc);
         if (response_out) {
@@ -1738,8 +2107,8 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
     // find_council_position (above; shared with the script path's pin read-back).
     uintptr_t council = 0;
     const uintptr_t position = find_council_position(actor, postype_ref, &council);
-    ADLOG("set_council_task: council=%lx posref=%lx position=%lx\n",
-          (unsigned long)council, (unsigned long)postype_ref, (unsigned long)position);
+    ADLOG("set_council_task: council=%" PRIxPTR " posref=%" PRIxPTR " position=%" PRIxPTR "\n",
+          (uintptr_t)council, (uintptr_t)postype_ref, (uintptr_t)position);
     if (!position) {
         if (response_out) {
             ResponseBuilder r; r.begin_object();
@@ -1783,16 +2152,28 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
     // Prior task (before applying), for reporting.
     std::string prior;
     {
-        uintptr_t cur = safe_read<uintptr_t>(position + 0x18);
+        uintptr_t cur = safe_read<uintptr_t>(position + ck3::globals::COUNCIL_POS_CURRENT_TASK);
         if (cur && is_mapped(cur)) prior = ad_read_std_string(cur + CTT_NAME);
     }
+    // The ruler whose court the seat's task is on, 0 when it is on none
+    auto court_now = [&]() -> uint32_t {
+        return safe_read<uint16_t>(position + ck3::globals::COUNCIL_POS_TASK_TARGET_TAG) == 4
+                   ? safe_read<uint32_t>(position + ck3::globals::COUNCIL_POS_TASK_TARGET_ID) : 0;
+    };
+    const uint32_t prior_court = court_now();
+    // The province the seat's task is aimed at, 0 when at none: the same task moved to another county is a change.
+    auto province_now = [&]() -> uint32_t {
+        return safe_read<uint16_t>(position + ck3::globals::COUNCIL_POS_TASK_TARGET_TAG) == kScopeProvince
+                   ? safe_read<uint32_t>(position + ck3::globals::COUNCIL_POS_TASK_TARGET_ID) : 0;
+    };
+    const uint32_t prior_province = province_now();
 
     // --- Build the target scope (type 8 = PROVINCE) ---
     uint8_t scope_in[16];
     memset(scope_in, 0, sizeof(scope_in));
     void* target_scope = nullptr;
     if (target_title_id > 0) {
-        *reinterpret_cast<int16_t*>(scope_in) = 8;
+        *reinterpret_cast<int16_t*>(scope_in) = kScopeProvince;
         // A county task gets the county's verified province; any other target kind keeps
         // the id it was given (court tasks: not reached by this path's callers).
         *reinterpret_cast<uint32_t*>(scope_in + 8) =
@@ -1818,8 +2199,13 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
     auto scope_prep = reinterpret_cast<void(*)(void*, uint32_t, uint32_t, void*)>(
         bridge::game_fn(ck3::funcs::COUNCIL_TASK_SCOPE_PREP));
     auto cmd_validate = reinterpret_cast<char(*)(void*, void*)>(
-        bridge::game_fn(ck3::funcs::COUNCIL_TASK_CMD_EXECUTE));
-    auto task_store = reinterpret_cast<void(*)(void*, uint32_t, void*, void*)>(
+        bridge::game_fn(ck3::funcs::COUNCIL_TASK_CMD_IS_VALID));
+#ifdef CK3_TARGET_1_21_2   // takes the position itself: the look-up by id moved to the callers
+    using TaskStoreSeat = uintptr_t;
+#else
+    using TaskStoreSeat = uint32_t;
+#endif
+    auto task_store = reinterpret_cast<void(*)(void*, TaskStoreSeat, void*, void*)>(
         bridge::game_fn(ck3::funcs::COUNCIL_TASK_STORE));
 
     uint32_t ctx_a = safe_read<uint32_t>(position + ck3::funcs::COUNCIL_POS_CTX_A);  // councillor char id
@@ -1860,10 +2246,8 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
                 r.key("seat_vacant"); r.value_bool(true);
                 r.key("warning"); r.value_string(
                     "The seat's councillor is DEAD or the seat is EMPTY — this task "
-                    "would be inert (no councillor to execute it, no progress). Seat a "
-                    "live councillor first: do(intent='appoint', args={'seat': <this seat>, "
-                    "'character_id': <courtier>}), or wait for the AI (Council subsystem) "
-                    "to fill it, then re-assign the task.");
+                    "would be inert (no councillor to execute it, no progress). Wait for "
+                    "the AI (Council subsystem) to fill it, then re-assign the task.");
                 r.end_object();
                 *response_out = r.take();
             }
@@ -1875,32 +2259,29 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
     memset(cmd, 0, sizeof(cmd));
     *reinterpret_cast<uint32_t*>(cmd + 0x20) = pos_id;
     *reinterpret_cast<uintptr_t*>(cmd + 0x28) = tasktype;
-    scope_prep(cmd + 0x30, ctx_b, ctx_a, target_scope);   // out[0]=ctxA councillor, out[1]=ctxB ruler
+    if (court_of)
+        reinterpret_cast<void(*)(void*, uint32_t, uint32_t, uint32_t)>(
+            bridge::game_fn(ck3::funcs::COUNCIL_TASK_SCOPE_PREP_CHAR))(cmd + 0x30, ctx_b, ctx_a, court_of);
+    else
+        scope_prep(cmd + 0x30, ctx_b, ctx_a, target_scope);   // out[0]=ctxA councillor, out[1]=ctxB ruler
 
-    // libstdc++ empty std::string for the rejection-reason out-param.
-    uint8_t errbuf[32];
-    memset(errbuf, 0, sizeof(errbuf));
-    *reinterpret_cast<uintptr_t*>(errbuf) = reinterpret_cast<uintptr_t>(errbuf + 0x10);  // _M_p → SSO buf
+    bridge::EngineString words;   // the game's words when it says no
 
     ADLOG("set_council_task: cmd Validate (pos=%u ctxA=%u ctxB=%u target=%p)...\n",
           pos_id, ctx_a, ctx_b, target_scope);
-    char assignable = cmd_validate(cmd, errbuf);
+    char assignable = cmd_validate(cmd, words.engine_out());
     ADLOG("set_council_task: Validate=%d; %s\n", (int)assignable, assignable ? "storing" : "skip store");
 
-    // Capture + free any heap-allocated rejection string (same libstdc++ allocator).
-    std::string reject;
-    {
-        uintptr_t sp = *reinterpret_cast<uintptr_t*>(errbuf);
-        uint64_t slen = *reinterpret_cast<uint64_t*>(errbuf + 8);
-        if (sp && is_mapped(sp) && slen > 0 && slen < 512)
-            reject.assign(reinterpret_cast<const char*>(sp), slen);
-        if (sp && sp != reinterpret_cast<uintptr_t>(errbuf + 0x10))
-            ::operator delete(reinterpret_cast<void*>(sp));
-    }
+    const std::string reject = words.engine_words(512);
 
     // Only store when the game says it's assignable (else we'd set an invalid task).
     if (assignable) {
-        task_store(nullptr, pos_id, cmd + 0x30, reinterpret_cast<void*>(tasktype));
+#ifdef CK3_TARGET_1_21_2
+        const TaskStoreSeat seat = position;
+#else
+        const TaskStoreSeat seat = pos_id;
+#endif
+        task_store(nullptr, seat, cmd + 0x30, reinterpret_cast<void*>(tasktype));
         ADLOG("set_council_task: store returned\n");
     }
 
@@ -1911,7 +2292,7 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
     // Read back the current task (position+0x18) — the store writes it synchronously.
     std::string current_task;
     {
-        uintptr_t cur = safe_read<uintptr_t>(position + 0x18);
+        uintptr_t cur = safe_read<uintptr_t>(position + ck3::globals::COUNCIL_POS_CURRENT_TASK);
         if (cur && is_mapped(cur)) current_task = ad_read_std_string(cur + CTT_NAME);
     }
 
@@ -1926,9 +2307,12 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
     // apply, which is gone with the bridge's paused refusals.
     // The type written is `task_used` (the seat's clone when one was
     // picked), so the read-back compares with that, not with the asked name.
-    bool readback_ok = (current_task == task_used);
-    bool changed   = readback_ok && (prior != task_used);
-    bool unchanged = readback_ok && (prior == task_used);
+    bool readback_ok = (current_task == task_used) && (!court_of || court_now() == court_of) &&
+                       (!target_province_id || province_now() == target_province_id);
+    const bool same = prior == task_used && (!court_of || prior_court == court_of) &&
+                      (!target_province_id || prior_province == target_province_id);
+    bool changed   = readback_ok && !same;
+    bool unchanged = readback_ok && same;
     bool applied = changed;
 
     // Pin THIS seat against the native per-seat task selection
@@ -1980,6 +2364,7 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
         if (!reject.empty()) { r.key("reject_reason"); r.value_string(reject.c_str(), reject.size()); }
         if (target_title_id > 0) { r.key("target_title_id"); r.value_int(target_title_id); }
         if (target_province_id) { r.key("target_province_id"); r.value_uint(target_province_id); }
+        if (court_of) { r.key("target_character_id"); r.value_uint(court_of & 0xFFFFFF); }
         // The seat this task was applied to (or tried).
         if (!task_seat.empty()) { r.key("seat"); r.value_string(task_seat.c_str(), task_seat.size()); }
         r.key("position_id"); r.value_uint(pos_id & 0xFFFFFF);
@@ -1994,16 +2379,14 @@ bool do_set_council_task(const char* params_json, std::string* response_out) {
         }
         // Vacant-seat warning: ctx_a is the seated councillor id. A task stored on
         // an EMPTY seat is inert — no councillor executes it, so it produces no
-        // progress (the silent-stall the agent kept hitting). Tell the agent to
-        // seat the councillor first via do(intent="appoint", ...).
-        bool seat_vacant = (ctx_a == 0 || ctx_a == 0xFFFFFF);
+        // progress (the silent-stall the agent kept hitting). Tell the agent.
+        bool seat_vacant = (ctx_a == 0 || (ctx_a & 0xFFFFFF) == 0xFFFFFF);   // an empty seat holds 0xFFFFFFFF
         r.key("seat_vacant"); r.value_bool(seat_vacant);
         if (seat_vacant) {
             r.key("warning"); r.value_string(
                 "Seat is VACANT — this task has no councillor to execute it and will "
-                "produce no progress. Seat one first: do(intent='appoint', args={'seat': "
-                "<this seat>, 'character_id': <courtier>}), or wait for the AI (Council "
-                "subsystem) to fill it, then re-assign the task.");
+                "produce no progress. Wait for the AI (Council subsystem) to "
+                "fill it, then re-assign the task.");
         }
         r.end_object();
         *response_out = r.take();
@@ -2078,23 +2461,17 @@ bool do_query_fabricate_targets(const char* params_json, std::string* response_o
     }
 
     // --- Resolve task-type object by name scan (pure reads; mirrors setter) ---
-    uintptr_t inst = safe_read_offset<uintptr_t>(ck3::globals::COUNCIL_TASK_TYPE_DB);
-    if (!inst || !is_mapped(inst)) {
-        if (response_out) *response_out = R"({"success":false,"action":"query_fabricate_targets","reason":"task_db_unavailable"})";
-        return false;
-    }
-    uintptr_t table = safe_read<uintptr_t>(inst + CTT_TABLE_PTR);
-    uint32_t mask = safe_read<uint32_t>(inst + CTT_MASK);
-    if (!table || !is_mapped(table) || mask == 0 || mask > 0xffff) {
-        if (response_out) *response_out = R"({"success":false,"action":"query_fabricate_targets","reason":"task_db_malformed"})";
-        return false;
-    }
     // An optional `seat` resolves the task to that seat's clone
     // (council_task_family.h), as set_council_task does, so the targets are
     // evaluated on the type the seat would be given.
     const char* fseat = json_get_string(params_json, "seat");
     const std::string fab_seat = fseat ? std::string(fseat) : std::string();
-    const std::vector<bridge::council_task_family::Row> fab_rows = read_council_task_rows(table, mask);
+    const char* rows_why = nullptr;
+    const std::vector<bridge::council_task_family::Row> fab_rows = read_council_task_rows(&rows_why);
+    if (rows_why) {
+        if (response_out) *response_out = std::string(R"({"success":false,"action":"query_fabricate_targets","reason":")") + rows_why + "\"}";
+        return false;
+    }
     const bridge::council_task_family::Pick fab_pick =
         bridge::council_task_family::resolve(fab_rows, want, fab_seat);
     uintptr_t tasktype = fab_pick.chosen ? fab_pick.chosen->obj : 0;
@@ -2129,32 +2506,7 @@ bool do_query_fabricate_targets(const char* params_json, std::string* response_o
 
     // --- Resolve the ruler's matching council position instance (council walk) ---
     uintptr_t postype_ref = safe_read<uintptr_t>(tasktype + TASKTYPE_POSREF);
-    constexpr uintptr_t COUNCIL_POS_ARRAY = 0x230;
-    constexpr uintptr_t COUNCIL_POS_COUNT = 0x23c;
-    constexpr uintptr_t POS_CURRENT_TASK  = 0x18;
-    uintptr_t position = 0;
-    uintptr_t council = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(actor) + 0x1b8);
-    uintptr_t posdb = safe_read_offset<uintptr_t>(ck3::globals::COUNCIL_POSITION_DB);
-    if (council && is_mapped(council) && posdb && is_mapped(posdb)) {
-        uintptr_t arr  = safe_read<uintptr_t>(council + COUNCIL_POS_ARRAY);
-        uint32_t  cnt  = safe_read<uint32_t>(council + COUNCIL_POS_COUNT);
-        uintptr_t pdb_arr = safe_read<uintptr_t>(posdb + ck3::hash_map::TABLE_PTR);
-        uint32_t  pdb_cap = safe_read<uint32_t>(posdb + ck3::hash_map::CAPACITY);
-        if (arr && is_mapped(arr) && pdb_arr && cnt > 0 && cnt < 64) {
-            for (uint32_t i = 0; i < cnt; i++) {
-                uint32_t pid = safe_read<uint32_t>(arr + static_cast<uintptr_t>(i) * 4);
-                uint32_t idx = pid & 0xffffff;
-                if (idx >= pdb_cap) continue;
-                uintptr_t entry = safe_read<uintptr_t>(pdb_arr + ck3::hash_map::ENTRY_HEADER_SIZE
-                                                       + static_cast<uintptr_t>(idx) * ck3::hash_map::ENTRY_STRIDE);
-                if (!entry || !is_mapped(entry)) continue;
-                if (safe_read<uint32_t>(entry + ck3::hash_map::ENTRY_KEY_REF) != pid) continue;
-                uintptr_t cur_task = safe_read<uintptr_t>(entry + POS_CURRENT_TASK);
-                if (!cur_task || !is_mapped(cur_task)) continue;
-                if (safe_read<uintptr_t>(cur_task + TASKTYPE_POSREF) == postype_ref) { position = entry; break; }
-            }
-        }
-    }
+    const uintptr_t position = find_council_position(actor, postype_ref, nullptr);
     if (!position) {
         if (response_out) {
             ResponseBuilder r; r.begin_object();
@@ -2185,7 +2537,7 @@ bool do_query_fabricate_targets(const char* params_json, std::string* response_o
     // silent stall). The sibling WRITE handler do_set_council_task already emits
     // this signal (action_handlers.cpp:1067); the READ surface omitted it. Mirror
     // it so the discovery surface stops lying about assignability.
-    bool seat_vacant = (ctx_a == 0 || ctx_a == 0xFFFFFF);
+    bool seat_vacant = (ctx_a == 0 || (ctx_a & 0xFFFFFF) == 0xFFFFFF);   // an empty seat holds 0xFFFFFFFF
     uint32_t actor_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::ID);
 
     // compute the actor's DE-JURE region (the set of its
@@ -2264,13 +2616,13 @@ bool do_query_fabricate_targets(const char* params_json, std::string* response_o
         bridge::game_fn(ck3::funcs::BUILD_TARGET_SCOPE));
     auto scope_prep = reinterpret_cast<void(*)(void*, uint32_t, uint32_t, void*)>(
         bridge::game_fn(ck3::funcs::COUNCIL_TASK_SCOPE_PREP));
-    auto validate = reinterpret_cast<char(*)(void*, void*, long)>(
+    auto validate = reinterpret_cast<char(*)(void*, void*, int64_t)>(
         bridge::game_fn(ck3::funcs::COUNCIL_TASK_TARGET_VALIDATE));
     // Full CanAssign (target oracle + councillor-side requirement check) — run only
     // on the ≤max_results oracle hits to annotate which are TRULY assignable (i.e.
     // set_council_task would apply + stick), not just target-eligible.
     auto cmd_validate = reinterpret_cast<char(*)(void*, void*)>(
-        bridge::game_fn(ck3::funcs::COUNCIL_TASK_CMD_EXECUTE));
+        bridge::game_fn(ck3::funcs::COUNCIL_TASK_CMD_IS_VALID));
 
     // Title DB iteration bounds (county = tier 2).
     uintptr_t tdb = safe_read_offset<uintptr_t>(ck3::globals::TITLE_DB);
@@ -2289,6 +2641,7 @@ bool do_query_fabricate_targets(const char* params_json, std::string* response_o
     uint32_t scanned = 0, considered = 0, total_eligible = 0, total_assignable = 0;
     uint32_t no_province = 0;          // Counties whose province did not verify (not judged)
 
+    bridge::EngineString words;   // one for the whole scan (engine_string.h)
     // Arm RNG scope BEFORE sigsetjmp so the crash branch restores it (else a
     // SIGSEGV mid-scan leaves the game thread wedged).
     uint64_t saved_rng = 0;
@@ -2339,7 +2692,7 @@ bool do_query_fabricate_targets(const char* params_json, std::string* response_o
 
         uint8_t scope_in[16];
         memset(scope_in, 0, sizeof(scope_in));
-        *reinterpret_cast<int16_t*>(scope_in) = 8;                       // type 8 = province
+        *reinterpret_cast<int16_t*>(scope_in) = kScopeProvince;
         *reinterpret_cast<uint32_t*>(scope_in + 8) = province_id;
         void* target_scope = build_scope(scope_in);
         if (!target_scope) continue;
@@ -2354,7 +2707,7 @@ bool do_query_fabricate_targets(const char* params_json, std::string* response_o
             // relevance key (0=de-jure-of-actor, 2=other).
             h.relevance = county_relevance(title_id);
             // The title's display name (a game std::string, read through the build's ABI)
-            h.name = ad_read_std_string(entry + ck3::title_obj::TITLE_DISPLAY_NAME);
+            h.name = title_display_name(entry);
             // Full CanAssign verdict (target oracle PLUS councillor-side check): build
             // the command field buffer and call the Validate slot. assignable=true ⇒
             // set_council_task(task, target_title_id) would actually apply + stick.
@@ -2363,13 +2716,8 @@ bool do_query_fabricate_targets(const char* params_json, std::string* response_o
             *reinterpret_cast<uint32_t*>(vcmd + 0x20) = pos_id;
             *reinterpret_cast<uintptr_t*>(vcmd + 0x28) = tasktype;
             scope_prep(vcmd + 0x30, ctx_b, ctx_a, target_scope);
-            uint8_t verr[32];
-            memset(verr, 0, sizeof(verr));
-            *reinterpret_cast<uintptr_t*>(verr) = reinterpret_cast<uintptr_t>(verr + 0x10);
-            h.assignable = (cmd_validate(vcmd, verr) != 0);
-            uintptr_t vsp = *reinterpret_cast<uintptr_t*>(verr);
-            if (vsp && vsp != reinterpret_cast<uintptr_t>(verr + 0x10))
-                ::operator delete(reinterpret_cast<void*>(vsp));
+            words.empty_words();
+            h.assignable = (cmd_validate(vcmd, words.engine_out()) != 0);
             total_eligible++;
             if (h.assignable) total_assignable++;
             if (only_tid) { one.eligible = true; one.assignable = h.assignable; }
@@ -2534,6 +2882,10 @@ namespace {
         int32_t   slot = -1;
         int32_t   category = -1;
         int32_t   days = 0;
+#ifdef CK3_TARGET_1_21_2
+        bridge::districts::Target to;   // the district and the place in it (holding_districts.h)
+        bool      replace = false;
+#endif
     };
 
     void build_refusal(std::string* out, const char* action, const char* reason,
@@ -2549,6 +2901,16 @@ namespace {
         *out = r.take();
     }
 
+#ifdef CK3_TARGET_1_21_2
+    // Where the order goes among the holding's districts: `slot` is the district's place, `to.inner` the place in it.
+    bridge::districts::Target place_order(uintptr_t province, uintptr_t building, int32_t place, bool replace) {
+        namespace dd = bridge::districts;
+        const dd::GameReader r;
+        const uint64_t holding = province + ck3::province::BUILDING_SLOT_DATA;
+        return dd::target(r, dd::of_holding(r, dd::table(dd::DISTRICT_DB), dd::table(dd::BUILDING_DB), holding),
+                          dd::construction(r, holding, dd::track_of(r.u32(building + dd::BT_KIND))), building, place, replace);
+    }
+#else
     // The building's slot, read from memory the way the validity reads it: an
     // upgrade goes where its previous level stands; a new building into the first
     // empty slot; a building of another category has no slot (-1).
@@ -2571,6 +2933,7 @@ namespace {
         }
         return has_prev ? -1 : empty;
     }
+#endif
 
     bool resolve_build_target(const char* params_json, const char* action, const std::string& want,
                               BuildTarget& t, std::string* out) {
@@ -2595,13 +2958,17 @@ namespace {
                 if (!e || !is_mapped(e)) continue;
                 if (ad_read_std_string(e + ck3::db_object::NAME_KEY) == want) {
                     t.building = e;
-                    t.bt_index = static_cast<int>(safe_read<uint32_t>(e + 8));   // == i, the command's +0x2c
+                    t.bt_index = static_cast<int>(safe_read<uint32_t>(e + ck3::db_object::NAME_KEY - 8));   // == i; the number stands two words before the name
                     break;
                 }
             }
         }
         if (!t.building) { build_refusal(out, action, "building_not_found", want, t.barony_id); return false; }
+#ifdef CK3_TARGET_1_21_2
+        t.category = safe_read<int32_t>(t.building + bridge::districts::BT_KIND);
+#else
         t.category = safe_read<int32_t>(t.building + ck3::funcs::BUILDING_CATEGORY_OFF);
+#endif
         t.days = safe_read<int32_t>(t.building + ck3::building_type::CONSTRUCTION_DAYS);
 
         // The barony title -> its province (LANDED_TITLE_DB, the query_county_details path)
@@ -2622,17 +2989,32 @@ namespace {
         t.province_id = (tpl && is_mapped(tpl))
                         ? safe_read<uint32_t>(tpl + ck3::province_template::PROVINCE_ID) : 0;
         if (!t.province_id) { build_refusal(out, action, "invalid_location", want, t.barony_id); return false; }
+#ifdef CK3_TARGET_1_21_2
+        t.replace = json_get_bool(params_json, "replace");
+        t.to = place_order(t.province, t.building, json_has_key(params_json, "slot") ? json_get_int(params_json, "slot") : -1, t.replace);
+        t.slot = t.to.place;
+#else
         if (json_has_key(params_json, "slot")) t.slot = json_get_int(params_json, "slot");
         else t.slot = pick_slot(t.province, t.building, t.category);
+#endif
         return true;
     }
 
-    void fill_construction_cmd(uint8_t* cmd /*>=0x30*/, const BuildTarget& t) {
-        memset(cmd, 0, 0x40);
+    constexpr size_t kConstructionCmdBytes = 0x50;
+    void fill_construction_cmd(uint8_t* cmd /*kConstructionCmdBytes*/, const BuildTarget& t) {
+        memset(cmd, 0, kConstructionCmdBytes);
         *reinterpret_cast<uint32_t*>(cmd + 0x20) = t.actor_full_id;
         *reinterpret_cast<uint32_t*>(cmd + 0x24) = t.province_id;
         *reinterpret_cast<int32_t*>(cmd + 0x28)  = t.slot;
+#ifdef CK3_TARGET_1_21_2
+        // +0x28 the district's place, +0x2c the place in it, +0x30 the building, +0x38 the district's type, +0x40 0: asked
+        // for now and not by the build queue (the constructor 0x63bd670 and its four callers)
+        *reinterpret_cast<int32_t*>(cmd + 0x2c)  = t.to.inner;
+        *reinterpret_cast<uint32_t*>(cmd + 0x30) = static_cast<uint32_t>(t.bt_index);
+        *reinterpret_cast<uint64_t*>(cmd + 0x38) = t.to.district_type;
+#else
         *reinterpret_cast<uint32_t*>(cmd + 0x2c) = static_cast<uint32_t>(t.bt_index);
+#endif
     }
 
     double actor_gold(void* actor) {
@@ -2670,13 +3052,27 @@ namespace {
             ev.latched = true;
             return ev;
         }
-        uint8_t cmd[0x40];
+        uint8_t cmd[kConstructionCmdBytes];
         fill_construction_cmd(cmd, t);
         auto validity = reinterpret_cast<uint8_t(*)(void*, std::string*)>(
             bridge::game_fn(ck3::funcs::ADD_CONSTRUCTION_VALIDITY));
+#ifdef CK3_TARGET_1_21_2
+        // The same calls, in the same order, as the order's own execute (0x63bd6f0) makes for the price it takes.
+        namespace dd = bridge::districts;
+#if defined(_WIN32)
+        auto cost_table = reinterpret_cast<uintptr_t (*)()>(bridge::game_fn(dd::FN_COST_BASIS_TABLE));
+        auto cost_basis_in = reinterpret_cast<uintptr_t (*)(uintptr_t, uintptr_t)>(bridge::game_fn(dd::FN_COST_BASIS_IN));
+#else
+        auto cost_basis = reinterpret_cast<uintptr_t(*)(uintptr_t)>(bridge::game_fn(dd::FN_COST_BASIS));
+#endif
+        auto cost_way = reinterpret_cast<uint8_t(*)(uintptr_t, uint64_t, uintptr_t)>(bridge::game_fn(dd::FN_COST_WAY));
+        auto price_of = reinterpret_cast<void*(*)(int64_t*, void*, uintptr_t, uintptr_t, uint64_t, uintptr_t,
+                                                   uint64_t, uint64_t, uint64_t, uint64_t)>(bridge::game_fn(dd::FN_COST));
+#else
         auto price_of = reinterpret_cast<void*(*)(int64_t*, uintptr_t, uintptr_t, uintptr_t,
                                                    uintptr_t, uintptr_t, uintptr_t)>(
             bridge::game_fn(ck3::funcs::BUILDING_COST_COMPUTE));
+#endif
         // Armed before the sigsetjmp, so a fault inside the engine restores the
         // slot too (an arm after it leaves the fake scope published on the fault path).
         volatile uint64_t saved_rng = 0;
@@ -2693,8 +3089,18 @@ namespace {
         }
         try {
             ev.valid = validity(cmd, &ev.why) != 0;
+#ifdef CK3_TARGET_1_21_2
+            const uint64_t way = cost_way(t.province, t.to.district_type, t.building);
+#if defined(_WIN32)
+            const uintptr_t basis = cost_basis_in(cost_table(), safe_read<uintptr_t>(t.building + dd::BT_PRIMARY_OF));
+#else
+            const uintptr_t basis = cost_basis(t.building);
+#endif
+            price_of(ev.price, t.actor, t.province, basis, t.to.district_type, t.building, way, 0, 0, 0);
+#else
             price_of(ev.price, t.province, t.building + ck3::funcs::BUILDING_COST_TABLE_OFF,
                      safe_read<uintptr_t>(t.building + ck3::funcs::BUILDING_COST_SCALE_OFF), 0, 0, 0);
+#endif
             ev.ok = true;
         } catch (...) {
             ev.crashed = true;
@@ -2708,6 +3114,15 @@ namespace {
         r.key("location_id"); r.value_uint(t.barony_id);
         r.key("province_id"); r.value_uint(t.province_id);
         r.key("slot"); r.value_int(t.slot);
+#ifdef CK3_TARGET_1_21_2
+        const std::string dname = t.to.district_type ? ad_read_std_string(t.to.district_type + ck3::db_object::NAME_KEY) : "";
+        r.key("district"); r.value_string(dname.c_str(), dname.size());
+        r.key("founds_district"); r.value_bool(t.to.founds);
+        if (t.to.replaces) {
+            const std::string gone = ad_read_std_string(t.to.replaces + ck3::db_object::NAME_KEY);
+            r.key("replaces_district"); r.value_string(gone.c_str(), gone.size());
+        }
+#endif
         r.key("construction_days"); r.value_int(t.days);
         r.key("price"); r.begin_object();
         r.key("gold"); r.value_float(static_cast<double>(ev.price[0]) / 100000.0);
@@ -2729,19 +3144,19 @@ namespace {
 namespace {
     constexpr size_t kConstructionCheckMaxBuildings = 128;
 
-    // The `buildings` list (top level or under "params"); empty when absent.
-    std::vector<std::string> json_building_list(const char* params_json, bool* present) {
+    // The list of names under `key` (top level or under "params"); empty when absent.
+    std::vector<std::string> json_name_list(const char* params_json, const char* key, bool* present) {
         std::vector<std::string> out;
         *present = false;
         rapidjson::Document doc;
         doc.Parse(params_json ? params_json : "");
         if (doc.HasParseError() || !doc.IsObject()) return out;
         const rapidjson::Value* obj = &doc;
-        if (!obj->HasMember("buildings")) {
+        if (!obj->HasMember(key)) {
             auto pit = doc.FindMember("params");
             if (pit != doc.MemberEnd() && pit->value.IsObject()) obj = &pit->value;
         }
-        auto it = obj->FindMember("buildings");
+        auto it = obj->FindMember(key);
         if (it == obj->MemberEnd() || !it->value.IsArray()) return out;
         *present = true;
         for (const auto& el : it->value.GetArray()) {
@@ -2750,6 +3165,33 @@ namespace {
                 out.emplace_back(el.GetString(), el.GetStringLength());
         }
         return out;
+    }
+
+    // The construction in which this building would be, and whether it is the one there.
+    uintptr_t construction_at(const BuildTarget& t) {
+        const uintptr_t sc = t.province + ck3::province::BUILDING_SLOT_DATA;
+#ifdef CK3_TARGET_1_21_2
+        namespace dd = bridge::districts;
+        return sc + dd::H_TRACK + dd::track_of(uint32_t(t.category)) * dd::TRACK_STRIDE;
+#else
+        return sc;
+#endif
+    }
+    bool being_built(const BuildTarget& t) {
+#ifdef CK3_TARGET_1_21_2
+        return safe_read<uintptr_t>(construction_at(t) + bridge::districts::C_BUILDING) == t.building;
+#else
+        return safe_read<uintptr_t>(construction_at(t) + ck3::building_slots::CONSTRUCTING) == t.building;
+#endif
+    }
+
+    // Why the game was not asked: the order has no place to go to. Empty when it was asked.
+    const char* no_place(const BuildTarget& t) {
+#ifdef CK3_TARGET_1_21_2
+        if (t.to.where != bridge::districts::Where::Ok) return bridge::districts::why(t.to.where);
+#endif
+        (void)t;
+        return nullptr;
     }
 
     void emit_check(ResponseBuilder& r, const BuildTarget& t, const BuildEval& ev) {
@@ -2764,7 +3206,27 @@ namespace {
 bool do_construction_check(const char* params_json, std::string* response_out) {
     FaultScope fault_scope("construction_check", response_out);   // A game-thread read; a fault marks the reply degraded
     bool listed = false;
-    std::vector<std::string> names = json_building_list(params_json, &listed);
+    std::vector<std::string> names = json_name_list(params_json, "buildings", &listed);
+#ifdef CK3_TARGET_1_21_2
+    // `all`: every order this holding could be given, out of its districts and the game's own lists (holding_districts.h)
+    if (!listed && json_get_bool(params_json, "all")) {
+        namespace dd = bridge::districts;
+        const dd::GameReader rd;
+        const uint64_t barony = lookup_title_obj(bridge::optional_id(json_get_int(params_json, "location_id")));
+        const uint64_t prov = barony ? rd.ptr(barony + ck3::title_obj::PROVINCE_PTR) : 0;
+        if (!prov) { build_refusal(response_out, "construction_check", "invalid_location", "", 0); return false; }
+        const auto here = dd::of_holding(rd, dd::table(dd::DISTRICT_DB), dd::table(dd::BUILDING_DB), prov + ck3::province::BUILDING_SLOT_DATA);
+        for (uint64_t b : dd::candidates(rd, here, dd::all_types())) {
+            const std::string n = ad_read_std_string(b + ck3::db_object::NAME_KEY);
+            if (!n.empty()) names.push_back(n);
+        }
+        listed = true;
+        if (names.empty()) {
+            if (response_out) *response_out = R"({"success":true,"action":"construction_check","rows":[],"asked_all":0})";
+            return true;
+        }
+    }
+#endif
     if (bridge::scope_latched()) {
         bridge::g_arm_refused_latched.fetch_add(1, std::memory_order_relaxed);
         if (response_out) *response_out = bridge::scope_latched_refusal_json("construction_check");
@@ -2775,6 +3237,10 @@ bool do_construction_check(const char* params_json, std::string* response_out) {
         BuildTarget t;
         if (!resolve_build_target(params_json, "construction_check", bname ? bname : "", t, response_out))
             return false;
+        if (const char* np = no_place(t)) {
+            build_refusal(response_out, "construction_check", np, bname ? bname : "", t.barony_id);
+            return false;
+        }
         BuildEval ev = evaluate_build(t);
         if (ev.latched) {
             if (response_out) *response_out = bridge::scope_latched_refusal_json("construction_check");
@@ -2824,6 +3290,9 @@ bool do_construction_check(const char* params_json, std::string* response_out) {
             if (!resolve_build_target(params_json, "construction_check", name, t, &refusal)) {
                 const char* why = json_get_string(refusal.c_str(), "reason");
                 refuse_row(name, why ? why : "unresolved");
+            } else if (const char* np = no_place(t)) {
+                actor = t.actor; loc = t.barony_id;
+                refuse_row(name, np);
             } else {
                 actor = t.actor; loc = t.barony_id;
                 BuildEval ev = evaluate_build(t);
@@ -2871,6 +3340,10 @@ bool do_construct_building(const char* params_json, std::string* response_out) {
         return false;
     }
     std::string bname = ad_read_std_string(t.building + ck3::db_object::NAME_KEY);
+    if (const char* np = no_place(t)) {
+        build_refusal(response_out, "construct_building", np, bname, t.barony_id);
+        return false;
+    }
     BuildEval ev = evaluate_build(t);
     if (ev.latched) {
         if (response_out) *response_out = bridge::scope_latched_refusal_json("construct_building");
@@ -2886,9 +3359,9 @@ bool do_construct_building(const char* params_json, std::string* response_out) {
     const char* refusal = ev.valid ? nullptr : "construction_refused";
 
     bool started = false, threw = false, crashed = false;
-    uintptr_t sc = t.province + ck3::province::BUILDING_SLOT_DATA;
+    const uintptr_t sc = construction_at(t);
     if (!refusal) {
-        uint8_t cmd[0x40];
+        uint8_t cmd[kConstructionCmdBytes];
         fill_construction_cmd(cmd, t);
         auto execute = reinterpret_cast<void(*)(void*)>(bridge::game_fn(ck3::funcs::ADD_CONSTRUCTION_EXECUTE));
         // The validity's restore just above can trip the latch: tested before this
@@ -2913,18 +3386,20 @@ bool do_construct_building(const char* params_json, std::string* response_out) {
             crashed = true;
         } else {
             try { execute(cmd); } catch (...) { threw = true; }
+#ifndef CK3_TARGET_1_21_2   // there the starter works the speed out itself (0x5e475d0 calls 0x5e481d0)
             // The execute leaves the construction's speed at 0, which the next daily
             // advance reads as "finished" (building_slots::CONSTRUCTING_SPEED): set it
             // the way the game's own refresh does.
-            if (!threw && safe_read<uintptr_t>(sc + ck3::building_slots::CONSTRUCTING) == t.building) {
+            if (!threw && being_built(t)) {
                 auto refresh = reinterpret_cast<void(*)(uintptr_t)>(
                     bridge::game_fn(ck3::funcs::CONSTRUCTION_SPEED_REFRESH));
                 try { refresh(sc); } catch (...) { threw = true; }
             }
+#endif
         }
         g_in_protected_region = false; watchdog_disarm();
         if (rng_armed) restore_fake_random_scope(saved_rng);
-        started = safe_read<uintptr_t>(sc + ck3::building_slots::CONSTRUCTING) == t.building;
+        started = being_built(t);
         ADLOG("construct_building: %s province=%u slot=%d actor=%u started=%d threw=%d crashed=%d\n",
               bname.c_str(), t.province_id, t.slot, t.actor_full_id & 0xFFFFFF,
               started ? 1 : 0, threw ? 1 : 0, crashed ? 1 : 0);
@@ -3139,6 +3614,21 @@ bool do_declare_war(const char* params_json, std::string* response_out) {
             }
             return false;
         }
+        // This verb makes the war itself and takes none of the price of a broken truce or alliance
+        // (00_war_effects.txt): it does not send one. The limit is this verb's, not the game's.
+        if (preval_result.find("\"breaks\":") != std::string::npos) {
+            const bool truce = preval_result.find("\"breaks\":\"truce\"") != std::string::npos;
+            if (response_out) {
+                ResponseBuilder r; r.begin_object();
+                r.key("success"); r.value_bool(false);
+                r.key("action"); r.value_string("declare_war");
+                r.key("reason"); r.value_string(truce ? "target_in_truce" : "target_in_alliance");
+                r.key("detail"); r.value_string("the war would break it, and this verb does not take the game's price for that");
+                r.end_object();
+                *response_out = r.take();
+            }
+            return false;
+        }
         ADLOG("declare_war: pre-validation PASSED — proceeding to dispatch\n");
     }
 
@@ -3177,8 +3667,8 @@ bool do_declare_war(const char* params_json, std::string* response_out) {
     // Generate unique request_id
     uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
     char req_id_buf[64];
-    snprintf(req_id_buf, sizeof(req_id_buf), "dw_%u_%lu_%u",
-             actor_id & 0xFFFFFF, (unsigned long)current_tick,
+    snprintf(req_id_buf, sizeof(req_id_buf), "dw_%u_%" PRIu64 "_%u",
+             actor_id & 0xFFFFFF, (uint64_t)current_tick,
              generate_rng() & 0xFFFF);
 
     // Checked BEFORE the dispatch: a war count that read 0 because the read
@@ -3534,15 +4024,16 @@ bool do_unpause_game_with_alarm(const char* params_json, std::string* out) {
 
 namespace {
 
+using XTime = unsigned long;   // Xlib's Time; never called on Windows
 using fn_x_open_display_t  = void* (*)(const char*);
 using fn_x_close_display_t = int   (*)(void*);
 using fn_x_flush_t         = int   (*)(void*);
 using fn_x_sync_t          = int   (*)(void*, int /*discard*/);
 using fn_xtest_motion_t    = int   (*)(void* /*dpy*/, int /*screen*/,
                                        int /*x*/,    int /*y*/,
-                                       unsigned long /*delay*/);
+                                       XTime /*delay*/);
 using fn_xtest_button_t    = int   (*)(void* /*dpy*/, unsigned int /*button*/,
-                                       int /*is_press*/, unsigned long /*delay*/);
+                                       int /*is_press*/, XTime /*delay*/);
 
 struct XInjector {
     std::mutex mu;
@@ -4180,6 +4671,11 @@ static bool is_high_stakes_law(const char* law_name) {
            strstr(law_name, "tribal_authority") != nullptr ||
            strstr(law_name, "succession")       != nullptr;
 }
+// With the acts of reopened.h open every law goes by the window's own order (CAddLawCommand: CanExecute, then its price and
+// cooldown), and the setter, which asks nothing, is left to a harness (force_uncosted with allow_uncosted).
+static bool law_goes_by_order(const char* law_name) {
+    return acts_reopened() ? law_name && law_name[0] : is_high_stakes_law(law_name);
+}
 // The UNCOSTED AddLawToCharacter path is illegitimate for high-stakes laws.
 // do_change_realm_law now routes high-stakes laws through the COSTED player command
 // (dispatch_costed_law_command), so the guard below only refuses the case where the
@@ -4187,7 +4683,7 @@ static bool is_high_stakes_law(const char* law_name) {
 // high-stakes law. The default high-stakes path is the costed command = LEGITIMATE.
 static bool reject_forced_uncosted_high_stakes_law(const char* law_name, const char* params_json,
                                                    const char* action, std::string* response_out) {
-    if (!is_high_stakes_law(law_name)) return false;
+    if (!law_goes_by_order(law_name)) return false;
     // The costed command path is the default for high-stakes laws and is allowed.
     // Only refuse if the caller is FORCING the uncosted AddLawToCharacter setter and
     // has NOT opted into the harness/debug override.
@@ -4390,10 +4886,16 @@ static void diagnose_law_refusal(void* actor, uintptr_t law_obj, uintptr_t char_
         // +0xB10 on Windows (ck3_offsets_win.h struct_layout::REALM_LAW_PASS_SLOT:
         // the inlined slot test reads [law+0xB10], levels 0..9 through a jump table = mask 0x23d)
         uint8_t level = safe_read<uint8_t>(law_obj + ck3_win::struct_layout::REALM_LAW_PASS_SLOT);
+#elif defined(CK3_TARGET_1_21_2)   // the gate 0x7058a30 reads the slot at +0x8e0 and lets slot 1 through too
+        uint8_t level = safe_read<uint8_t>(law_obj + ::funcs::LAW_PASS_SLOT);
 #else
         uint8_t level = safe_read<uint8_t>(law_obj + 0xb08);
 #endif
+#ifdef CK3_TARGET_1_21_2
+        bool slot_ok = (level < 10) && (((0x23fUL >> (level & 0x3f)) & 1) != 0);
+#else
         bool slot_ok = (level < 10) && (((0x23dUL >> (level & 0x3f)) & 1) != 0);
+#endif
         if (!slot_ok) {
             d.tier_blocked = true;
             d.reason = "not_eligible_yet";
@@ -4435,7 +4937,11 @@ static void diagnose_law_refusal(void* actor, uintptr_t law_obj, uintptr_t char_
     // (not_a_ruler / not_eligible_yet / already_active) plus the at-war pre-check in
     // do_change_realm_law provide the reason safely. Set the env opt-in to re-enable for
     // bounded RE of the hang.
+#ifdef CK3_TARGET_1_21_2   // the blocks' places are those of the pinned build: never read here
+    constexpr bool kLawHarvestEnabled = false;
+#else
     static const bool kLawHarvestEnabled = (getenv("CK3_LAW_TRIGGER_HARVEST") != nullptr);
+#endif
     if (char_scope && kLawHarvestEnabled) {
         law_extract_block_failure(law_obj + 0x230, char_scope, d.key_pass, sizeof(d.key_pass));
         if (!law_extract_block_failure(law_obj + 0x3f0, char_scope, d.key_keep, sizeof(d.key_keep)))
@@ -4500,8 +5006,8 @@ static uintptr_t win_cmd_slot(const uint8_t* cmd, size_t sub, size_t slot) {
     const uintptr_t vt = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(cmd) + sub);
     return vt ? safe_read<uintptr_t>(vt + slot * 8) : 0;
 }
-static bool win_cmd_can_execute(uint8_t* cmd) {
-    return reinterpret_cast<bridge::EngineBoolFn<void*, void*>>(win_cmd_slot(cmd, 0, 6))(cmd, nullptr);
+static bool win_cmd_can_execute(uint8_t* cmd, void* why = nullptr) {
+    return reinterpret_cast<bridge::EngineBoolFn<void*, void*>>(win_cmd_slot(cmd, 0, 6))(cmd, why);
 }
 static void win_cmd_execute(uint8_t* cmd) {
     reinterpret_cast<void (*)(void*)>(win_cmd_slot(cmd, 0x18, 1))(cmd + 0x18);
@@ -4515,12 +5021,19 @@ static bool dispatch_costed_law_command(void* actor, uintptr_t law_obj,
                                         bool* out_crashed, bool* out_eligible) {
     if (out_crashed)  *out_crashed = false;
     if (out_eligible) *out_eligible = true;
-    uint32_t actor_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + 0x18);  // FULL engine id
+    uint32_t actor_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::ID);  // FULL engine id
 
     auto dispatch = reinterpret_cast<void(*)(void*, void*, int, int)>(
         bridge::game_fn(ck3::funcs::GAME_COMMAND_DISPATCH));
 #if !defined(_WIN32)
+#ifdef CK3_TARGET_1_21_2
+    // CChangeLawCommand took CAddLawCommand's place: (cmd, whose law, who acts, law, kind). Kind 0 passes the law
+    // at the ruler's own word, and its CanExecute refuses when his vassals may block it; 1 calls a vote; 2 is free.
+    auto ctor = reinterpret_cast<void(*)(void*, uint32_t, uint32_t, uintptr_t, int)>(
+        bridge::game_fn(::funcs::CHANGE_LAW_CMD_CTOR));
+#else
     auto ctor = reinterpret_cast<void(*)(void*)>(bridge::game_fn(ck3::funcs::ADD_LAW_COMMAND_CTOR));
+#endif
     auto base_dtor = reinterpret_cast<void(*)(void*)>(bridge::game_fn(ck3::funcs::CJOMINI_COMMAND_BASE_DTOR));  // FUN_0765b650
 #endif
 
@@ -4555,10 +5068,15 @@ static bool dispatch_costed_law_command(void* actor, uintptr_t law_obj,
     // The dispatch takes the clone by value (MSVC: the callee destroys it), so the slot is
     // empty after it; the stack command gets vt[0](cmd, 0), its non-freeing destructor.
     try {
+#ifdef CK3_TARGET_1_21_2   // CChangeLawCommand: whose law, who acts, the law, kind 0 (as the Linux branch below)
+        reinterpret_cast<void (*)(void*, uint32_t, uint32_t, uintptr_t, int)>(
+            bridge::game_fn(::funcs::CHANGE_LAW_CMD_CTOR))(cmd, actor_id, actor_id, law_obj, 0);
+#else
         *reinterpret_cast<uintptr_t*>(cmd) = g_base_addr + ck3::funcs::ADD_LAW_CMD_VTABLE;
         *reinterpret_cast<uintptr_t*>(cmd + 0x18) = g_base_addr + ck3_win::funcs::ADD_LAW_CMD_VTABLE2;
         *reinterpret_cast<uint32_t*>(cmd + 0x20) = actor_id;     // CAddLawCommand char id
         *reinterpret_cast<uintptr_t*>(cmd + 0x28) = law_obj;     // CAddLawCommand CLaw*
+#endif
         void** vt = *reinterpret_cast<void***>(cmd);
         auto destroy = reinterpret_cast<void* (*)(void*, uint32_t)>(vt[0]);
         auto can_exec = reinterpret_cast<bridge::EngineBoolFn<void*, void*>>(vt[6]);
@@ -4589,9 +5107,13 @@ static bool dispatch_costed_law_command(void* actor, uintptr_t law_obj,
     try {
         // Build the command (sets both vtables + char=-1/law=sentinel), then stamp
         // the explicit actor id and the chosen law object.
+#ifdef CK3_TARGET_1_21_2
+        ctor(cmd, actor_id, actor_id, law_obj, 0);
+#else
         ctor(cmd);
         *reinterpret_cast<uint32_t*>(cmd + 0x20) = actor_id;     // CAddLawCommand char id
         *reinterpret_cast<uintptr_t*>(cmd + 0x28) = law_obj;     // CAddLawCommand CLaw*
+#endif
 
         void** vt = *reinterpret_cast<void***>(cmd);             // cmd[0] = vtable
 
@@ -4639,7 +5161,7 @@ static int64_t read_char_prestige_fp(void* actor) {
     if (!actor) return 0;
     uintptr_t core = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::REALM_DATA);
     if (!core || !is_mapped(core)) return 0;
-    return safe_read<int64_t>(core + 0x130);
+    return safe_read<int64_t>(core + ck3::core_data::PRESTIGE);
 }
 
 bool do_change_realm_law(const char* params_json, std::string* response_out) {
@@ -4667,9 +5189,9 @@ bool do_change_realm_law(const char* params_json, std::string* response_out) {
     //     for rollback if the costed path is found unsafe on a given save)
     bool force_uncosted   = json_get_bool(params_json, "force_uncosted", false);
     bool disable_costed   = json_get_bool(params_json, "disable_costed_dispatch", false);
-    bool use_costed = is_high_stakes_law(law_name) && !force_uncosted && !disable_costed;
+    bool use_costed = law_goes_by_order(law_name) && !force_uncosted && !disable_costed;
 
-    if (is_high_stakes_law(law_name) && !use_costed) {
+    if (law_goes_by_order(law_name) && !use_costed) {
         if (force_uncosted) {
             // explicit uncosted setter for high-stakes — harness only
             if (reject_forced_uncosted_high_stakes_law(law_name, params_json, "change_realm_law", response_out))
@@ -4798,7 +5320,7 @@ bool do_change_realm_law(const char* params_json, std::string* response_out) {
                         r.key("reason"); r.value_string("at_war");
                         r.key("law_name"); r.value_string(law_name);
                         r.key("active_wars"); r.value_int(wc);
-                        r.key("hint"); r.value_string("realm laws (crown authority, succession) cannot be changed while at war — end/white-peace your wars first, then raise crown authority.");
+                        r.key("hint"); r.value_string("this library does not change a realm law (crown authority, succession) while the ruler is at war: a rule of its own, not one read from the game. When his wars are over, ask again.");
                         r.end_object();
                         *response_out = r.take();
                     }
@@ -4865,23 +5387,23 @@ bool do_change_realm_law(const char* params_json, std::string* response_out) {
             } else {
                 // Build a character scope for the trigger-block diagnostic and arm the
                 // fake-RNG scope (trigger leaves advance RNG → null-deref otherwise).
-                alignas(8) uint8_t scope_buf[64] = {};
-                uintptr_t char_scope = 0;
-                auto build_scopes = reinterpret_cast<void(*)(void*, void*)>(
-                    g_base_addr + ck3::decision_funcs::BUILD_SCOPES);
+                bridge::CharacterScope scope;
+                const uint32_t scope_id = char_get_id(actor);
                 uint64_t saved_rng = 0;
                 bool rng_armed = arm_fake_random_scope(&saved_rng);
-                if (is_mapped(reinterpret_cast<uintptr_t>(build_scopes))) {
+                if (bridge::CharacterScope::scope_can_be_made(g_base_addr, [](uintptr_t p) { return is_mapped(p); })) {
                     watchdog_arm(3);
                     g_in_protected_region = true;
-                    if (sigsetjmp(g_recovery_point, 1) == 0) {
-                        try { build_scopes(scope_buf, actor); char_scope = reinterpret_cast<uintptr_t>(scope_buf); }
-                        catch (...) { char_scope = 0; }
-                    } else { char_scope = 0; }
+                    if (sigsetjmp(g_recovery_point, 1) == 0) { make_character_scope(scope, g_base_addr, actor, scope_id); }
                     g_in_protected_region = false;
                     watchdog_disarm();
                 }
-                diagnose_law_refusal(actor, law_obj_addr, char_scope, detail);
+                diagnose_law_refusal(actor, law_obj_addr, scope.made ? scope.ptr() : 0, detail);
+                watchdog_arm(3);
+                g_in_protected_region = true;
+                if (sigsetjmp(g_recovery_point, 1) == 0) { unmake_character_scope(scope, g_base_addr); }
+                g_in_protected_region = false;
+                watchdog_disarm();
                 if (rng_armed) restore_fake_random_scope(saved_rng);
             }
 
@@ -5114,7 +5636,7 @@ static bool character_has_raised_armies(uint32_t actor_char_id,
 }
 
 bool do_pre_validate_war(const char* params_json, std::string* response_out) {
-    FaultScope fault_scope("pre_validate_war", response_out);   // (audit 3(iii)): nests; a caller's fault record survives this handler
+    FaultScope fault_scope("pre_validate_war", response_out);   // nests; a caller's fault record survives this handler
     int target_id_raw = json_get_int(params_json, "target_id");
 
     // Resolve actor — 0 means controlled character
@@ -5147,13 +5669,6 @@ bool do_pre_validate_war(const char* params_json, std::string* response_out) {
     // Core data
     uintptr_t actor_core = safe_read<uintptr_t>(actor_ptr + ck3::character::REALM_DATA);
 
-    // Current game date for truce expiry checks
-    int32_t current_date_raw = 0;
-    {
-        uintptr_t gs = safe_read_offset<uintptr_t>(ck3::globals::GAME_STATE_ROOT);
-        if (gs) current_date_raw = safe_read<int32_t>(gs + ck3::game_state::GAME_DATE);
-    }
-
     // Track overall validity and individual conditions
     bool all_valid = true;
     ResponseBuilder r;
@@ -5175,6 +5690,29 @@ bool do_pre_validate_war(const char* params_json, std::string* response_out) {
         }
         r.end_object();
         if (!pass) all_valid = false;
+    };
+    // An alliance or a truce settles nothing by itself (truce_read.h, declares): `pass` is null, and
+    // `warns` says what the declaration window says. `valid` is left as it was.
+    auto emit_breaks = [&](const char* id, const char* name, bool read, bool stands,
+                           const char* what, const char* warns, int32_t until) {
+        const auto d = bridge::truce::declares(read, stands);
+        if (d == bridge::truce::Declares::kClear) { emit(id, name, true, ""); return; }
+        r.begin_object();
+        r.key("id"); r.value_string(id);
+        r.key("condition"); r.value_string(name);
+        r.key("pass"); r.value_null();
+        if (d == bridge::truce::Declares::kUnread) {
+            r.key("detail"); r.value_string("unavailable: not read");
+        } else {
+            r.key("breaks"); r.value_string(what);
+            r.key("warns"); r.value_string(warns);
+            if (until > 0) {
+                char day[32];
+                ck3::game_date::format_raw(until, day, sizeof(day));
+                r.key("truce_end_date"); r.value_string(day);
+            }
+        }
+        r.end_object();
     };
 
     // ===================== ACTOR CONDITIONS =====================
@@ -5489,86 +6027,14 @@ bool do_pre_validate_war(const char* params_json, std::string* response_out) {
     // A8: Not in activity — cannot check (involved_activity offset not mapped)
     emit("A8", "not_in_activity", true, "unchecked — activity state offset unknown");
 
-    // A9: Not allied to target (culture-conditional — always report alliance status)
+    // A9, A10: an alliance or a truce with the target. The game asks for neither of most rulers: it
+    // refuses the declaration only of an actor whose culture has cannot_attack_allies or
+    // cannot_attack_truces (00_war.txt), and warns every other of the price.
+    emit_breaks("A9", "not_allied", actor_core && safe_ptr(actor_core), is_allied_via_relation(actor_ptr, target_id),
+                "alliance", "Declaring War will break the alliance", 0);
     {
-        bool is_allied = false;
-        // Check via CDiplomaticRelation sorted array for alliance flags
-        if (actor_core && safe_ptr(actor_core)) {
-            uintptr_t rel_arr = safe_read<uintptr_t>(actor_core + ck3::relation_container::ARRAY_PTR);
-            int32_t rel_count = safe_read<int32_t>(actor_core + ck3::relation_container::COUNT);
-            if (rel_count < 0 || rel_count > 500) rel_count = 0;
-
-            if (rel_arr && safe_ptr(rel_arr) && rel_count > 0) {
-                // Binary search for target in sorted relation array
-                int lo = 0, hi = rel_count - 1;
-                while (lo <= hi) {
-                    int mid = lo + (hi - lo) / 2;
-                    uintptr_t entry_base = rel_arr + mid * ck3::relation_container::ENTRY_STRIDE;
-                    uint32_t other_id = safe_read<uint32_t>(entry_base + ck3::relation_container::ENTRY_KEY) & 0xFFFFFF;
-                    if (other_id == target_id) {
-                        uintptr_t rel_ptr = safe_read<uintptr_t>(entry_base + ck3::relation_container::ENTRY_PTR);
-                        if (rel_ptr && safe_ptr(rel_ptr)) {
-                            // Check alliance: reason_count > 0 and not broken
-                            int32_t reason_count = safe_read<int32_t>(rel_ptr + ck3::alliance::REASON_COUNT);
-                            uint8_t broken = safe_read<uint8_t>(rel_ptr + ck3::alliance::BROKEN_FLAG);
-                            is_allied = (reason_count > 0 && !broken);
-                        }
-                        break;
-                    } else if (other_id < target_id) {
-                        lo = mid + 1;
-                    } else {
-                        hi = mid - 1;
-                    }
-                }
-            }
-        }
-        emit("A9", "not_allied", !is_allied,
-             is_allied ? "actor is allied to target — culture may block war" : "culture-conditional check");
-    }
-
-    // A10: No truce with target (culture-conditional)
-    {
-        bool has_truce = false;
-        uintptr_t actor_diplo = safe_read<uintptr_t>(actor_ptr + ck3::character::DIPLOMATIC_DATA);
-        if (actor_diplo && safe_ptr(actor_diplo)) {
-            uintptr_t truce_arr = safe_read<uintptr_t>(actor_diplo + ck3::diplomatic_data::TRUCE_LIST_PTR);
-            int32_t tc = safe_read<int32_t>(actor_diplo + ck3::diplomatic_data::TRUCE_LIST_COUNT);
-            if (tc < 0 || tc > 200) tc = 0;
-
-            for (int32_t i = 0; i < tc && !has_truce; i++) {
-                uintptr_t rel = safe_read<uintptr_t>(truce_arr + i * 8);
-                if (!rel || !safe_ptr(rel)) continue;
-
-                uint32_t cid1 = safe_read<uint32_t>(rel + ck3::diplomatic_relation::CHAR_ID_LOW) & 0xFFFFFF;
-                uint32_t cid2 = safe_read<uint32_t>(rel + ck3::diplomatic_relation::CHAR_ID_HIGH) & 0xFFFFFF;
-
-                size_t expiry_off, reason_off;
-                uint32_t other_id;
-                if (cid1 == actor_id) {
-                    other_id = cid2;
-                    expiry_off = ck3::diplomatic_relation::TRUCE_EXPIRY_A;
-                    reason_off = ck3::diplomatic_relation::TRUCE_REASON_TYPE_A;
-                } else if (cid2 == actor_id) {
-                    other_id = cid1;
-                    expiry_off = ck3::diplomatic_relation::TRUCE_EXPIRY_B;
-                    reason_off = ck3::diplomatic_relation::TRUCE_REASON_TYPE_B;
-                } else {
-                    continue;
-                }
-
-                if (other_id != target_id) continue;
-
-                int32_t reason = safe_read<int32_t>(rel + reason_off);
-                if (reason == ck3::diplomatic_relation::TRUCE_REASON_INVALID) continue;
-
-                int32_t expiry = safe_read<int32_t>(rel + expiry_off);
-                if (current_date_raw > 0 && expiry > 0 && expiry < current_date_raw) continue;
-
-                has_truce = true;
-            }
-        }
-        emit("A10", "no_truce", !has_truce,
-             has_truce ? "actor has active truce with target — culture may block war" : "culture-conditional check");
+        const TruceState t = truce_slot_state(actor, target_id);
+        emit_breaks("A10", "no_truce", t.read, t.active, "truce", "Declaring War will break the truce!", t.expiry);
     }
 
     // A11: Not imprisoned (actor)  — read-side honesty fix
@@ -5599,20 +6065,23 @@ bool do_pre_validate_war(const char* params_json, std::string* response_out) {
     // R1: Not a herder government — cannot check (government flags not mapped)
     emit("R1", "not_herder_gov", true, "unchecked — government flags not accessible");
 
-    // R2: Not tributary of actor
+    // R2: he is no tributary of the actor, nor of one of the actor's tributaries (is_tributary_of_suzerain_or_above): his id
+    // stands in the list of tributaries that each suzerain keeps, followed down from the actor's.
     {
         bool is_tributary = false;
-        if (target_tr) {
-            uintptr_t trib_data = safe_read<uintptr_t>(target_tr + ck3::title_realm::TRIBUTARY_ARRAY + 0x00);
-            int32_t trib_count = safe_read<int32_t>(target_tr + ck3::title_realm::TRIBUTARY_ARRAY + pdx_array::COUNT);
-            if (trib_count < 0 || trib_count > 200) trib_count = 0;
-
-            for (int32_t i = 0; i < trib_count; i++) {
-                uint32_t trib_ref = safe_read<uint32_t>(trib_data + i * 4) & 0xFFFFFF;
-                if (trib_ref == actor_id) {
-                    is_tributary = true;
-                    break;
-                }
+        std::vector<uint32_t> suzerains{actor_id & 0xFFFFFF};
+        for (size_t at = 0; at < suzerains.size() && at < 200 && !is_tributary; at++) {
+            void* sc = lookup_character(suzerains[at]);
+            const uintptr_t str = !sc || is_sentinel(sc) ? 0
+                : safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(sc) + ck3::character::TITLE_REALM_DATA);
+            if (!str || !is_mapped(str)) continue;
+            const uintptr_t data = safe_read<uintptr_t>(str + ck3::title_realm::TRIBUTARY_ARRAY);
+            const int32_t n = safe_read<int32_t>(str + ck3::title_realm::TRIBUTARY_ARRAY + pdx_array::COUNT);
+            if (n <= 0 || n > 200 || !is_mapped(data)) continue;
+            for (int32_t i = 0; i < n; i++) {
+                const uint32_t t = safe_read<uint32_t>(data + i * 4) & 0xFFFFFF;
+                if (t == (target_id & 0xFFFFFF)) { is_tributary = true; break; }
+                if (std::find(suzerains.begin(), suzerains.end(), t) == suzerains.end()) suzerains.push_back(t);
             }
         }
         emit("R2", "not_tributary_of_actor", !is_tributary,
@@ -5622,34 +6091,19 @@ bool do_pre_validate_war(const char* params_json, std::string* response_out) {
     // R3: No strong hook on actor — cannot easily check (hook system complex)
     emit("R3", "no_strong_hook", true, "unchecked — hook evaluation requires game thread");
 
-    // R4: If imprisoned, not by actor  (read-side honesty fix — discovery surface)
-    //
-    // ROOT CAUSE (doubly broken before): (1) it read target_ptr+0x1B8
-    // (TITLE_REALM_DATA), not core_data (target_ptr+0x1A8); (2) it called
-    // ck3::funcs::IS_IMPRISONED (0x0664adf0), which re_imprisonment.md
-    // documents is maybe_realm_predicate_inverted (an INDEPENDENCE predicate, not an
-    // imprisonment check); (3) it emitted pass=true in BOTH branches so R4 could
-    // never fail. Net: an imprisoned target (Louis of Italy / Tortona) reported
-    // war_validity=declarable, the agent burned steered attempts, the engine culled
-    // the war to war_count 0.
-    //
-    // Use the AUTHORITATIVE imprisonment signal — the same pure-memory read
-    // do_query_character ships at query_handlers.cpp:124-130: core_data =
-    // *(target+0x1A8 REALM_DATA); imprisoned == (*(core_data+0x288 IMPRISONER_LINK)
-    // != null && mapped). The engine culls steered claim_cb wars on imprisoned
-    // targets regardless of imprisoner identity, so fail-on-imprisoned is the
-    // correct verdict; the imprisoner's id is not read. No engine-function call.
+    // R4: if he is imprisoned, not by the actor (00_war.txt: imprisoner != scope:actor): another ruler's prisoner may be
+    // attacked. The link of core_data::IMPRISONER_LINK names whose prisoner he is.
     {
-        bool target_imprisoned = false;
-        uintptr_t target_core = safe_read<uintptr_t>(target_ptr + ck3::character::REALM_DATA);  // 0x1A8
-        if (target_core && is_mapped(target_core)) {
-            uintptr_t link = safe_read<uintptr_t>(target_core + ck3::core_data::IMPRISONER_LINK);  // 0x288
-            target_imprisoned = (link != 0 && is_mapped(link));
+        const uintptr_t target_core = safe_read<uintptr_t>(target_ptr + ck3::character::REALM_DATA);
+        const uintptr_t link = target_core && is_mapped(target_core)
+            ? safe_read<uintptr_t>(target_core + ck3::core_data::IMPRISONER_LINK) : 0;
+        const uint32_t whose = link && is_mapped(link) ? safe_read<uint32_t>(link) : 0;   // as query_character's imprisoner_id
+        if (link && (whose == 0 || whose == 0xFFFFFFFF)) {
+            emit("R4", "not_imprisoned_by_actor", true, "unchecked: whose prisoner he is was not read");
+        } else {
+            const bool ours = link && (whose & 0xFFFFFF) == (actor_id & 0xFFFFFF);
+            emit("R4", "not_imprisoned_by_actor", !ours, ours ? "target is a prisoner of actor" : "");
         }
-        emit("R4", "not_imprisoned_by_actor", !target_imprisoned,
-             target_imprisoned
-                 ? "target is imprisoned — engine culls war (war_count 0); pick a free target"
-                 : "");
     }
 
     // ===================== IS_SHOWN CONDITIONS (informational) =====================
@@ -5824,7 +6278,7 @@ bool do_call_war_create_core(const char* params_json, std::string* response_out,
     // declare_war's force path runs this inline on the reader thread: a player
     // id that could not be read guarded nothing, so it refuses before the AI
     // RNG seed is advanced and before the enqueue (nothing done).
-    FaultScope fault_scope("call_war_create_core", response_out);   // (audit 3(iii)): nests; declare_war's force path calls it
+    FaultScope fault_scope("call_war_create_core", response_out);   // nests; declare_war's force path calls it
     if (reject_player_actor(actor_id, "call_war_create_core", response_out)) return false;
     if (safe_read_had_fault()) return answer_memory_access_fault(action_label, response_out);
     uint32_t target_id = static_cast<uint32_t>(target_raw) & 0xFFFFFF;
@@ -5837,8 +6291,8 @@ bool do_call_war_create_core(const char* params_json, std::string* response_out,
     // Build and queue the intent.
     uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
     char req_id_buf[64];
-    snprintf(req_id_buf, sizeof(req_id_buf), "wcc_%u_%lu_%u",
-             actor_id, (unsigned long)current_tick, generate_rng() & 0xFFFF);
+    snprintf(req_id_buf, sizeof(req_id_buf), "wcc_%u_%" PRIu64 "_%u",
+             actor_id, (uint64_t)current_tick, generate_rng() & 0xFFFF);
     std::string request_id(req_id_buf);
 
     Intent intent = {};
@@ -6022,8 +6476,8 @@ bool do_create_title(const char* params_json, std::string* response_out) {
     if (safe_read_had_fault()) return answer_memory_access_fault("create_title", response_out);
     uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
     char req_id_buf[64];
-    snprintf(req_id_buf, sizeof(req_id_buf), "crtitle_%u_%lu_%u",
-             actor_id, (unsigned long)current_tick, generate_rng() & 0xFFFF);
+    snprintf(req_id_buf, sizeof(req_id_buf), "crtitle_%u_%" PRIu64 "_%u",
+             actor_id, (uint64_t)current_tick, generate_rng() & 0xFFFF);
     std::string request_id(req_id_buf);
 
     Intent intent = {};
@@ -6053,7 +6507,7 @@ bool do_create_title(const char* params_json, std::string* response_out) {
         r.key("status"); r.value_string("queued");
         r.key("reason"); r.value_string("no_poll_on_game_thread");
         r.key("drains_when"); r.value_string("next_pass");
-        r.key("hint"); r.value_string("the engine's IsValid (de-jure control, not extant, the price) and the price from the engine's cost function, PLUS the bridge's own de-jure-majority bar for kingdom/empire tiers. query_create_title_cost asks the same questions without minting. Verify that the ruler now HOLDS the title by its holder: query_title_succession(title_id) current_holder_id.");
+        r.key("hint"); r.value_string("the engine's IsValid (de-jure control, not extant, the price) and the price from the engine's cost function. query_create_title_cost asks the same questions without minting. Verify that the ruler now HOLDS the title by its holder: query_title_succession(title_id) current_holder_id.");
         r.end_object();
         *response_out = r.take();
     }
@@ -6068,7 +6522,7 @@ bool do_create_title(const char* params_json, std::string* response_out) {
 // price from the engine's cost function in the currency the engine charges, beside
 // what the ruler holds of it. Changes nothing. A game-thread read (snapshot.cpp
 // is_game_thread_read): IsValid runs scripted triggers under the fake random scope.
-// The de-jure-majority bar is the bridge's own, read by query_dejure_progress.
+// `land`: the counties the game asks of this ruler (create_title_land), whatever IsValid said first.
 bool do_query_create_title_cost(const char* params_json, std::string* response_out) {
     FaultScope fault_scope("query_create_title_cost", response_out);   // A game-thread read; a fault marks the reply degraded
     extern thread_local sigjmp_buf g_recovery_point;
@@ -6124,6 +6578,7 @@ bool do_query_create_title_cost(const char* params_json, std::string* response_o
     std::string why;
     volatile bool valid = false, crashed = false, built = false;
     CreateTitlePrice price;
+    CreateTitleLand land;
     uint64_t saved_tmp = 0;
     volatile bool rng_armed = arm_fake_random_scope(&saved_tmp);
     volatile uint64_t saved_rng = saved_tmp;
@@ -6137,6 +6592,7 @@ bool do_query_create_title_cost(const char* params_json, std::string* response_o
             built = true;
             valid = is_valid(cmd, &why);
             price = create_title_price(actor, title_obj);
+            land = create_title_land(actor, ruler_handle, title_obj, title_id);
             base_dtor(cmd);
             built = false;
         } catch (...) {
@@ -6157,6 +6613,19 @@ bool do_query_create_title_cost(const char* params_json, std::string* response_o
         if (!key.empty()) { r.key("title_key"); r.value_string(key.c_str()); }
         r.key("engine_valid"); r.value_bool(valid);
         emit_reasons(r, why);
+        r.key("land"); r.begin_object();
+        r.key("known"); r.value_bool(land.known);
+        r.key("held"); r.value_int(land.held);
+        r.key("total"); r.value_int(land.total);
+        if (land.known) {
+            r.key("need"); r.value_int(static_cast<int>(land.need));
+            r.key("percent"); r.value_float(static_cast<double>(land.share) / 1000.0);
+            r.key("base_percent"); r.value_float(bridge::dejure_bar::required_pct(land.tier));
+            if (land.tributaries) { r.key("tributaries_count"); r.value_bool(true); }
+        } else {
+            r.key("reason"); r.value_string(land.why);
+        }
+        r.end_object();
         r.key("price"); r.begin_object();
         r.key("known"); r.value_bool(price.known);
         if (price.known) {
@@ -6390,8 +6859,8 @@ bool do_dispatch_scheme_intent(const char* params_json, std::string* response_ou
         if (safe_read_had_fault()) return answer_memory_access_fault("scheme_action", response_out);
         uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
         char req_id_buf[64];
-        snprintf(req_id_buf, sizeof(req_id_buf), "schc_%u_%lu_%u",
-                 actor_id, (unsigned long)current_tick, generate_rng() & 0xFFFF);
+        snprintf(req_id_buf, sizeof(req_id_buf), "schc_%u_%" PRIu64 "_%u",
+                 actor_id, (uint64_t)current_tick, generate_rng() & 0xFFFF);
         std::string request_id(req_id_buf);
         Intent intent = {};
         intent.type = IntentType::SCHEME;
@@ -6435,7 +6904,7 @@ bool do_dispatch_scheme_intent(const char* params_json, std::string* response_ou
     if (is_cancel) {
         if (actor_raw <= 0) { short_error("actor_id_required"); return false; }
         cancel_scheme_id = json_get_int(params_json, "scheme_id");
-        if (cancel_scheme_id <= 0) { short_error("scheme_id_required"); return false; }
+        if (cancel_scheme_id < 0) { short_error("scheme_id_required"); return false; }
         uint32_t actor_id = static_cast<uint32_t>(actor_raw) & 0xFFFFFF;
         if (reject_player_actor(actor_id, "scheme_action", response_out)) return false;
 
@@ -6444,8 +6913,8 @@ bool do_dispatch_scheme_intent(const char* params_json, std::string* response_ou
         if (safe_read_had_fault()) return answer_memory_access_fault("scheme_action", response_out);
         uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
         char req_id_buf[64];
-        snprintf(req_id_buf, sizeof(req_id_buf), "schx_%u_%lu_%u",
-                 actor_id, (unsigned long)current_tick, generate_rng() & 0xFFFF);
+        snprintf(req_id_buf, sizeof(req_id_buf), "schx_%u_%" PRIu64 "_%u",
+                 actor_id, (uint64_t)current_tick, generate_rng() & 0xFFFF);
         std::string request_id(req_id_buf);
 
         Intent intent = {};
@@ -6499,8 +6968,8 @@ bool do_dispatch_scheme_intent(const char* params_json, std::string* response_ou
     if (safe_read_had_fault()) return answer_memory_access_fault("scheme_action", response_out);
     uint64_t current_tick = g_tick_id.load(std::memory_order_relaxed);
     char req_id_buf[64];
-    snprintf(req_id_buf, sizeof(req_id_buf), "sch_%u_%lu_%u",
-             actor_id, (unsigned long)current_tick, generate_rng() & 0xFFFF);
+    snprintf(req_id_buf, sizeof(req_id_buf), "sch_%u_%" PRIu64 "_%u",
+             actor_id, (uint64_t)current_tick, generate_rng() & 0xFFFF);
     std::string request_id(req_id_buf);
 
     Intent intent = {};
@@ -6549,6 +7018,65 @@ bool do_dispatch_scheme_intent(const char* params_json, std::string* response_ou
     return intent_succeeded;
 }
 
+#if CK3_WINDOW_ORDERS
+// The barony that is this county's capital, the title itself when it is one already, or 0.
+static uintptr_t county_seat_of(uintptr_t title) {
+    if (safe_read<uint8_t>(title + ck3::title_obj::COUNTY_CAPITAL_FLAG)) return title;
+    const uintptr_t subs = safe_read<uintptr_t>(title + ck3::title_obj::SUB_TITLE_ARRAY);
+    const int32_t n = safe_read<int32_t>(title + ck3::title_obj::SUB_TITLE_COUNT);
+    if (!subs || n <= 0 || n > 64) return 0;
+    for (int32_t i = 0; i < n; ++i) {
+        const uintptr_t b = lookup_title_obj(safe_read<uint32_t>(subs + static_cast<uintptr_t>(i) * 4) & 0xFFFFFF);
+        if (b && safe_read<uint8_t>(b + ck3::title_obj::COUNTY_CAPITAL_FLAG)) return b;
+    }
+    return 0;
+}
+
+// The window's order (CSetRealmCapitalCommand): its check (moved once already, at war, travelling, the government), then its
+// Execute. It names the county's capital barony, not the county (a county is refused without a word). CAPITAL_RELOCATE,
+// which do_move_capital calls below, writes nothing: it is the check's second half (ck3_offsets.h).
+static bool capital_by_order(void* actor, uintptr_t county, uint32_t actor_id, uint32_t title_id, std::string* response_out) {
+    const uint32_t full_actor = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::ID);
+    const uintptr_t seat = county_seat_of(county);
+    const uint32_t full_seat = seat ? safe_read<uint32_t>(seat + ck3::title_obj::TITLE_ID) : 0;
+    // The one county a capital moved once may still go to: the primary title's (his first held) own capital.
+    const uintptr_t held = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::TITLE_REALM_DATA);
+    const uintptr_t ids = held && safe_read<int32_t>(held + ck3::title_realm::VASSAL_COUNT) > 0
+                              ? safe_read<uintptr_t>(held + ck3::title_realm::VASSAL_LIST) : 0;
+    const uintptr_t primary = ids ? lookup_title_obj(safe_read<uint32_t>(ids) & 0xFFFFFF) : 0;
+    const bool preferred = seat && primary && safe_read<uint32_t>(primary + ck3::title_obj::CAPITAL_COUNTY) ==
+                                                  safe_read<uint32_t>(seat + ck3::title_obj::DE_JURE_PARENT);
+    // (G-commit): a read that faulted decides before the engine is touched.
+    if (safe_read_had_fault()) return answer_memory_access_fault("move_capital", response_out);
+    if (!seat) {
+        if (response_out) *response_out = R"({"success":false,"action":"move_capital","reason":"county_has_no_capital_barony"})";
+        return false;
+    }
+    if (bridge::scope_latched()) {
+        bridge::g_arm_refused_latched.fetch_add(1, std::memory_order_relaxed);
+        if (response_out) *response_out = bridge::scope_latched_refusal_json("move_capital");
+        return false;
+    }
+    std::string words;
+    const Order order = ask_and_run("move_capital", ck3::funcs::SET_REALM_CAPITAL_CMD_BUILD,
+        ck3::funcs::SET_REALM_CAPITAL_CMD_CANEXEC, ck3::funcs::SET_REALM_CAPITAL_CMD_EXECUTE, &words,
+        WordsFrom{ck3::funcs::SET_REALM_CAPITAL_CHECK, actor, reinterpret_cast<void*>(seat)}, full_actor, full_seat);
+    if (order != Order::Done) return answer_order_not_run("move_capital", order, words, response_out);
+    if (response_out) {
+        ResponseBuilder r; r.begin_object();
+        r.key("success"); r.value_bool(true);
+        r.key("action"); r.value_string("move_capital");
+        r.key("actor_id"); r.value_uint(actor_id);
+        r.key("title_id"); r.value_uint(title_id);
+        r.key("validated"); r.value_bool(true);
+        r.key("primary_titles_capital"); r.value_bool(preferred);
+        r.end_object();
+        *response_out = r.take();
+    }
+    return true;
+}
+#endif
+
 // =============================================================================
 // do_move_capital — relocate the actor's realm capital to a county title.
 // SYNCHRONOUS (mirrors do_set_council_task): CAPITAL_VALIDATE_APPLY for honest
@@ -6584,15 +7112,18 @@ bool do_move_capital(const char* params_json, std::string* response_out) {
     if (!county_addr) { short_error("county_title_not_found"); return false; }
     void* county = reinterpret_cast<void*>(county_addr);
 
-    auto validate = reinterpret_cast<bool(*)(void*, void*, int, long)>(
+    auto validate = reinterpret_cast<bool(*)(void*, void*, int, int64_t)>(
         bridge::game_fn(ck3::funcs::CAPITAL_VALIDATE_APPLY));
-    auto relocate = reinterpret_cast<unsigned long(*)(void*, void*, long)>(
+    auto relocate = reinterpret_cast<uint64_t(*)(void*, void*, int64_t)>(
         bridge::game_fn(ck3::funcs::CAPITAL_RELOCATE));
 
     bool valid = false, relocated = false;
     uint64_t saved_rng = 0;
     // (G-commit): a read that faulted decides before the engine is touched.
     if (safe_read_had_fault()) return answer_memory_access_fault("move_capital", response_out);
+#if CK3_WINDOW_ORDERS
+    if (kWindowOrderAlways || acts_reopened()) return capital_by_order(actor, county_addr, actor_id, static_cast<uint32_t>(title_raw) & 0xFFFFFF, response_out);
+#endif
     // Scope latch: a restore was refused earlier in this
     // process, so the slot cannot be reasoned about. REFUSE — do not
     // proceed unarmed, which is what ignoring the arm's false would do.
@@ -6775,6 +7306,12 @@ static bool seat_holder_is_live(uint32_t holder) {
     return ch && !is_sentinel(ch);
 }
 
+#ifdef CK3_TARGET_1_21_2
+static bool both_characters(uint32_t a, uint32_t b, void*& pa, void*& pb) {
+    pa = lookup_character(a); pb = lookup_character(b);
+    return pa && pb && !is_sentinel(pa) && !is_sentinel(pb);
+}
+#endif
 bool do_appoint_councillor(const char* params_json, std::string* response_out) {
     FaultScope fault_scope("appoint_councillor", response_out);   // A fault after the commit marks the reply degraded
     extern thread_local sigjmp_buf g_recovery_point;
@@ -6808,9 +7345,9 @@ bool do_appoint_councillor(const char* params_json, std::string* response_out) {
 
     // Resolve the position-instance object (same chase as do_set_council_task),
     // matching the seat by position id (24-bit).
-    constexpr size_t COUNCIL_POS_ARRAY = 0x230, COUNCIL_POS_COUNT = 0x23c;
+    constexpr size_t COUNCIL_POS_ARRAY = ck3::globals::COUNCIL_POS_ID_ARRAY, COUNCIL_POS_COUNT = ck3::globals::COUNCIL_POS_ID_COUNT;
     uintptr_t pos_obj = 0;
-    uintptr_t council = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(actor) + 0x1b8);
+    uintptr_t council = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::TITLE_REALM_DATA);
     uintptr_t posdb = safe_read_offset<uintptr_t>(ck3::globals::COUNCIL_POSITION_DB);
     if (council && is_mapped(council) && posdb && is_mapped(posdb)) {
         uintptr_t arr = safe_read<uintptr_t>(council + COUNCIL_POS_ARRAY);
@@ -6834,13 +7371,10 @@ bool do_appoint_councillor(const char* params_json, std::string* response_out) {
     }
     if (!pos_obj) { short_error("position_not_found"); return false; }
 
-    // the holder as query_council reads it (include/council_holder.h: the display
-    // field +0x30, else the seated councillor +0x38), and a seat is occupied only by a live character, as
-    // query_council says filled. +0x30 alone is not enough: on a realm whose display field is blank on every
-    // seat, a filled seat would read vacant (vacant_seat_fill_unsupported) and the swap would never be tried.
+    // the holder as query_council reads it (include/council_holder.h: `owner`, +0x38), and a seat is occupied only
+    // by a live character, as query_council says filled. (+0x30 is whom the ruler appointed last: he may be gone.)
     auto seat_holder = [&]() {
-        return council_holder::resolve(safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_HOLDER_ID),
-                                       safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_COUNCILLOR_ID));
+        return council_holder::resolve(safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_COUNCILLOR_ID));
     };
     uint32_t holder = seat_holder();
     bool occupied = seat_holder_is_live(holder);
@@ -6864,8 +7398,15 @@ bool do_appoint_councillor(const char* params_json, std::string* response_out) {
     // ── OCCUPIED/replace branch (swap-leaf path) ──
     const uint32_t character_full = engine_char_id(character_id);
     const uint32_t holder_full = engine_char_id(holder);
+#ifdef CK3_TARGET_1_21_2   // takes the two characters themselves: the look-up by id moved to its callers
+    void *seat_a = nullptr, *seat_b = nullptr;
+    if (!both_characters(character_full, holder_full, seat_a, seat_b)) { short_error("target_not_found"); return false; }
+    auto swap_leaf = reinterpret_cast<void(*)(void*, void*, void*, void*)>(
+        bridge::game_fn(ck3::funcs::SWAP_COUNCIL_RAW_LEAF));
+#else
     auto swap_leaf = reinterpret_cast<void(*)(void*, void*, uint32_t, uint32_t)>(
         bridge::game_fn(ck3::funcs::SWAP_COUNCIL_RAW_LEAF));
+#endif
 
     // (G-commit): a read that faulted decides before the engine is touched.
     if (safe_read_had_fault()) return answer_memory_access_fault("appoint_councillor", response_out);
@@ -6895,7 +7436,11 @@ bool do_appoint_councillor(const char* params_json, std::string* response_out) {
     // 4-arg: (council_instance, owner_char_ptr, char_a=courtier to seat, char_b=current holder).
     // The two characters trade seats (char_a takes char_b's seat). The leaf resolves both by
     // slot and compares the WHOLE stored id (engine_id.h): it is given each one's whole id.
+#ifdef CK3_TARGET_1_21_2
+    swap_leaf(reinterpret_cast<void*>(council), actor, seat_a, seat_b);
+#else
     swap_leaf(reinterpret_cast<void*>(council), actor, character_full, holder_full);
+#endif
 
     if (rng_armed) restore_fake_random_scope(saved_rng);
     g_in_protected_region = false; watchdog_disarm();
@@ -6940,6 +7485,47 @@ static uintptr_t resolve_maa_type_obj(const std::string& want) {
     return 0;
 }
 
+#if CK3_WINDOW_ORDERS
+static bool maa_order_allowed(void* cmd, std::string* words) {
+#if defined(_WIN32)
+    const uintptr_t ask = bridge::game_fn(ck3::funcs::CREATE_MAA_CMD_CANEXEC);
+#else
+    const uintptr_t ask = safe_read<uintptr_t>(safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(cmd)) + 7 * sizeof(void*));
+#endif
+    return reinterpret_cast<bridge::EngineBoolFn<void*, std::string*>>(ask)(cmd, words);
+}
+// The game's own check of one CCreateMAARegimentCommand (primary vtable slot 7), never executed: null when it answered
+// (`can` and its words), else why it did not. The restore's own latch is seen by the caller before its next row.
+static const char* maa_check_one(uint32_t actor_full_id, uintptr_t maa_type_obj, bool* can, std::string* words) {
+    auto ctor = reinterpret_cast<void(*)(void*, uint32_t, uint32_t, void*, uint32_t, uint8_t)>(
+        bridge::game_fn(ck3::funcs::CREATE_MAA_CMD_CTOR));
+    auto base_dtor = reinterpret_cast<void(*)(void*)>(bridge::game_fn(ck3::funcs::CREATE_MAA_CMD_BASE_DTOR));
+    uint8_t cmd[0x40]; memset(cmd, 0, sizeof(cmd));
+    if (safe_read_had_fault()) return "memory_access_fault";
+    uint64_t saved_tmp = 0;
+    volatile bool rng_armed = arm_fake_random_scope(&saved_tmp);
+    volatile uint64_t saved_rng = saved_tmp;
+    if (!rng_armed && bridge::scope_latched()) {
+        bridge::g_arm_refused_latched.fetch_add(1, std::memory_order_relaxed);
+        return bridge::scope_latched_reason();
+    }
+    watchdog_arm(4);
+    g_in_protected_region = true;
+    if (sigsetjmp(g_recovery_point, 1) != 0) {
+        if (rng_armed) restore_fake_random_scope(saved_rng);
+        g_in_protected_region = false; watchdog_disarm();
+        return "check_crashed";
+    }
+    ctor(cmd, 2 /* the source, as in do_maa_recruit */, actor_full_id, reinterpret_cast<void*>(maa_type_obj),
+         0xFFFFFFFF, 1 /* the price counts */);
+    *can = maa_order_allowed(cmd, words);
+    base_dtor(cmd);
+    if (rng_armed) restore_fake_random_scope(saved_rng);
+    g_in_protected_region = false; watchdog_disarm();
+    return nullptr;
+}
+#endif
+
 // =============================================================================
 // do_maa_recruit — recruit a men-at-arms regiment of a chosen type. Command-
 // dispatch path: ctor, prepare (vtable[9]), GAME_COMMAND_DISPATCH mode 0xe. The doomstack
@@ -6961,7 +7547,7 @@ bool do_maa_recruit(const char* params_json, std::string* response_out) {
         if (response_out) *response_out = actor_refusal_reply("maa_recruit", why);
         return false;
     }
-    uint32_t actor_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + 0x18);  // FULL engine id
+    uint32_t actor_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::ID);  // FULL engine id
 
     uintptr_t maa_type_obj = resolve_maa_type_obj(want);
     if (!maa_type_obj) {
@@ -6977,16 +7563,10 @@ bool do_maa_recruit(const char* params_json, std::string* response_out) {
         return false;
     }
 
-    // ── AFFORDABILITY GATE (legitimacy; pure-memory, zero engine calls) ──
-    // Execute charges the upfront recruit cost via FUN_06f07fa0 regardless of treasury,
-    // so without this gate a recruit can drive gold negative = a cheat-class write. Mirror
-    // The build_gate: read ruler gold (REALM_DATA+GOLD, int64 fp/100000) and the MaA
-    // type's buy_cost (::maa_type::RECRUIT_GOLD_COST +0x68, int64 fp/100000). Refuse ONLY when
-    // the cost is known (>0) and unaffordable; a 0 cost read = unknown → stay permissive.
-    // Base buy_cost is the dominant legitimacy floor; terrain/innovation modifiers shift the
-    // real price but the engine still validates server-side on the tick.
-    // In the currency his government buys regiments with (maa_currency.h): a tribal ruler pays
-    // prestige, the buy cost x MAA_PRESTIGE_BUY_COST_MULT; a government not read is refused, never priced in gold.
+    // The price. Execute charges it whatever the ruler holds, so somebody has to ask first. Where the game's own check is called
+    // (below), it does: it counts the ruler's own modifiers, which the type's base price does not, so a price above his purse is
+    // no refusal here. Where that check is not located (Windows), the base price refuses. In the currency his government buys
+    // regiments with (maa_currency.h); a government not read is refused, never priced in gold.
     {
         namespace mc = bridge::maa_currency;
         const std::string gov = read_government_key(actor);
@@ -7007,6 +7587,7 @@ bool do_maa_recruit(const char* params_json, std::string* response_out) {
             }
             return false;
         }
+#if !CK3_WINDOW_ORDERS
         if (cur == mc::Currency::Prestige) {
             const int64_t prestige_fp = (core && is_mapped(core)) ? safe_read<int64_t>(core + ck3::core_data::PRESTIGE) : 0;
             const double price = mc::price(static_cast<double>(cost_fp) / 100000.0, cur);
@@ -7047,6 +7628,7 @@ bool do_maa_recruit(const char* params_json, std::string* response_out) {
                   static_cast<double>(gold_fp) / 100000.0);
             return false;
         }
+#endif
     }
 
     // The bare effect-leaf
@@ -7061,7 +7643,7 @@ bool do_maa_recruit(const char* params_json, std::string* response_out) {
     //   Execute(cmd)  [PRIMARY this]   base_dtor(cmd)
     // Execute resolves the owner from cmd+0x28 by slot and compares the WHOLE stored id
     // (engine_id.h), so both ids are the actor's whole id (+0x18), never its low 24 bits.
-#if !defined(_WIN32)
+#if CK3_WINDOW_ORDERS
     auto ctor = reinterpret_cast<void(*)(void*, uint32_t, uint32_t, void*, uint32_t, uint8_t)>(
         bridge::game_fn(ck3::funcs::CREATE_MAA_CMD_CTOR));
     auto execute = reinterpret_cast<void(*)(void*)>(
@@ -7070,6 +7652,11 @@ bool do_maa_recruit(const char* params_json, std::string* response_out) {
         bridge::game_fn(ck3::funcs::CREATE_MAA_CMD_BASE_DTOR));
 #endif
 
+    // The game's own check, asked before the command runs (primary vtable slot 7, `bool(cmd, std::string* reason)`:
+    // the type for this ruler and his culture, the price with what changes it, the number of regiments, the most of
+    // a type; re/findings/re_create_maa_regiment_command.md §4). Not located for Windows: refused there.
+    std::string reason;
+    uint8_t can = 0;
     uint8_t cmd[0x40]; memset(cmd, 0, sizeof(cmd));   // struct >=0x38; 0x40 buffer is safe
 
     // (G-commit): a read that faulted decides before the engine is touched.
@@ -7096,7 +7683,7 @@ bool do_maa_recruit(const char* params_json, std::string* response_out) {
         return false;
     }
 
-#if defined(_WIN32)
+#if !CK3_WINDOW_ORDERS
     // The Linux ctor's stores (CreateMaARegiment: +0x20 actor, +0x24 -1 (no title),
     // +0x28 the character, +0x2C the type's index = its DB id, +0x30 origin, +0x34 flag) and
     // both RTTI vtables; Execute is the helper's slot 1 (0x20FDE50: reads +0xC/+0x10/+0x14/
@@ -7109,17 +7696,32 @@ bool do_maa_recruit(const char* params_json, std::string* response_out) {
     *reinterpret_cast<uint32_t*>(cmd + 0x2c) = safe_read<uint32_t>(maa_type_obj + ::maa_type::DB_ID);
     *reinterpret_cast<uint32_t*>(cmd + 0x30) = 0xFFFFFFFF;    // origin/count sentinel
     *reinterpret_cast<uint8_t*>(cmd + 0x34) = 1;              // charge gold
-    win_cmd_execute(cmd);
     win_cmd_destroy(cmd);
 #else
-    ctor(cmd, actor_id, actor_id,
+    ctor(cmd, 2 /* the source: a ruler the game's AI plays, as in do_maa_disband */, actor_id,
          reinterpret_cast<void*>(maa_type_obj), 0xFFFFFFFF /*origin/count sentinel*/, 1 /*charge gold*/);
-    execute(cmd);
+    can = maa_order_allowed(cmd, &reason) ? 1 : 0;
+    if (can) execute(cmd);
     base_dtor(cmd);
 #endif
 
     if (rng_armed) restore_fake_random_scope(saved_rng);
     g_in_protected_region = false; watchdog_disarm();
+    if (!can) {
+        const std::string why = clean_engine_text(reason);
+        ADLOG("maa_recruit: actor=0x%x type='%s' REFUSED by the game '%s'\n", actor_id, want.c_str(), why.c_str());
+        if (response_out) {
+            ResponseBuilder r; r.begin_object();
+            r.key("success"); r.value_bool(false);
+            r.key("action"); r.value_string("maa_recruit");
+            r.key("reason"); r.value_string("refused_by_game");
+            r.key("maa_type"); r.value_string(want.c_str(), want.size());
+            r.key("game_reason"); r.value_string(why.c_str(), why.size());
+            r.end_object();
+            *response_out = r.take();
+        }
+        return false;
+    }
 
     // No cheap regiment-count readback here; report applied + a note to confirm via
     // query (Execute either applies or faults → caught by sigsetjmp above).
@@ -7137,12 +7739,85 @@ bool do_maa_recruit(const char* params_json, std::string* response_out) {
     return true;
 }
 
+// Read-only: would the game let this ruler recruit a regiment of each named type now? `maa_types` (a list of keys), one row
+// each: `recruitable` with the game's words. The check is the one do_maa_recruit asks before it sends (the command's vtable
+// slot 7: the type for this ruler and his culture, the price with his own modifiers, the number of regiments); nothing is
+// sent. A game-thread read, as construction_check is, and for the same reason: the check runs under the fake random scope.
+bool do_query_maa_check(const char* params_json, std::string* response_out) {
+    FaultScope fault_scope("query_maa_check", response_out);   // A game-thread read; a fault marks the reply degraded
+    static const char* kAction = "query_maa_check";
+    auto refuse = [&](const char* why) {
+        if (response_out) {
+            ResponseBuilder r; r.begin_object();
+            r.key("success"); r.value_bool(false);
+            r.key("action"); r.value_string(kAction);
+            r.key("reason"); r.value_string(why);
+            r.end_object();
+            *response_out = r.take();
+        }
+        return false;
+    };
+#if !CK3_WINDOW_ORDERS
+    (void)params_json;
+    return refuse("check_not_located");
+#else
+    if (bridge::scope_latched()) {
+        bridge::g_arm_refused_latched.fetch_add(1, std::memory_order_relaxed);
+        if (response_out) *response_out = bridge::scope_latched_refusal_json(kAction);
+        return false;
+    }
+    bool listed = false;
+    const std::vector<std::string> names = json_name_list(params_json, "maa_types", &listed);
+    if (names.empty()) return refuse("maa_types_required");
+    void* actor = resolve_actor(params_json);
+    if (const char* why = actor_refusal(actor)) return refuse(why);
+    const uint32_t actor_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::ID);  // FULL engine id
+    if (safe_read_had_fault()) return refuse("memory_access_fault");
+    if ((actor_id & 0xFFFFFF) == 0) return refuse("actor_unread");
+
+    ResponseBuilder r; r.begin_object();
+    r.key("success"); r.value_bool(true);
+    r.key("action"); r.value_string(kAction);
+    r.key("actor_id"); r.value_uint(actor_id & 0xFFFFFF);
+    r.key("rows"); r.begin_array();
+    auto unasked = [&](const std::string& name, const char* why) {
+        r.begin_object();
+        r.key("maa_type"); r.value_string(name.c_str(), name.size());
+        r.key("success"); r.value_bool(false);
+        r.key("reason"); r.value_string(why);
+        r.end_object();
+    };
+    bridge::for_each_row_under_latch(names.size(),
+        [&](size_t i) {
+            const std::string& name = names[i];
+            const uintptr_t type_obj = resolve_maa_type_obj(name);
+            if (!type_obj) { unasked(name, "maa_type_not_found"); return; }
+            std::string words;
+            bool can = false;
+            const char* bad = maa_check_one(actor_id, type_obj, &can, &words);
+            if (bad) { unasked(name, bad); return; }
+            const std::string why = clean_engine_text(words);
+            r.begin_object();
+            r.key("maa_type"); r.value_string(name.c_str(), name.size());
+            r.key("success"); r.value_bool(true);
+            r.key("recruitable"); r.value_bool(can);
+            r.key("game_reason"); r.value_string(why.c_str(), why.size());
+            r.end_object();
+        },
+        [&](size_t i) { unasked(names[i], bridge::scope_latched_reason()); });
+    r.end_array();
+    r.end_object();
+    if (response_out) *response_out = r.take();
+    return true;
+#endif
+}
+
 // Ownership gate for the MaA station/unstation leaves (legitimacy; pure-memory, no
 // engine calls). The Execute leaves accept ANY regiment_id, so without this an actor
 // could re-station a regiment it does not own. Mirror the live-verified query path
 // (query_handlers.cpp ~15247): the actor's MaA regiment refs live on TITLE_REALM_DATA
-// in four CPdxArray<uint32> ref arrays (personal/title/mercenary/holy_order; data at
-// +0x00, count at +0x0C). Returns true iff full_ref (masked low-24) is present in one
+// in two CPdxArray<uint32> ref arrays (his men-at-arms, his horde; data at +0x00, count at +0x0C). The two
+// arrays beside them hold hired companies and holy orders, whose ids are not regiments'. Returns true iff full_ref (masked low-24) is present in one
 // of them. Bounded: count clamped to (0,500]; bad/empty arrays → not-owned.
 static bool actor_owns_regiment(void* actor, uint32_t full_ref) {
     uintptr_t tr = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::TITLE_REALM_DATA);
@@ -7150,9 +7825,7 @@ static bool actor_owns_regiment(void* actor, uint32_t full_ref) {
     const uint32_t want = full_ref & 0xFFFFFF;
     const size_t sources[] = {
         ck3::title_realm::PERSONAL_MAA_PTR,
-        ck3::title_realm::TITLE_MAA_REG_PTR,
-        ck3::title_realm::MERC_REGIMENT_PTR,
-        ck3::title_realm::HOLY_ORDER_REG_PTR,
+        ck3::title_realm::HORDE_REGIMENTS_PTR,
     };
     for (size_t off : sources) {
         uintptr_t arr = safe_read<uintptr_t>(tr + off);
@@ -7209,7 +7882,7 @@ static bool maa_origin_dispatch(const char* params_json, std::string* response_o
     {
         uintptr_t regobj = ad_db_lookup(ck3::globals::REGIMENT_DB, regiment_id);
         if (regobj && is_mapped(regobj)) {
-            uint32_t full = safe_read<uint32_t>(regobj + 0x10);
+            uint32_t full = safe_read<uint32_t>(regobj + ::regiment::ID);
             if ((full & 0xFFFFFF) == (regiment_id & 0xFFFFFF)) regiment_id = full;  // full ref incl. high bits
         }
     }
@@ -7285,15 +7958,40 @@ static bool maa_origin_dispatch(const char* params_json, std::string* response_o
     // DIAG: read the regiment's origin field (regiment+0x118) before/after the leaf,
     // from the game thread, to definitively confirm apply.
     uintptr_t _diag_reg = ad_db_lookup(ck3::globals::REGIMENT_DB, regiment_id);
-    uint64_t _o_before = (_diag_reg && is_mapped(_diag_reg)) ? safe_read<uint64_t>(_diag_reg + 0x118) : 0;
+#ifdef CK3_TARGET_1_21_2
+    constexpr uintptr_t kOriginOff = ::funcs::REGIMENT_ORIGIN;
+#else
+    constexpr uintptr_t kOriginOff = 0x118;
+#endif
+    uint64_t _o_before = (_diag_reg && is_mapped(_diag_reg)) ? safe_read<uint64_t>(_diag_reg + kOriginOff) : 0;
 
+#if CK3_WINDOW_ORDERS
+    // The window's check, with the acts of reopened.h open: of the place (his own, not occupied, not where it already is) and of the regiment (his
+    // men-at-arms, not raised); to un-station, that it is stationed.
+    if (acts_reopened()) {
+        alignas(16) uint8_t ask[0x40];
+        memset(ask, 0, sizeof(ask));
+        std::string words;
+        reinterpret_cast<void (*)(void*, uint32_t, uint32_t)>(bridge::game_fn(
+            station ? ck3::funcs::SET_MAA_ORIGIN_PROVINCE : ck3::funcs::REMOVE_MAA_ORIGIN_PROVINCE))(
+            ask, regiment_id, location_id);      // the second ctor takes no location and leaves it alone
+        const bool may = reinterpret_cast<bridge::EngineBoolFn<void*, std::string*>>(bridge::game_fn(
+            station ? ck3::funcs::SET_MAA_ORIGIN_CANEXEC : ck3::funcs::REMOVE_MAA_ORIGIN_CANEXEC))(ask, &words);
+        reinterpret_cast<void (*)(void*)>(bridge::game_fn(ck3::funcs::CJOMINI_COMMAND_BASE_DTOR))(ask);
+        if (!may) {
+            if (rng_armed) restore_fake_random_scope(saved_rng);
+            g_in_protected_region = false; watchdog_disarm();
+            return answer_order_not_run(action_label, Order::Refused, words, response_out);
+        }
+    }
+#endif
     if (station) station_leaf(cmd);   // reads cmd+0x20 regiment, cmd+0x24 origin
     else         unstation_leaf(cmd); // reads cmd+0x20 regiment only
 
-    uint64_t _o_after = (_diag_reg && is_mapped(_diag_reg)) ? safe_read<uint64_t>(_diag_reg + 0x118) : 0;
-    ADLOG("%s: regid=0x%x diag_reg=0x%lx origin+0x118 %lx -> %lx (%s)\n",
-          action_label, regiment_id, (unsigned long)_diag_reg,
-          (unsigned long)_o_before, (unsigned long)_o_after,
+    uint64_t _o_after = (_diag_reg && is_mapped(_diag_reg)) ? safe_read<uint64_t>(_diag_reg + kOriginOff) : 0;
+    ADLOG("%s: regid=0x%x diag_reg=0x%" PRIxPTR " origin+0x118 %" PRIxPTR " -> %" PRIxPTR " (%s)\n",
+          action_label, regiment_id, (uintptr_t)_diag_reg,
+          (uintptr_t)_o_before, (uintptr_t)_o_after,
           _o_before != _o_after ? "CHANGED" : "unchanged");
 
     if (rng_armed) restore_fake_random_scope(saved_rng);
@@ -7352,7 +8050,7 @@ bool do_maa_disband(const char* params_json, std::string* response_out) {
     int rid = json_get_int(params_json, "regiment_id");
     if (rid <= 0) return refuse_with("regiment_id_required", 0, nullptr);
     uintptr_t reg = ad_db_lookup(ck3::globals::REGIMENT_DB, static_cast<uint32_t>(rid));
-    uint32_t full = reg && is_mapped(reg) ? safe_read<uint32_t>(reg + 0x10) : 0;
+    uint32_t full = reg && is_mapped(reg) ? safe_read<uint32_t>(reg + ::regiment::ID) : 0;
     if (!full || (full & 0xFFFFFF) != (static_cast<uint32_t>(rid) & 0xFFFFFF))
         return refuse_with("regiment_not_found", static_cast<uint32_t>(rid), nullptr);
     if (!actor_owns_regiment(actor, full)) return refuse_with("regiment_not_owned", full, nullptr);
@@ -7391,7 +8089,7 @@ bool do_maa_disband(const char* params_json, std::string* response_out) {
     g_in_protected_region = false; watchdog_disarm();
 
     uintptr_t after = ad_db_lookup(ck3::globals::REGIMENT_DB, full);
-    const bool present_after = after && is_mapped(after) && safe_read<uint32_t>(after + 0x10) == full;
+    const bool present_after = after && is_mapped(after) && safe_read<uint32_t>(after + ::regiment::ID) == full;
     std::string why_text = clean_engine_text(reason);
     if (!can) {
         ADLOG("maa_disband: regiment=0x%x check=%d REFUSED '%s'\n", full, check ? 1 : 0, why_text.c_str());
@@ -7431,7 +8129,7 @@ bool do_hire_mercenary(const char* params_json, std::string* response_out) {
         if (response_out) *response_out = actor_refusal_reply("hire_mercenary", why);
         return false;
     }
-    uint32_t actor_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + 0x18);  // FULL engine id
+    uint32_t actor_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::ID);  // FULL engine id
 
     int cid = json_get_int(params_json, "company_id");
     if (cid <= 0) {
@@ -7463,7 +8161,7 @@ bool do_hire_mercenary(const char* params_json, std::string* response_out) {
 #if !defined(_WIN32)
     auto ctor = reinterpret_cast<void(*)(void*, uint32_t, uint32_t, uint32_t)>(
         g_base_addr + ck3::globals::HIRE_MERC_CMD_CTOR);
-    auto canexec = reinterpret_cast<uint8_t(*)(void*, int)>(
+    auto canexec = reinterpret_cast<uint8_t(*)(void*, void*)>(
         g_base_addr + ck3::globals::HIRE_MERC_CMD_CANEXEC);
     auto execute = reinterpret_cast<void(*)(void*)>(
         g_base_addr + ck3::globals::HIRE_MERC_CMD_EXECUTE);
@@ -7472,6 +8170,7 @@ bool do_hire_mercenary(const char* params_json, std::string* response_out) {
 
     uint8_t cmd[0x40]; memset(cmd, 0, sizeof(cmd));   // struct is 0x30; 0x40 buffer is safe
     uint8_t can = 0;
+    bridge::EngineString words;   // the game's words when it says no (the price is among them)
 
     // (G-commit): a read that faulted decides before the engine is touched.
     if (safe_read_had_fault()) return answer_memory_access_fault("hire_mercenary", response_out);
@@ -7505,12 +8204,12 @@ bool do_hire_mercenary(const char* params_json, std::string* response_out) {
     *reinterpret_cast<uint32_t*>(cmd + 0x20) = actor_id;
     *reinterpret_cast<uint32_t*>(cmd + 0x24) = company_full;
     *reinterpret_cast<uint32_t*>(cmd + 0x28) = contract_len;
-    can = win_cmd_can_execute(cmd) ? 1 : 0;
+    can = win_cmd_can_execute(cmd, words.engine_out()) ? 1 : 0;
     if (can) win_cmd_execute(cmd);
     win_cmd_destroy(cmd);
 #else
     ctor(cmd, actor_id, company_full, contract_len);
-    can = canexec(cmd, 0);
+    can = canexec(cmd, words.engine_out());
     if (can) execute(cmd);
     base_dtor(cmd);
 #endif
@@ -7525,6 +8224,7 @@ bool do_hire_mercenary(const char* params_json, std::string* response_out) {
             r.key("action"); r.value_string("hire_mercenary");
             r.key("reason"); r.value_string("rejected_or_unaffordable");
             r.key("company_id"); r.value_uint(company_id & 0xFFFFFF);
+            r.key("game_reason"); r.value_string(clean_engine_text(words.engine_words(512)).c_str());
             r.key("note"); r.value_string("CanExecute returned false (can't afford, not hireable, or invalid contract)");
             r.end_object();
             *response_out = r.take();
@@ -7559,7 +8259,6 @@ bool do_hire_mercenary(const char* params_json, std::string* response_out) {
 // requested CFaithDoctrine* by name-scan of FAITH_DOCTRINE_DB, then calls the
 // native FAITH_ADD_DOCTRINE(faith, &doctrine) mutator (validated + group-limit
 // checked). Plain mutator → NO RNG scope, watchdog+sigsetjmp only.
-// (Ported from worktree-agent-a229c89ab82637c48; re_faith_reform_doctrine.md.)
 // ===========================================================================
 bool do_set_doctrine(const char* params_json, std::string* response_out) {
     FaultScope fault_scope("set_doctrine", response_out);   // A fault after the commit marks the reply degraded
@@ -7579,7 +8278,7 @@ bool do_set_doctrine(const char* params_json, std::string* response_out) {
 
     uint32_t faith_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::FAITH_ID_DIRECT);
     ADLOG("set_doctrine: ENTER want='%s' actor=%p faith_id=%u\n", want.c_str(), actor, faith_id);
-    if (faith_id == 0 || faith_id == 0xFFFFFFFF) {
+    if (!bridge::is_culture_or_faith(faith_id)) {
         if (response_out) *response_out = R"({"success":false,"action":"set_doctrine","reason":"no_faith"})";
         return false;
     }
@@ -7742,6 +8441,21 @@ struct LogChannel {
     const char* state = "unmeasured";       // open | closed | unmeasured
     long long info = -1, debug = -1;
 };
+
+// The game's error.log has the same cap on its own level: after LEVEL_MSG_CAP errors in one session the game writes no
+// further one (seen on 1.21.2 with a save made on 1.18: 100000 within four game months). An empty list of errors then says
+// nothing. nullptr: every error so far was written; otherwise why an error may be missing.
+const char* errors_unread() {
+#if defined(_WIN32) && defined(CK3_TARGET_1_21_2)   // no array there: a counter of its own for every level
+    const uintptr_t at = g_base_addr + ck3_win::log_counters::ERROR_;
+#else
+    const uintptr_t at = g_base_addr + ck3::nlog::LEVEL_MSG_COUNTERS + 4 * ck3::nlog::LEVEL_ERROR;
+#endif
+    if (!g_base_addr || !is_mapped(at)) return "error_log_unmeasured";
+    const int32_t n = safe_read<int32_t>(at);
+    if (n < 0) return "error_log_unmeasured";
+    return n >= ck3::nlog::LEVEL_MSG_CAP ? "error_log_full" : nullptr;
+}
 std::mutex g_log_channel_mu;
 std::string g_log_channel_closed_since;     // the game date the bridge first read it closed
 
@@ -7755,10 +8469,16 @@ std::string game_date_now() {
 
 LogChannel read_log_channel() {
     LogChannel c;
+#if defined(_WIN32) && defined(CK3_TARGET_1_21_2)   // no array there: a counter of its own for every level
+    const uintptr_t at_info = g_base_addr + ck3_win::log_counters::INFO, at_debug = g_base_addr + ck3_win::log_counters::DEBUG_;
+    if (!g_base_addr || !is_mapped(at_info) || !is_mapped(at_debug)) return c;
+#else
     const uintptr_t a = g_base_addr + ck3::nlog::LEVEL_MSG_COUNTERS;
     if (!g_base_addr || !is_mapped(a) || !is_mapped(a + 4 * 6 - 1)) return c;
-    const int32_t info = safe_read<int32_t>(a + 4 * ck3::nlog::LEVEL_INFO);
-    const int32_t dbg = safe_read<int32_t>(a + 4 * ck3::nlog::LEVEL_DEBUG);
+    const uintptr_t at_info = a + 4 * ck3::nlog::LEVEL_INFO, at_debug = a + 4 * ck3::nlog::LEVEL_DEBUG;
+#endif
+    const int32_t info = safe_read<int32_t>(at_info);
+    const int32_t dbg = safe_read<int32_t>(at_debug);
     if (info < 0 || dbg < 0) return c;
     c.info = info;
     c.debug = dbg;
@@ -7815,7 +8535,7 @@ std::string primary_title_key_of(uint32_t cid, const char** why) {
         const uintptr_t type_ptr = safe_read<uintptr_t>(tobj + ck3::title_obj::TITLE_TYPE_PTR);
         std::string key = (type_ptr && is_mapped(type_ptr))
             ? ad_read_std_string(type_ptr + ck3::db_object::NAME_KEY) : std::string();
-        if (!bridge::script_tpl::is_ident(key)) { if (!first_why) first_why = "title_key_unreadable"; continue; }
+        if (!bridge::script_tpl::is_title_ident(key)) { if (!first_why) first_why = "title_key_unreadable"; continue; }
         if (!bridge::script_tpl::is_script_title_key(key)) {
             if (!first_why) first_why = "target_not_script_addressable";   // a dynamic title
             continue;
@@ -7826,22 +8546,75 @@ std::string primary_title_key_of(uint32_t cid, const char** why) {
     return {};
 }
 
+}  // namespace
+
 std::string title_key_of(uint32_t tid, const char** why) {
     const uintptr_t tobj = lookup_title_obj(tid);
     if (!tobj) { *why = "title_not_found"; return {}; }
     const uintptr_t type_ptr = safe_read<uintptr_t>(tobj + ck3::title_obj::TITLE_TYPE_PTR);
     std::string key = (type_ptr && is_mapped(type_ptr))
         ? ad_read_std_string(type_ptr + ck3::db_object::NAME_KEY) : std::string();
-    if (!bridge::script_tpl::is_ident(key)) { *why = "title_key_unreadable"; return {}; }
+    if (!bridge::script_tpl::is_title_ident(key)) { *why = "title_key_unreadable"; return {}; }
     // A dynamic title's key is no script link (title:x_script_846 is null)
     if (!bridge::script_tpl::is_script_title_key(key)) { *why = "target_not_script_addressable"; return {}; }
     return key;
+}
+
+namespace {
+
+// The courtier's own marks for script_templates.h court_claimant_scope: he holds no title, his liege is the actor, he is
+// among the claimants of `title_id`, and no other courtier of the actor's among them is of his sex and within two years of his age. Empty `on` with
+// WHY otherwise: he is then not told apart in script, and nothing is asked or sent for him.
+bridge::script_tpl::CourtClaimant court_claimant_of(uint32_t actor_id, uint32_t claimant_id, uint32_t title_id,
+                                                    const char** why) {
+    bridge::script_tpl::CourtClaimant out;
+    auto courtier = [&](void* ch) {
+        const uintptr_t c = reinterpret_cast<uintptr_t>(ch);
+        if (safe_read<uintptr_t>(c + ck3::character::TITLE_REALM_DATA)) return false;
+        const uintptr_t cd = safe_read<uintptr_t>(c + ck3::character::COURTIER_DATA);
+        return cd && is_mapped(cd) && (safe_read<uint32_t>(cd + ck3::courtier_data::LIEGE_CHAR_REF) & 0xFFFFFF) == actor_id;
+    };
+    auto female = [](void* ch) {
+        return safe_read<uint8_t>(reinterpret_cast<uintptr_t>(ch) + ck3::character::IS_FEMALE) != 0;
+    };
+    *why = "claimant_not_script_addressable";
+    const uintptr_t tobj = lookup_title_obj(title_id);
+    void* him = lookup_character(claimant_id & 0xFFFFFF);
+    if (!tobj || !him || is_sentinel(him) || !courtier(him)) return out;
+    const uintptr_t arr = safe_read<uintptr_t>(tobj + ck3::title_obj::CLAIMANT_ARRAY_PTR);
+    const int32_t n = safe_read<int32_t>(tobj + ck3::title_obj::CLAIMANT_COUNT);
+    if (!arr || !is_mapped(arr) || n <= 0 || n > 5000) return out;
+    const uintptr_t gs = safe_read_offset<uintptr_t>(ck3::globals::GAME_STATE_ROOT);
+    const int32_t today = gs ? safe_read<int32_t>(gs + ck3::game_state::GAME_DATE) : 0;
+    auto born = [](void* ch) {
+        return safe_read<int32_t>(reinterpret_cast<uintptr_t>(ch) + ck3::character::BIRTH_DATE);
+    };
+    const int32_t his = born(him);
+    if (his <= 0 || today < his) return out;
+    const int age = bridge::birth_date::years(his, today);
+    const bool sex = female(him);
+    bool listed = false;
+    for (int32_t i = 0; i < n; ++i) {
+        const uint32_t ref = safe_read<uint32_t>(arr + i * 4);
+        if (ref == 0 || ref == 0xFFFFFFFF) continue;
+        if ((ref & 0xFFFFFF) == (claimant_id & 0xFFFFFF)) { listed = true; continue; }
+        void* other = lookup_character(ref);
+        if (!other || is_sentinel(other) || !courtier(other)) continue;
+        // each side's own number may be one off (birth_date.h), hence two
+        if (female(other) == sex && std::abs(bridge::birth_date::years(born(other), today) - age) <= 2) { *why = "claimant_not_told_apart"; return out; }
+    }
+    if (!listed) return out;
+    out.on = true;
+    out.age = age;
+    out.female = sex;
+    return out;
 }
 
 void emit_errors(ResponseBuilder& r, const std::vector<std::string>& errs) {
     r.key("errors"); r.begin_array();
     for (const auto& e : errs) r.value_string(e.c_str(), std::min(e.size(), (size_t)600));
     r.end_array();
+    if (const char* why = errors_unread()) { r.key("errors_unread"); r.value_string(why); }
 }
 
 // What a proposal template wrote between its <token>_BEGIN and
@@ -7891,6 +8664,43 @@ void emit_proposal_window(ResponseBuilder& r, bool list, const bridge::script_tp
 
 std::atomic<bool> g_proposal_mod_seen{false};
 
+#ifdef _WIN32
+// Who holds the game-state guard: 0 nobody, this thread's id, or -1 for another (srw_guard_owner). A fault, or an
+// application not made yet, reads as 0.
+int engine_guard_owner() {
+    const uintptr_t srw = g_base_addr + ck3_win::globals::GAME_STATE_SRW;
+    const uintptr_t app_at = g_base_addr + ck3_win::globals::APPLICATION_PTR;
+    if (!g_base_addr || !is_mapped(srw) || !is_mapped(app_at)) return 0;
+    const int faults = g_safe_read_fault_count;
+    const uintptr_t last = g_safe_read_last_fault_addr;
+    const uint64_t held = safe_read<uint64_t>(srw);
+    const uintptr_t app = safe_read<uintptr_t>(app_at);
+    const uint32_t owner = app ? safe_read<uint32_t>(app + ck3_win::struct_layout::GUARD_APP_MUTEX_OWNER) : 0xFFFFFFFFu;
+    const bool ok = g_safe_read_fault_count == faults;
+    g_safe_read_fault_count = faults;
+    g_safe_read_last_fault_addr = last;
+    return ok && app ? bridge::srw_guard_owner(held, owner, static_cast<int>(syscall(SYS_gettid))) : 0;
+}
+// The Windows constructor takes `mode == 2` as its own argument (every call site of the game passes it so).
+void win_guard_ctor(void* guard, int mode, const char* where) {
+    reinterpret_cast<void* (*)(void*, int, int, const char*)>(g_base_addr + ck3_win::funcs::GAME_STATE_GUARD_CTOR)(
+        guard, mode, mode == bridge::GameStateHold::kModeWrite ? 1 : 0, where);
+}
+#else
+// The thread that owns one of the engine's mutexes, 0 for none. A fault reads as 0.
+int engine_mutex_owner(uint64_t rva) {
+    const uintptr_t a = g_base_addr + rva + bridge::PTHREAD_MUTEX_OWNER_FIELD;
+    if (!is_mapped(a)) return 0;
+    const int faults = g_safe_read_fault_count;
+    const uintptr_t last = g_safe_read_last_fault_addr;
+    const int v = safe_read<int>(a);
+    const bool ok = g_safe_read_fault_count == faults;
+    g_safe_read_fault_count = faults;
+    g_safe_read_last_fault_addr = last;
+    return ok ? v : 0;
+}
+#endif
+
 // After a jump out of the console effect, which of the engine's
 // game-state mutexes does THIS thread still own (scope_slot_policy.h,
 // jump_lock_mask)? A read of the glibc owner field only; nothing is unlocked
@@ -7898,28 +8708,239 @@ std::atomic<bool> g_proposal_mod_seen{false};
 // A fault reads as "not owned" and leaves the fault accounting as it was.
 int script_jump_engine_lock_mask() {
 #ifdef _WIN32
-    return 0;   // the Windows build's game-state lock is not decompiled
+    // The game-state lock alone: the acquisition lock is an SRWLOCK nothing else tells the owner of.
+    const int me = static_cast<int>(syscall(SYS_gettid));
+    return engine_guard_owner() == me ? 2 : 0;
 #else
-    auto owner_of = [](uint64_t rva) -> int {
-        const uintptr_t a = g_base_addr + rva + bridge::PTHREAD_MUTEX_OWNER_FIELD;
-        if (!is_mapped(a)) return 0;
-        const int faults = g_safe_read_fault_count;
-        const uintptr_t last = g_safe_read_last_fault_addr;
-        const int v = safe_read<int>(a);
-        const bool ok = g_safe_read_fault_count == faults;
-        g_safe_read_fault_count = faults;
-        g_safe_read_last_fault_addr = last;
-        return ok ? v : 0;
-    };
     return bridge::jump_lock_mask(static_cast<int>(syscall(SYS_gettid)),
-                                  owner_of(bridge::GAME_STATE_ACQUISITION_MUTEX_LINUX),
-                                  owner_of(bridge::GAME_STATE_MUTEX_LINUX));
+                                  engine_mutex_owner(bridge::GAME_STATE_ACQUISITION_MUTEX_LINUX),
+                                  engine_mutex_owner(bridge::GAME_STATE_MUTEX_LINUX));
 #endif
+}
+
+// The guard held around the console's effect function (game_state_hold.h). The same two functions on Windows
+// (re/findings/windows/re_console_lock_win.md), where the race is the same.
+bridge::GameStateHold game_state_hold() {
+#ifdef _WIN32
+    return {win_guard_ctor,
+            reinterpret_cast<bridge::GameStateHold::Dtor>(g_base_addr + ck3_win::funcs::GAME_STATE_GUARD_DTOR)};
+#else
+    return {reinterpret_cast<bridge::GameStateHold::Ctor>(g_base_addr + ck3::game_state_guard::CTOR_FN),
+            reinterpret_cast<bridge::GameStateHold::Dtor>(g_base_addr + ck3::game_state_guard::DTOR_FN)};
+#endif
+}
+// No frame in progress, or none within the wait: false, and nothing was taken.
+bool game_state_free() {
+#ifdef _WIN32
+    // Yields between looks: a sleep of 50 us is a millisecond or more here, longer than the gap between two frames can be.
+    return bridge::wait_free([] { return engine_guard_owner(); }, static_cast<int>(syscall(SYS_gettid)),
+                             [] { return std::chrono::duration_cast<std::chrono::microseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch()).count(); },
+                             [] { std::this_thread::yield(); },
+                             bridge::kGameStateWaitUs);
+#else
+    return bridge::wait_free([] { return engine_mutex_owner(bridge::GAME_STATE_MUTEX_LINUX); },
+                             static_cast<int>(syscall(SYS_gettid)),
+                             [] { return std::chrono::duration_cast<std::chrono::microseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch()).count(); },
+                             [] { std::this_thread::sleep_for(std::chrono::microseconds(50)); },
+                             bridge::kGameStateWaitUs);
+#endif
+}
+// Where the call was when the watchdog fired, as offsets into the game's image.
+void log_stuck_at(const char* what) {
+    const bridge::StuckAt& s = bridge::stuck_at();
+    if (!s.pc || !g_logfile) return;
+    auto off = [](uintptr_t a) { return static_cast<unsigned long long>(a >= g_base_addr && a < g_image_end ? a - g_base_addr : 0); };
+    fprintf(g_logfile, "[CK3-Bridge] STUCK AT: %s pc=0x%llx stack:", what, off(s.pc));
+    for (int i = 0; i < s.n; ++i) fprintf(g_logfile, " 0x%llx", off(s.ret[i]));
+    fprintf(g_logfile, "\n"); fflush(g_logfile);
 }
 
 }  // namespace
 
+// The befriend, court and seduce switches of reopened.h: is any on?
+static bool any_scheme_reopened() {
+    using reopened::Act;
+    return reopened::on(Act::Befriend) || reopened::on(Act::Court) || reopened::on(Act::Seduce);
+}
+// The game's script files scheme_window.h was written from, held to it once a scheme: the block that differs, or "".
+static std::string scheme_files_differ(const scheme_window::Scheme& s) {
+    static std::map<std::string, std::string> said;          // on the game thread only
+    const auto it = said.find(s.type);
+    if (it != said.end()) return it->second;
+    std::map<std::string, std::string> files;
+    const std::string why = scheme_window::files_differ(s, [&](const char* f) -> const std::string& {
+        const auto at = files.find(f);
+        return at != files.end() ? at->second : files.emplace(f, game_script_text(f)).first->second;
+    });
+    ADLOG("scheme_window: %s: %s\n", s.type, why.empty() ? "the game's files are the ones known" : why.c_str());
+    return said[s.type] = why;
+}
+
+// A casus belli's price block out of the player's game files (cb_price_file.h). One that is known is kept; one that is
+// not is read anew the next time, for a file may only have been busy.
+static script_tpl::CbPriceText price_of_the_files(const script_tpl::CbPrice& row) {
+    static std::map<std::string, script_tpl::CbPriceText> known;     // on the game thread only
+    const auto it = known.find(row.cb);
+    if (it != known.end()) return it->second;
+    const std::string text = game_script_text((std::string(script_tpl::kCbFolder) + row.file).c_str());
+    const script_tpl::CbPriceText p = script_tpl::price_from_file(text, row);
+    if (p.known) known[row.cb] = p;
+    else ADLOG("cb_prices: %s in %s: %s, no price is told\n", row.cb, row.file, text.empty() ? "file not read" : "not the block known");
+    return p;
+}
+
+// The human player, for the demo templates: a letter's RECIPIENT and the seat
+// demo_seat_player moves, never the actor (the actor is resolve_actor's, from
+// actor_id, and reject_player_actor refuses the player as one). 0 when no
+// player is seated (an observer game). Declared in check_actor_resolution.py.
+static uint32_t demo_human_player_id() {
+    const uint32_t pid = safe_read_offset<uint32_t>(ck3::globals::PLAYER_CHAR_ID) & 0xFFFFFF;
+    return pid == 0xFFFFFF ? 0 : pid;
+}
+
+// demo_letter_text (demo_text_store.h): a letter's words into the
+// engine's per-character text store on the HUMAN PLAYER, under the slot's fixed
+// keys. Reached only from do_script_action, so only in a demo game, with the
+// actor (the sending mind) resolved and the player refused as an actor. The
+// player is the game's own player id (an observer game has none: no_player).
+// Runs on the game thread (the drain), inside the engine's own game-state guard,
+// as the copy_localized_text effect calls SetLocalizedText. On Windows through
+// localized_text_win.h; not run in a Windows game yet, so not in that build's demo_capabilities.
+static bool do_demo_letter_text(const char* params_json, uint32_t actor_id, std::string* response_out) {
+    namespace st = bridge::script_tpl;
+    namespace dt = bridge::demo_text;
+    auto refuse = [&](const char* why, const char* detail = nullptr) {
+        if (response_out) {
+            ResponseBuilder r; r.begin_object();
+            r.key("success"); r.value_bool(false);
+            r.key("action"); r.value_string("script_action");
+            r.key("template"); r.value_string("demo_letter_text");
+            r.key("reason"); r.value_string(why);
+            if (detail) { r.key("detail"); r.value_string(detail); }
+            r.end_object();
+            *response_out = r.take();
+        }
+        return false;
+    };
+    st::Slots s;
+    // A letter slot (`slot`, 0..3: title and body) or a book line (`line`, the in-game Chronicle: one `text`).
+    const bool has_line = json_has_key(params_json, "line");
+    if (!json_has_key(params_json, "slot") && !has_line) return refuse("bad_slot", "slot");
+    if (json_has_key(params_json, "slot")) s.demo_slot = json_get_int(params_json, "slot");
+    if (has_line) {
+        s.demo_line = json_get_int(params_json, "line");
+        if (s.demo_line < 0) return refuse("bad_line", "line");
+        if (json_has_key(params_json, "title") || json_has_key(params_json, "body"))
+            return refuse("line_takes_one_text", "a line takes `text` only");
+        const char* tx = json_get_string(params_json, "text");
+        if (tx) s.demo_text_body = tx;
+    }
+    bool clear = false;
+    if (json_has_key(params_json, "clear") && !json_get_bool_strict(params_json, "clear", &clear))
+        return refuse("bad_clear", "clear");
+    s.demo_clear = clear;
+    bool overwrite = false;
+    if (json_has_key(params_json, "overwrite") && !json_get_bool_strict(params_json, "overwrite", &overwrite))
+        return refuse("bad_overwrite", "overwrite");
+    s.demo_overwrite = overwrite;
+    const char* tt = json_get_string(params_json, "title");
+    const char* tb = json_get_string(params_json, "body");
+    if (tt) s.demo_text_title = tt;
+    if (tb) s.demo_text_body = tb;
+    const dt::Plan plan = dt::plan(s);
+    if (!plan.ok) return refuse(plan.why.c_str());
+    const uint32_t pid = demo_human_player_id();
+    if (pid == 0) return refuse("no_player");
+    if (pid == actor_id) return refuse("sender_is_player");
+    void* player = lookup_character(pid);
+    if (!player) return refuse("no_player", "player not found");
+    if (safe_read<uint8_t>(reinterpret_cast<uintptr_t>(player) + ck3::character::DEAD_FLAG))
+        return refuse("player_dead");
+    // Every engine function's first bytes are the md5-checked binary's: a
+    // build that moved them is refused before anything is called.
+#ifdef _WIN32
+    namespace pins = bridge::loc_text_win;
+#else
+    namespace pins = bridge::demo_text;
+#endif
+    for (const auto& pin : pins::kPins) {
+        const uintptr_t a = g_base_addr + pin.rva;
+        uint8_t got[24] = {0};
+        if (!is_mapped(a) || !safe_read_bytes(a, got, pin.n) || !pins::pin_matches(pin, got))
+            return refuse("engine_function_mismatch", pin.name);
+    }
+    if (safe_read_had_fault()) return answer_memory_access_fault("script_action", response_out);
+    if (bridge::scope_latched()) {
+        bridge::g_arm_refused_latched.fetch_add(1, std::memory_order_relaxed);
+        if (response_out) *response_out = bridge::scope_latched_refusal_json("script_action");
+        return false;
+    }
+    dt::Ops ops;
+#ifdef _WIN32
+    ops.guard_ctor = win_guard_ctor;
+    ops.guard_dtor = reinterpret_cast<void (*)(void*)>(g_base_addr + ck3_win::funcs::GAME_STATE_GUARD_DTOR);
+    ops.get = [](void* c, const char* k, uint64_t n) { return bridge::loc_text_win::get(g_base_addr, c, k, n); };
+    ops.set = [](void* c, std::string* k, std::string* v) { bridge::loc_text_win::set(g_base_addr, c, k, v); };
+    ops.remove = [](void* c, const char* k, uint64_t n) { bridge::loc_text_win::remove(g_base_addr, c, k, n); };
+#else
+    ops.guard_ctor = reinterpret_cast<void (*)(void*, int, const char*)>(g_base_addr + ck3::game_state_guard::CTOR_FN);
+    ops.guard_dtor = reinterpret_cast<void (*)(void*)>(g_base_addr + ck3::game_state_guard::DTOR_FN);
+    ops.get = reinterpret_cast<const std::string* (*)(void*, const char*, uint64_t)>(
+        g_base_addr + ck3::localized_text::GET_FN);
+    ops.set = reinterpret_cast<void (*)(void*, std::string*, std::string*)>(g_base_addr + ck3::localized_text::SET_FN);
+    ops.remove = reinterpret_cast<void (*)(void*, const char*, uint64_t)>(
+        g_base_addr + ck3::localized_text::REMOVE_FN);
+#endif
+
+    if (!game_state_free()) return refuse("game_state_busy", "the game's main thread holds the game state; nothing was called");
+    const auto t0 = std::chrono::steady_clock::now();
+    watchdog_arm(5);
+    g_in_protected_region = true;
+    int jsig = sigsetjmp(g_recovery_point, 1);
+    if (jsig != 0) {
+        g_in_protected_region = false; watchdog_disarm();
+        log_stuck_at("demo_letter_text");
+        bridge::g_sact_jumped.fetch_add(1, std::memory_order_relaxed);
+        const int lock_mask = script_jump_engine_lock_mask();
+        if (lock_mask) bridge::g_jump_engine_lock_held.fetch_add(1, std::memory_order_relaxed);
+        ADLOG("DEMO_LETTER_TEXT WATCHDOG FIRED: slot=%d sig=%s engine_locks_held=%d%s\n", s.demo_slot,
+              jsig == 2 ? "SIGALRM" : jsig == 1 ? "SIGSEGV" : "other", lock_mask,
+              lock_mask ? " -- THE GAME WILL FREEZE: an engine lock was left held by the jump" : "");
+        return refuse("handler_crashed");
+    }
+    bridge::g_sact_started.fetch_add(1, std::memory_order_relaxed);
+    const dt::Result res = dt::run(ops, player, plan);
+    bridge::g_sact_returned.fetch_add(1, std::memory_order_relaxed);
+    g_in_protected_region = false; watchdog_disarm();
+    const long long us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    ADLOG("demo_letter_text: slot=%d line=%d %s title=%zuB body=%zuB read_back=%d us=%lld actor=%u\n", s.demo_slot,
+          s.demo_line, res.outcome, res.title_bytes, res.body_bytes, res.read_back_match ? 1 : 0, us, actor_id);
+    const bool busy = std::strcmp(res.outcome, "slot_busy") == 0;
+    if (busy) return refuse("slot_busy", plan.body_key.c_str());
+    if (response_out) {
+        ResponseBuilder r; r.begin_object();
+        r.key("success"); r.value_bool(res.read_back_match);
+        r.key("action"); r.value_string("script_action");
+        r.key("template"); r.value_string("demo_letter_text");
+        r.key("outcome"); r.value_string(res.outcome);
+        if (plan.line) { r.key("line"); r.value_int(s.demo_line); }
+        else { r.key("slot"); r.value_int(s.demo_slot); }
+        r.key("title_key"); r.value_string(plan.title_key.c_str());
+        r.key("body_key"); r.value_string(plan.body_key.c_str());
+        r.key("read_back"); r.value_string(res.read_back_match ? "match" : "mismatch");
+        if (!res.read_back_match) { r.key("reason"); r.value_string("read_back_mismatch"); }
+        r.key("us"); r.value_int(static_cast<int64_t>(us));
+        r.end_object();
+        *response_out = r.take();
+    }
+    return res.read_back_match;
+}
+
 bool do_script_action(const char* params_json, std::string* response_out) {
+    namespace ow = bridge::offered_wars;
     namespace st = bridge::script_tpl;
     FaultScope fault_scope("script_action", response_out);
     auto refuse = [&](const char* why, const char* detail = nullptr) {
@@ -7936,7 +8957,21 @@ bool do_script_action(const char* params_json, std::string* response_out) {
     };
     const char* tname = json_get_string(params_json, "template");
     const st::Template t = st::template_by_name(tname ? tname : "");
-    if (t == st::Template::kNone) return refuse("unknown_template", tname);
+    const bool window = t == st::Template::kSchemeWindow;
+#ifdef CK3_BRIDGE_DEBUG_VERBS
+    const bool fact = t == st::Template::kTestFact;
+#else
+    constexpr bool fact = false;
+#endif
+    if (t == st::Template::kNone || (window && !any_scheme_reopened()) || (fact && !bridge::reopened::any_on()))
+        return refuse("unknown_template", tname);
+    // A template whose own reads have no value on this CK3 build (build_gate.h; never the pinned one).
+    if (const char* missing = bridge::build_gate::template_missing(tname))
+        return refuse("unavailable_on_build", missing);
+    // The demo templates exist only in a game launched with CK3_BRIDGE_DEMO=1
+    // (see demo_mode.h); they are refused here, before an argument is read.
+    if (st::is_demo_template(t) && !bridge::demo_mode::on())
+        return refuse(bridge::demo_mode::kRefusalOff, tname);
 
     void* actor = resolve_actor(params_json);
     if (reject_player_actor(actor, "script_action", response_out)) return false;
@@ -7946,6 +8981,8 @@ bool do_script_action(const char* params_json, std::string* response_out) {
     }
     const uint32_t actor_id = char_get_id(actor) & 0xFFFFFF;
 
+    struct AskedWar { std::string cb; uint32_t claimant, title; };   // cb "": none to ask
+    std::vector<AskedWar> asked_wars;
     st::Slots s;
     const char* why = nullptr;
     s.actor_title = primary_title_key_of(actor_id, &why);
@@ -7962,6 +8999,18 @@ bool do_script_action(const char* params_json, std::string* response_out) {
         if (out->empty()) { refuse(w ? w : "target_not_script_addressable", field); return false; }
         return true;
     };
+    // The claimant of a claim war: by a title of his, or, a courtier with none, among the claimants of the war's title
+    auto claimant_arg = [&](int title_id) -> bool {
+        const int id = json_get_int(params_json, "claimant_id");
+        if (id <= 0) return true;
+        const char* w = nullptr;
+        s.claimant_title = primary_title_key_of(static_cast<uint32_t>(id), &w);
+        if (!s.claimant_title.empty()) return true;
+        if (title_id > 0)
+            s.court_claimant = court_claimant_of(actor_id, static_cast<uint32_t>(id), static_cast<uint32_t>(title_id), &w);
+        if (!s.court_claimant.on) { refuse(w ? w : "claimant_not_script_addressable", "claimant_id"); return false; }
+        return true;
+    };
     auto key_arg = [&](const char* field, std::string* out) -> bool {
         const char* v = json_get_string(params_json, field);
         if (!v || !st::is_ident(v)) { refuse("bad_key", field); return false; }
@@ -7969,18 +9018,34 @@ bool do_script_action(const char* params_json, std::string* response_out) {
         return true;
     };
 
+    uint32_t picked = 0;            // kSchemeWindow, kTestFact: the target's whole id
+    // The demo templates' player (P, the game's own player id): through a title he holds, or, when he holds
+    // none script resolves (a landless adventurer's x_ camp, an unlanded heir), unlanded: the templates
+    // address him as random_player (st::player_ref). Only a character that is not there is refused.
+    auto player_slot = [&](uint32_t pid) -> bool {
+        const char* w = nullptr;
+        s.player_title = primary_title_key_of(pid, &w);
+        if (!s.player_title.empty()) return true;
+        if (w && std::strcmp(w, "character_not_found") == 0) { refuse(w, "player"); return false; }
+        s.player_unlanded = true;
+        return true;
+    };
     uintptr_t council_posref = 0;   // kCouncilTask: the chosen task's seat (pin read-back)
     switch (t) {
+    case st::Template::kDeclareCheck:
     case st::Template::kDeclareWar: {
         if (!char_key("target_id", &s.target_title, true)) return false;
         if (!key_arg("cb", &s.cb)) return false;
-        if (!char_key("claimant_id", &s.claimant_title, false)) return false;
         const int tid = json_get_int(params_json, "cb_title_id");
+        if (!claimant_arg(tid)) return false;
         if (tid > 0) {
             const char* w = nullptr;
             s.war_title = title_key_of(static_cast<uint32_t>(tid), &w);
             if (s.war_title.empty()) return refuse(w ? w : "title_not_found", "cb_title_id");
         }
+        if (st::terms_closed(s.cb, acts_reopened())) return refuse("cb_terms_for_ai", "cb");
+        const int by = json_get_int(params_json, "claimant_id");
+        asked_wars.push_back({s.cb, by > 0 ? static_cast<uint32_t>(by) : 0, tid > 0 ? static_cast<uint32_t>(tid) : 0});
         break;
     }
     case st::Template::kGift:
@@ -7993,13 +9058,10 @@ bool do_script_action(const char* params_json, std::string* response_out) {
         // The task and its seat from the game's own council-task DB (as
         // set_council_task resolves them), so a key that is not a task is
         // refused here and the seat is the engine's.
-        const uintptr_t inst = safe_read_offset<uintptr_t>(ck3::globals::COUNCIL_TASK_TYPE_DB);
-        if (!inst || !is_mapped(inst)) return refuse("task_db_unavailable");
-        const uintptr_t table = safe_read<uintptr_t>(inst + CTT_TABLE_PTR);
-        const uint32_t mask = safe_read<uint32_t>(inst + CTT_MASK);
-        if (!table || !is_mapped(table) || mask == 0 || mask > 0xffff) return refuse("task_db_malformed");
         const char* seat_arg = json_get_string(params_json, "seat");
-        const auto rows = read_council_task_rows(table, mask);
+        const char* rows_why = nullptr;
+        const auto rows = read_council_task_rows(&rows_why);
+        if (rows_why) return refuse(rows_why);
         const auto pick = bridge::council_task_family::resolve(rows, task, seat_arg ? seat_arg : "");
         if (!pick.asked) return refuse("task_not_found", task);
         if (!pick.chosen) return refuse("seat_cannot_take_task", pick.asked->seat.c_str());
@@ -8095,12 +9157,170 @@ bool do_script_action(const char* params_json, std::string* response_out) {
         break;
     }
     case st::Template::kClaimPriceFacts:
+    case st::Template::kOwnStanding:
         break;   // the actor only
+    // The demo templates. The actor is the mind; the player is the bridge's own
+    // read of the game's player id, never a parameter (a letter only ever goes to
+    // the human). Runtime keys are checked by compose (is_demo_rt_key).
+    case st::Template::kDemoMark: {
+        bool on = false;
+        if (!json_get_bool_strict(params_json, "on", &on)) return refuse("bad_on", "on");
+        s.demo_on = on;
+        const char* pk = json_get_string(params_json, "persona_key");
+        if (pk && pk[0]) s.demo_persona_key = pk;
+        break;
+    }
+    case st::Template::kDemoLetter:
+    case st::Template::kDemoToast:
+    case st::Template::kDemoHerald:
+    case st::Template::kDemoVerdict: {
+        const uint32_t pid = demo_human_player_id();
+        if (pid == 0) return refuse("no_player");
+        if (!player_slot(pid)) return false;
+        const char* tk = json_get_string(params_json, "title_key");
+        const char* bk = json_get_string(params_json, "body_key");
+        if (tk) s.demo_title_key = tk;
+        if (bk) s.demo_body_key = bk;
+        // demo_letter's optional slot (0..3: that slot only); compose checks the range
+        // and refuses it on every other template.
+        if (json_has_key(params_json, "slot")) {
+            const int slot = json_get_int(params_json, "slot");
+            if (slot < 0) return refuse("bad_slot", "slot");
+            s.demo_slot = slot;
+        }
+        // demo_verdict offer=true (the ruined window) / epilogue=true (the stored account in the window);
+        // compose refuses them on every other template
+        for (const char* flag : {"offer", "epilogue"}) {
+            if (!json_has_key(params_json, flag)) continue;
+            bool v = false;
+            if (!json_get_bool_strict(params_json, flag, &v)) return refuse("bad_verdict_flag", flag);
+            (flag[0] == 'o' ? s.demo_offer : s.demo_epilogue) = v;
+        }
+        if (json_has_key(params_json, "probe")) {   // demo_letter slot=k probe=true: read only (compose checks)
+            bool probe = false;
+            if (!json_get_bool_strict(params_json, "probe", &probe)) return refuse("bad_probe", "probe");
+            s.demo_probe = probe;
+        }
+        break;
+    }
+    case st::Template::kDemoPact: {
+        const uint32_t pid = demo_human_player_id();
+        if (pid == 0) return refuse("no_player");
+        if (!player_slot(pid)) return false;
+        if (!json_has_key(params_json, "pact_no")) return refuse("bad_pact_no", "pact_no");
+        s.demo_pact_no = json_get_int(params_json, "pact_no");
+        if (json_has_key(params_json, "truce_years")) s.demo_truce_years = json_get_int(params_json, "truce_years");
+        if (json_has_key(params_json, "gold")) s.demo_gold = json_get_int(params_json, "gold");
+        if (json_has_key(params_json, "alliance")) {
+            bool al = false;
+            if (!json_get_bool_strict(params_json, "alliance", &al)) return refuse("bad_alliance", "alliance");
+            s.demo_alliance = al;
+        }
+        // the player's terms and the war's end (compose checks every range and the county's key)
+        if (json_has_key(params_json, "peace")) s.demo_peace = json_get_int(params_json, "peace");
+        if (json_has_key(params_json, "vassal")) s.demo_vassal = json_get_int(params_json, "vassal");
+        if (json_has_key(params_json, "answer")) s.demo_answer = json_get_int(params_json, "answer");
+        if (json_has_key(params_json, "county_to")) s.demo_county_to = json_get_int(params_json, "county_to");
+        if (const char* ck = json_get_string(params_json, "county")) s.demo_county = ck;
+        break;
+    }
+    case st::Template::kDemoBook: {
+        // The in-game Chronicle's counts; compose checks the ranges (bad_book_counts).
+        const uint32_t pid = demo_human_player_id();
+        if (pid == 0) return refuse("no_player");
+        if (!player_slot(pid)) return false;           // a landless player still reads his book
+        if (!json_has_key(params_json, "pages") || !json_has_key(params_json, "letters") ||
+            !json_has_key(params_json, "note"))
+            return refuse("bad_book_counts", "pages, letters and note are required");
+        s.demo_book_pages = json_get_int(params_json, "pages");
+        s.demo_book_letters = json_get_int(params_json, "letters");
+        s.demo_note_ix = json_get_int(params_json, "note");
+        break;
+    }
+    case st::Template::kDemoFlag: {
+        // One ck3demo_flag_* on the human, never on another: no character is taken. compose checks the name.
+        const uint32_t pid = demo_human_player_id();
+        if (pid == 0) return refuse("no_player");
+        if (!player_slot(pid)) return false;
+        bool on = false;
+        if (!json_get_bool_strict(params_json, "on", &on)) return refuse("bad_on", "on");
+        s.demo_on = on;
+        if (const char* f = json_get_string(params_json, "flag")) s.demo_flag = f;
+        break;
+    }
+    case st::Template::kDemoSeatPlayer: {
+        // The human is P (the game's own player id, never a parameter); the
+        // title is checked by compose (is_demo_seat_title).
+        const uint32_t pid = demo_human_player_id();
+        if (pid == 0) return refuse("no_player");
+        if (!player_slot(pid)) return false;
+        const char* st_key = json_get_string(params_json, "seat_title");
+        if (st_key) s.demo_seat_title = st_key;
+        break;
+    }
+    case st::Template::kDemoLocProbe: {
+        const char* k = json_get_string(params_json, "key");
+        if (k) s.demo_body_key = k;
+        break;
+    }
+    case st::Template::kDemoLetterText: {
+        // Native: never composed into script (compose refuses it). The reads so far (the actor, his
+        // title) decide here, before the engine is touched, as the composed templates do below.
+        if (safe_read_had_fault()) return answer_memory_access_fault("script_action", response_out);
+        return do_demo_letter_text(params_json, actor_id, response_out);
+    }
+    case st::Template::kWarCheck: {
+        // `wars`: "<casus belli>:<title id or 0>:<claimant id or 0>", comma separated. One whose title or claimant has no
+        // name here keeps its place with no casus belli, and gets no answer.
+        if (!char_key("target_id", &s.target_title, true)) return false;
+        const char* list = json_get_string(params_json, "wars");
+        if (!list || !list[0]) return refuse("wars_required", "wars");
+        std::stringstream all{std::string(list)};
+        for (std::string one; std::getline(all, one, ',');) {
+            char cb[96] = {}; unsigned title = 0, claimant = 0; int used = 0;
+            if (std::sscanf(one.c_str(), "%95[a-z0-9_]:%u:%u%n", cb, &title, &claimant, &used) != 3 ||
+                used != static_cast<int>(one.size()) || !st::is_ident(cb)) return refuse("bad_war", "wars");
+            const char* w = nullptr;
+            st::Slots::War war{cb, title ? title_key_of(title, &w) : "", claimant ? primary_title_key_of(claimant, &w) : ""};
+            if (claimant && war.claimant.empty() && title) war.court = court_claimant_of(actor_id, claimant, title, &w);
+            if ((title && war.title.empty()) || (claimant && war.claimant.empty() && !war.court.on)) war = {};
+            asked_wars.push_back({st::terms_closed(war.cb, acts_reopened()) ? "" : war.cb, claimant, title});
+            s.wars.push_back(war);
+        }
+        break;
+    }
+    case st::Template::kSchemeWindow: {
+        const char* name = json_get_string(params_json, "interaction_type");
+        const scheme_window::Scheme* const which = scheme_window::scheme_of(name ? name : "");
+        if (!which || !played::open_rule_for(which->interaction)) return refuse("scheme_closed", "interaction_type");
+        const int id = json_get_int(params_json, "target_id");
+        void* const him = id > 0 ? lookup_character(static_cast<uint32_t>(id) & 0xFFFFFF) : nullptr;
+        if (const char* no = actor_refusal(him)) return refuse(no, "target_id");
+        picked = char_get_id(him);
+        s.scheme = which->interaction;
+        const std::string changed = scheme_files_differ(*which);
+        if (!changed.empty()) return refuse("scheme_files_changed", changed.c_str());
+        break;
+    }
+#ifdef CK3_BRIDGE_DEBUG_VERBS
+    case st::Template::kTestFact: {
+        const char* name = json_get_string(params_json, "fact");
+        const test_facts::Fact* const f = test_facts::fact_of(name ? name : "");
+        if (!f) return refuse("bad_fact", "fact");
+        s.scheme = f->name;
+        if (!f->on_target) break;
+        const int id = json_get_int(params_json, "target_id");
+        void* const him = id > 0 ? lookup_character(static_cast<uint32_t>(id) & 0xFFFFFF) : nullptr;
+        if (const char* no = actor_refusal(him)) return refuse(no, "target_id");
+        picked = char_get_id(him);
+        break;
+    }
+#endif
     case st::Template::kCbPrices: {
         // The defender, the casus belli keys (`cbs`, comma separated, each a kCbPrices row:
         // compose refuses any other), and as declare_war the claimant and the war's title when given.
         if (!char_key("target_id", &s.target_title, true)) return false;
-        if (!char_key("claimant_id", &s.claimant_title, false)) return false;
+        if (!claimant_arg(json_get_int(params_json, "cb_title_id"))) return false;
         const char* list = json_get_string(params_json, "cbs");
         if (!list || !list[0]) return refuse("cbs_required", "cbs");
         std::string one_cb;
@@ -8127,11 +9347,60 @@ bool do_script_action(const char* params_json, std::string* response_out) {
     default:
         return refuse("unknown_template");
     }
+    // A declaration, and the reads that check and price one, are the ruler's own: the game takes him for a played one
+    // while the script runs, asks him a player's terms and takes a player's price (asked_as_played.h). Nothing else here
+    // is; of a ruler no session holds, nothing at all.
+    const bool war_script = t == st::Template::kDeclareWar || t == st::Template::kDeclareCheck ||
+                            t == st::Template::kWarCheck || t == st::Template::kCbPrices;
+    const uint32_t as_whom = window || picked ? (asked_as_played_ready() && on_game_thread() ? seat_ruler(char_get_id(actor)) : 0)
+                                    : war_script && act_as_played_ready(false) ? seat_ruler(char_get_id(actor)) : 0;
+    s.as_played = as_whom != 0;
+    s.played_open = acts_reopened();
     if (safe_read_had_fault()) return answer_memory_access_fault("script_action", response_out);
+    if ((window || picked) && !as_whom) return refuse("asked_as_played_unavailable");
+
+    // Each war asked for beside the game's own list for its casus belli on him, read once a casus belli. (Behind a latched
+    // scope nothing is asked: the send below is refused.) The list is read with the ruler taken for whom the check and the
+    // send below take him: its triggers ask who runs him too. One open only as a played ruler's is refused by compose().
+    if (!asked_wars.empty() && !bridge::scope_latched()) {
+        const uint32_t him = static_cast<uint32_t>(json_get_int(params_json, "target_id"));
+        std::map<std::string, ow::Offered> offers;
+        {
+            played::PlayedScope as_played(as_whom ? as_whom : played::scope_state().actor);
+            played::BridgeCall call(as_whom ? played::Where::Act : played::where_state());
+            for (auto& w : asked_wars) {
+                if (!s.as_played && st::is_played_cb(w.cb)) w.cb.clear();
+                if (!w.cb.empty() && !offers.count(w.cb)) offers[w.cb] = offered_wars_of(actor_id, him, w.cb);
+            }
+        }
+        for (size_t j = 0; j < asked_wars.size(); ++j) {
+            const auto& w = asked_wars[j];
+            if (w.cb.empty()) continue;
+            const ow::Answer a = ow::is_offered(offers[w.cb], actor_id, w.claimant, w.title);
+            if (t == st::Template::kWarCheck) {
+                if (a == ow::Answer::kUnread) s.wars[j] = {};
+                else s.wars[j].offered = a == ow::Answer::kYes;
+            } else if (a != ow::Answer::kYes) {
+                return refuse(a == ow::Answer::kNo ? "war_not_offered" : "war_offers_unread", "cb_title_id");
+            }
+        }
+    }
+
+    // How long it takes and the scheme it ends, by the functions the game's own window calls.
+    bridge::SchemeBefore before;
+    if (window) {
+        played::PlayedScope as_played(as_whom);
+        played::BridgeCall call(played::Where::Act);
+        const scheme_window::Scheme* const which = scheme_window::scheme_of(s.scheme);
+        const char* const unread = bridge::scheme_before_start(bridge::scheme_type_by_name(which ? which->type : ""), actor,
+                                                               lookup_character(picked & 0xFFFFFF), &before);
+        if (unread) ADLOG("scheme_window: %s: how long and which scheme ends not read: %s\n", s.scheme.c_str(), unread);
+    }
 
     char tok[32];
     snprintf(tok, sizeof(tok), "%s%u", st::kTokenPrefix, g_script_token.fetch_add(1) + 1);
     s.token = tok;
+    st::g_price_source.store(&price_of_the_files, std::memory_order_release);
     const st::Composed c = st::compose(t, s);
     if (!c.ok) return refuse(c.why.c_str());
 
@@ -8154,6 +9423,16 @@ bool do_script_action(const char* params_json, std::string* response_out) {
     cmd.args = args; cmd.arg_count = 1;
     cc::Result result;
 
+    // Declared before the sigsetjmp, so a fault's jump leaves it to end at the return.
+    played::PlayedScope as_played(as_whom ? as_whom : played::scope_state().actor);
+    played::BridgeCall call(as_whom ? played::Where::Act : played::where_state());
+    played::PickScope pick(picked);
+    if (!game_state_free()) return refuse("game_state_busy", "the game's main thread holds the game state; nothing was called");
+    // The game's guard first and given back last (game_state_hold.h): the fake scope lives only inside, where the
+    // main thread pushes none of its own. Taken before the watchdog on purpose: a jump out of a half-taken guard
+    // would keep the engine's mutex for good, and a frame that began since the wait above ends by itself.
+    bridge::GameStateHold hold = game_state_hold();
+    hold.take("ck3_bridge:script_action");
     uint64_t saved_rng = 0;
     const bool rng_armed = arm_fake_random_scope(&saved_rng);
     const auto t0 = std::chrono::steady_clock::now();
@@ -8162,7 +9441,10 @@ bool do_script_action(const char* params_json, std::string* response_out) {
     int jsig = sigsetjmp(g_recovery_point, 1);
     if (jsig != 0) {
         if (rng_armed) restore_fake_random_scope(saved_rng);
+        const bool gave_back = hold.release();
         g_in_protected_region = false; watchdog_disarm();
+        log_stuck_at(tok);
+        if (gave_back) ADLOG("%s: the game state held for the call was given back\n", tok);
         // A jump out of the effect is never silent. Which
         // engine game-state mutexes does this thread still own? A jump inside
         // the engine's game-state lock (FUN_076fbc00 takes the acquisition
@@ -8184,6 +9466,7 @@ bool do_script_action(const char* params_json, std::string* response_out) {
     handler(&result, &cmd);
     bridge::g_sact_returned.fetch_add(1, std::memory_order_relaxed);
     if (rng_armed) restore_fake_random_scope(saved_rng);
+    hold.release();
     g_in_protected_region = false; watchdog_disarm();
     const long long us = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - t0).count();
@@ -8209,7 +9492,11 @@ bool do_script_action(const char* params_json, std::string* response_out) {
     // log says so (action_log_row.h: read_only -> verdict "read").
     const bool read_only = (t == st::Template::kEndWar && s.peace_terms.empty()) ||
                            (t == st::Template::kActivity && !s.activity_host && !s.activity_leave) ||
-                           t == st::Template::kClaimPriceFacts || t == st::Template::kCbPrices;
+                           t == st::Template::kClaimPriceFacts || t == st::Template::kCbPrices ||
+                           t == st::Template::kDemoLocProbe ||
+                           (t == st::Template::kDemoLetter && s.demo_probe) ||
+                           t == st::Template::kDeclareCheck || t == st::Template::kWarCheck ||
+                           t == st::Template::kOwnStanding || window;
     const auto errs = st::console_effect_errors(read_from(logs.error, err0));
     ADLOG("script_action: %s returned %d guard=%s errors=%zu us=%lld\n", tok, ran ? 1 : 0,
           st::marker_name(m), errs.size(), us);
@@ -8252,6 +9539,26 @@ bool do_script_action(const char* params_json, std::string* response_out) {
         r.end_array();
         if (!s.peace_terms.empty()) { r.key("terms"); r.value_string(s.peace_terms.c_str()); }
         r.key("read_only"); r.value_bool(read_only);
+        if (war_script && s.played_open) { r.key("as_played"); r.value_bool(s.as_played); }
+        if (window || picked) {
+            // whom the script was told to take for the target, and how often it was: once, or nothing it says counts
+            r.key("target_id"); r.value_uint(picked & 0xFFFFFF);
+            r.key("picked"); r.value_uint(pick.now().yes);
+            r.key("asked_of"); r.value_uint(pick.now().asked);
+        }
+        if (window) {   // a key that is not there was not read
+            if (before.days > 0) { r.key("phase_days"); r.value_int(before.days); }   // for a test beside the running scheme's
+            if (!before.takes.empty()) { r.key("takes"); r.value_string(before.takes.c_str(), before.takes.size()); }
+            if (before.replaces == bridge::SchemeBefore::kNone) { r.key("replaces"); r.value_null(); }
+            if (before.replaces == bridge::SchemeBefore::kOne) {
+                r.key("replaces"); r.begin_object();
+                r.key("scheme_id"); r.value_uint(before.scheme_id);
+                r.key("type"); r.value_string(before.type.c_str(), before.type.size());
+                if (before.target_id) { r.key("target_id"); r.value_uint(before.target_id); }
+                if (!before.target_name.empty()) { r.key("target_name"); r.value_string(before.target_name.c_str(), before.target_name.size()); }
+                r.end_object();
+            }
+        }
         emit_errors(r, errs);
         r.key("logs_found"); r.value_bool(!logs.debug.empty() && !logs.error.empty());
         emit_log_channel(r, read_log_channel());
@@ -8264,6 +9571,13 @@ bool do_script_action(const char* params_json, std::string* response_out) {
         r.key("elapsed_us"); r.value_int(us);
         if (t == st::Template::kProposalList || t == st::Template::kProposalAnswer)
             emit_proposal_window(r, t == st::Template::kProposalList, st::proposal_window(dbg_text, s.token));
+        if (t == st::Template::kDemoLocProbe) {
+            const st::DemoWindow w = st::demo_window(dbg_text, s.token);
+            r.key("window_complete"); r.value_bool(w.complete);
+            r.key("lines"); r.begin_array();
+            for (const auto& l : w.lines) r.value_string(l.c_str(), l.size());
+            r.end_array();
+        }
         if (!ran) { r.key("reason"); r.value_string("effect_handler_refused"); }
         r.end_object();
         *response_out = r.take();
@@ -8657,7 +9971,7 @@ static uintptr_t culture_lookup_by_key(const std::string& key) {
             table + ck3::hash_map::ENTRY_HEADER_SIZE + (uintptr_t)idx * ck3::hash_map::ENTRY_STRIDE);
         if (!entry || !is_mapped(entry)) continue;
         if ((safe_read<uint32_t>(entry + ck3::hash_map::ENTRY_KEY_REF) & 0xFFFFFF) != idx) continue;
-        std::string k = ad_read_std_string(entry + culture::SCRIPT_KEY);
+        std::string k = culture_script_key(entry);
         if (k == key) return entry;
     }
     return 0;
@@ -8749,11 +10063,11 @@ bool do_set_character_culture(const char* params_json, std::string* response_out
     }
     uint32_t target_culture_id = safe_read<uint32_t>(target_culture_obj + culture::ID) & 0xFFFFFF;
     if (culture_key.empty())
-        culture_key = ad_read_std_string(target_culture_obj + culture::SCRIPT_KEY);
+        culture_key = culture_script_key(target_culture_obj);
 
     uint32_t cur_culture_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::CULTURE_ID_DIRECT) & 0xFFFFFF;
     std::string cur_culture_key;
-    if (uintptr_t cc = culture_lookup_by_id(cur_culture_id)) cur_culture_key = ad_read_std_string(cc + culture::SCRIPT_KEY);
+    if (uintptr_t cc = culture_lookup_by_id(cur_culture_id)) cur_culture_key = culture_script_key(cc);
     ADLOG("set_character_culture: ENTER actor=%p cur_culture=%u('%s') -> %u('%s')\n",
           actor, cur_culture_id, cur_culture_key.c_str(), target_culture_id, culture_key.c_str());
 
@@ -8808,7 +10122,7 @@ bool do_set_character_culture(const char* params_json, std::string* response_out
     uint32_t new_culture_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::CULTURE_ID_DIRECT) & 0xFFFFFF;
     bool applied = (new_culture_id == target_culture_id);
     std::string new_culture_key;
-    if (uintptr_t nc = culture_lookup_by_id(new_culture_id)) new_culture_key = ad_read_std_string(nc + culture::SCRIPT_KEY);
+    if (uintptr_t nc = culture_lookup_by_id(new_culture_id)) new_culture_key = culture_script_key(nc);
     ADLOG("set_character_culture: SET_CULTURE returned; readback culture_id=%u('%s') applied=%d\n",
           new_culture_id, new_culture_key.c_str(), applied ? 1 : 0);
 
@@ -8903,6 +10217,9 @@ bool do_set_title_law(const char* params_json, std::string* response_out) {
     alignas(16) uint8_t cmd[0x40];
     memset(cmd, 0, sizeof(cmd));
     std::string why;              // the engine's refusal text (IsValid's out-string)
+#if defined(_WIN32)
+    bridge::EngineString words;
+#endif
     volatile bool valid = false, queued = false, crashed = false;   // survive the longjmp
     void* clone = nullptr;
 
@@ -8916,13 +10233,23 @@ bool do_set_title_law(const char* params_json, std::string* response_out) {
         try {
             ctor(cmd, full_tid, full_aid, law_obj);
             void** vt = *reinterpret_cast<void***>(cmd);
+#if defined(_WIN32)   // one destructor there: each slot one lower; the clone is a member function (this, out)
+            valid = reinterpret_cast<bridge::EngineBoolFn<void*, void*>>(vt[ck3::add_title_law_cmd::VT_IS_VALID - 1])(
+                cmd, words.engine_out());
+            why = words.engine_words(bridge::kMaxGameStringLen);
+#else
             auto is_valid = reinterpret_cast<uint64_t (*)(void*, std::string*)>(
                 vt[ck3::add_title_law_cmd::VT_IS_VALID]);
             valid = (is_valid(cmd, &why) & 0xFF) != 0;
+#endif
             if (valid) {
+#if defined(_WIN32)
+                reinterpret_cast<void** (*)(void*, void**)>(vt[ck3::add_title_law_cmd::VT_CLONE - 1])(cmd, &clone);
+#else
                 auto clone_fn = reinterpret_cast<void* (*)(void**, void*)>(
                     vt[ck3::add_title_law_cmd::VT_CLONE]);
                 clone_fn(&clone, cmd);
+#endif
                 dispatch(reinterpret_cast<void*>(g_base_addr + ck3::globals::COMMAND_DISPATCH_MGR),
                          &clone, 0xe, 0);
                 if (clone) {   // the queue did not take it
@@ -8952,8 +10279,8 @@ bool do_set_title_law(const char* params_json, std::string* response_out) {
     // pass; the law itself reads back from query_title_succession.title_laws.
     static std::atomic<uint32_t> s_title_law_seq{0};
     char rid_buf[64];
-    snprintf(rid_buf, sizeof(rid_buf), "stlaw_%u_%lu_%u", full_aid & 0xFFFFFF,
-             (unsigned long)g_tick_id.load(std::memory_order_relaxed),
+    snprintf(rid_buf, sizeof(rid_buf), "stlaw_%u_%" PRIu64 "_%u", full_aid & 0xFFFFFF,
+             (uint64_t)g_tick_id.load(std::memory_order_relaxed),
              s_title_law_seq.fetch_add(1, std::memory_order_relaxed));
     const std::string request_id(rid_buf);
     {

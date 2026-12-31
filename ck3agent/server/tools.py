@@ -11,6 +11,11 @@ Entry points:
   - QUERY_DOMAINS, DISCOVER_WHATS, ACTION_CLASSES — the vocabularies the tool
     schemas advertise.
 """
+import re
+
+import ai_terms
+
+import reopened
 
 
 # ---------------------------------------------------------------------------
@@ -19,6 +24,8 @@ Entry points:
 
 # Maps query domain string to (bridge_action, param_builder_fn)
 # param_builder_fn takes the tool input dict and returns bridge params dict
+#: What the character list is sorted by and only its full rows carry
+SHOWN_IN_FULL_ROWS = ("age", "diplomacy", "martial", "stewardship", "intrigue", "learning", "prowess")
 QUERY_DOMAIN_MAP = {
     # character: + house_id/dynasty_id (numeric) + kin flags relative to the controlled
     # ruler — is_kin, same_house, same_dynasty, relation (self|child|parent|spouse|
@@ -30,13 +37,13 @@ QUERY_DOMAIN_MAP = {
     # bounded top-N. filter ∈ all|alive|dead|ruler|independent|ai_controlled;
     # sort ∈ military|gold|realm_size|tier|age|<skill>. The first real way to find
     # strong independent rulers (e.g. marriage-alliance prospects) by name+stats.
-    "characters":           ("search_characters",          lambda p: {"filter": p.get("filter") or "alive", "sort": p.get("sort") or "military", "sort_order": p.get("sort_order") or "desc", "max_results": p.get("max_results") or CHARACTERS_DEFAULT_ROWS, **({"court_of": p["court_of"]} if p.get("court_of") else {}), **({"female": p["female"]} if "female" in p else {}), **({"verbose": p["verbose"]} if "verbose" in p else {})}),
+    "characters":           ("search_characters",          lambda p: {"filter": p.get("filter") or "alive", "sort": p.get("sort") or "military", "sort_order": p.get("sort_order") or "desc", "max_results": p.get("max_results") or CHARACTERS_DEFAULT_ROWS, **({"court_of": p["court_of"]} if p.get("court_of") else {}), **({"female": p["female"]} if "female" in p else {}), **({"verbose": p["verbose"]} if "verbose" in p else {}), **({"verbose": True} if p.get("sort") in SHOWN_IN_FULL_ROWS else {})}),
     # §1a (re_heir_education_RE.md): per-child/heir education-focus read. education_focus
     # + education_focus_skill are REAL; guardian_id/_martial are always null (no read
     # locates a ward's guardian, re_heir_guardian_RE.md §1b).
     "heir_education":        ("query_heir_education",        lambda p: {"character_id": p.get("character_id", 0)}),
     # Marriage-market browser — landed unmarried rulers in diplomatic range
-    # of character_id, top-N by `sort` (military default), annotated age/distance.
+    # of character_id, top-N by `sort` (military default), annotated with their age.
     # The precise "who can I marry" surface (vs the generic `characters` browser).
     # Pass require_in_range=0 (via max_results/sort params path) to browse globally.
     "marriage_candidates":  ("query_marriage_candidates",  lambda p: {"character_id": p.get("character_id", 0), "sort": p.get("sort") or "military", "max_results": p.get("max_results") or MARRIAGE_DEFAULT_ROWS, "skip_republics": 1, "include_courtiers": 1, "kin_only": 1, **({"require_in_range": p["require_in_range"]} if "require_in_range" in p else {})}),
@@ -68,7 +75,7 @@ QUERY_DOMAIN_MAP = {
     # duchy under that title anywhere on the map (in_toward=true, listed first). Each
     # remaining county carries holder + is_kin/is_allied/is_independent, the INDEPENDENT
     # top liege (holder_top_liege_id), conquerable_now (the engine's county_conquest_cb
-    # check for the top candidates), engine_valid_cbs (every other CB the engine accepts
+    # check for the top candidates, null with not_asked for the rest), engine_valid_cbs (every other CB the engine accepts
     # against that holder) and a `declare` block for declare_war.
     "conquest_targets":     ("query_conquest_targets",     lambda p: {"character_id": p.get("character_id", 0), **({"toward_title_id": p["title_id"]} if p.get("title_id") else {})}),
     "claims":               ("query_claims",               lambda p: {"character_id": p.get("character_id", 0), "include_vassals": p.get("include_vassals", False), **({"verbose": p["verbose"]} if "verbose" in p else {})}),
@@ -96,7 +103,7 @@ QUERY_DOMAIN_MAP = {
     # map_graph: the baked map-graph window (ck3map.bin via ck3mapgen). Static topology
     # + de-jure + terrain, live overlay (holder/faith/culture/dev/control), serialized to
     # a sigil text block in data.text. scope=realm|target|explicit; BFS to `hops`, capped
-    # by max_nodes; detail=brief drops distances + the live overlay for wide overviews.
+    # by max_nodes; detail=brief drops the live overlay for wide overviews.
     # Self-disables ({"error":"map_artifact_missing"}) when the artifact is absent.
     # Query's scoping arguments (scope, hops, max_nodes, target_county(_key), counties) moved
     # behind inspect(subject="map"), which reads the region it names (map_view.py); query reads the
@@ -111,13 +118,6 @@ QUERY_DOMAIN_MAP = {
     "titles":               ("query_title_hierarchy",      lambda p: {"title_id": p.get("title_id", 0), "character_id": p.get("character_id", 0)}),
     "de_jure":              ("query_de_jure",              lambda p: {"title_id": p.get("title_id", 0), "character_id": p.get("character_id", 0)}),
     "council":              ("query_council",              lambda p: {"character_id": p.get("character_id", 0), **({"verbose": p["verbose"]} if "verbose" in p else {})}),
-    # Read-only enumeration of a character's MEMORIES (CCharacterMemory pool):
-    # per-memory ref_id/index/generation, owner_id, primary participant (id+name),
-    # participant_count, and creation/end dates (raw + formatted "YYYY.MM.DD").
-    # The memory TYPE NAME and per-participant {char,role} decode are
-    # unresolvable on this build (type=null) — see re_character_memories.md open
-    # questions. character_id defaults to controlled.
-    "memories":             ("query_character_memories",   lambda p: {"character_id": p.get("character_id", 0)}),
     "election":             ("query_election_state",       lambda p: {"title_id": p.get("title_id", 0), "character_id": p.get("character_id", 0)}),
     "laws":                 ("query_realm_laws",           lambda p: {"character_id": p.get("character_id", 0)}),
     "law_groups":           ("query_law_groups",           lambda p: {}),
@@ -132,7 +132,7 @@ QUERY_DOMAIN_MAP = {
     # realm changes. Pure native read: title_id and limit.
     "title_history":        ("query_title_history",        lambda p: {"title_id": p.get("title_id", 0), **({"limit": p["limit"]} if p.get("limit") else {})}),
     # plotting: title-centric succession — current holder + succession LAW + the
-    # ORDERED heir line (who inherits next, and after) + designated heir; for elective
+    # ORDERED heir line (who inherits next, and after); for elective
     # titles call domain="election" for vote tallies. Params: title_id.
     "title_succession":     ("query_title_succession",     lambda p: {"title_id": p.get("title_id", 0)}),
     # Per-modifier breakdown of why target's opinion of actor is what it
@@ -267,6 +267,7 @@ def resolve_act(params: dict) -> tuple[str, dict] | None:
         return "send_decision", {
             "decision_type": params.get("decision_type", ""),
             "character_id": actor_id,
+            **({"option": params["option"]} if params.get("option") and reopened.on(reopened.ACTS) else {}),
         }
     elif act_type == "law":
         # Per-TITLE law (a title's succession law, e.g. feudal_elective_succession_law on
@@ -288,49 +289,11 @@ def resolve_act(params: dict) -> tuple[str, dict] | None:
             "law_name": params.get("law_name", ""),
             "actor_id": actor_id,
         }
-    elif act_type == "faith":
-        # Faith mutation on the ACTOR. Two modes:
-        #   - convert (params has "faith" or "faith_id"): CONVERT the actor's OWN
-        #     faith to the named faith (e.g. faith="catholic"). Routes to the
-        #     engine setter SetFaithOnCharacter (SET_FAITH) — a real conversion
-        #     with on_faith_conversion + recalc side effects, NOT a memory poke.
-        #     This is THE convert-own-faith lever (e.g. Norse k_danelaw → Catholic
-        #     to stop being holy-warred). Voluntary self-conversion is auto_accept
-        #     in CK3; honor the in-game is_shown checks yourself (must differ from
-        #     current faith; landed). Pass faith by KEY (faith="catholic") or
-        #     faith_id (int). Works paused or running.
-        #   - doctrine (default): swap/add one doctrine/tenet on the actor's
-        #     CURRENT faith by key (e.g. "doctrine_theocracy"). Native
-        #     FAITH_ADD_DOCTRINE (validated + group-limit-checked). ADD-only (v1).
-        if params.get("faith") or params.get("faith_id"):
-            args = {"actor_id": actor_id}
-            if params.get("faith"):
-                args["faith"] = params.get("faith")
-            if params.get("faith_id"):
-                args["faith_id"] = params.get("faith_id")
-            return "set_character_faith", args
-        return "set_doctrine", {
-            "actor_id": actor_id,
-            "doctrine": params.get("doctrine", ""),
-        }
-    elif act_type == "culture":
-        # CONVERT the actor's OWN culture to the named culture (e.g.
-        # culture="english" or "anglo_saxon"). Routes to the engine setter
-        # SetCultureOnCharacter (SET_CULTURE) — a real conversion with full
-        # culture/heritage/innovation recalc, NOT a memory poke. THE
-        # convert-own-culture lever: e_britannia's can_create is CULTURE-GATED
-        # (needs heritage_west_germanic: english/anglo_saxon — or goidelic/
-        # brythonic). A NORSE (north_germanic) Halfdan-line ruler can form
-        # e_britannia by NEITHER path, so convert culture to "english"/
-        # "anglo_saxon" FIRST (after holding English land). Pass culture by
-        # script KEY (culture="english") or culture_id (int). Works paused or running.
-        # Returns previous_culture/current_culture for verification.
-        args = {"actor_id": actor_id}
-        if params.get("culture"):
-            args["culture"] = params.get("culture")
-        if params.get("culture_id"):
-            args["culture_id"] = params.get("culture_id")
-        return "set_character_culture", args
+    elif act_type in ("faith", "culture"):
+        # Player parity: the faith / doctrine / culture SETTERS (set_character_faith, set_doctrine,
+        # set_character_culture) had no cost and no gate; no caller of resolve_act sends them.
+        # redesign.PARITY_RETIRED_INTENTS answers the old intents with the game's own route.
+        return None
     elif act_type == "lifestyle":
         # With a perk, the ruler spends one of his own points on it through the game's
         # check (CAddLifestylePerkCommand, bridge unlock_perk); without, the focus as before.
@@ -351,6 +314,7 @@ def resolve_act(params: dict) -> tuple[str, dict] | None:
         # query(domain="heir_education", character_id=<child>).education_focus.
         return "set_education_focus", {
             "actor_id": actor_id,
+            **({"child_id": params.get("child_id") or 0} if reopened.on(reopened.ACTS) else {}),
             "focus": params.get("focus", ""),
         }
     elif act_type == "building":
@@ -382,6 +346,8 @@ def resolve_act(params: dict) -> tuple[str, dict] | None:
         # the task silently landed on its own seat).
         if params.get("seat"):
             out["seat"] = str(params.get("seat"))
+        if params.get("target_character_id"):               # a task on another ruler's court
+            out["target_character_id"] = params["target_character_id"]
         return "set_council_task", out
     elif act_type == "maa":
         # Men-at-arms control (the doomstack engine). action ∈ recruit|station|unstation.
@@ -491,6 +457,8 @@ def resolve_act(params: dict) -> tuple[str, dict] | None:
                 "actor_id": actor_id,
                 "action": "cancel",
                 "scheme_id": params.get("scheme_id", 0),
+                # answered by the server, which takes it off before anything is sent
+                **({"check": True} if params.get("check") is True else {}),
             }
         return "scheme_action", {
             "actor_id": actor_id,
@@ -499,243 +467,6 @@ def resolve_act(params: dict) -> tuple[str, dict] | None:
             "scheme": params.get("scheme") or "",
         }
     return None
-
-
-# ---------------------------------------------------------------------------
-# Decision why-blocked clause-checker (the SAFE legibility surface)
-# ---------------------------------------------------------------------------
-# The engine's per-clause decision eval (discover what="decisions_annotated")
-# HANGS the whole game (the engine masks SIGALRM in the trigger-eval critical
-# section — re/findings/re_decision_eval_hang.md / memory decision-eval-freezes-game),
-# so it is disabled by default. The agent therefore could never SEE which
-# is_valid clause of negotiate_the_danelaw was failing — attempt-9 spent ~15
-# game-years guessing the unmet "2 completely-controlled English duchies"
-# clause (re/findings/re_shield_robustness.md, the (D) LEGIBILITY co-factor).
-#
-# This checker derives the SHIELD-decision gates from CHEAP STRUCTURAL READS
-# (the primary title's tier, the liege chain's top, the war count, prison, per-duchy
-# de-jure control; prestige_level and the tribal era no read carries: unmeasured) — the SAME approach observe's `mint_requirements` uses — WITHOUT
-# the hanging engine eval. It is additive, crash-safe, and works PAUSED (pure
-# reads). It does not REPLACE the engine verdict (do(intent='take_decision') still routes
-# through AI_TRY_DECISION_CORE); it tells the agent WHICH clause to fix first.
-
-# title-key constant: the kingdom whose de-jure duchies the danelaw gate counts.
-_DANELAW_KINGDOM_KEY = "k_england"
-
-# Per-decision static gate definitions (game-file verified — see
-# re/findings/re_shield_robustness.md "The exact gate" + britannia-campaign.md STAGE A).
-# Each clause carries a human label, the game requirement, and a fix hint. The
-# checker fills pass/fail + measured values from structural reads.
-_SHIELD_DECISION_GATES = {
-    "negotiate_the_danelaw_decision": {
-        "kingdom": "k_danelaw",
-        "prestige_level_min": 2,   # medium_prestige_level = 1000 prestige
-        "needs_era_tribal": True,
-        "needs_duchies": 2,        # 2 completely-controlled k_england duchy TITLES
-    },
-    "found_kingdom_decision": {
-        "kingdom": None,           # mints a CUSTOM kingdom — no specific de-jure parent
-        "prestige_level_min": 3,   # high_prestige_level = 2000 prestige
-        "needs_era_tribal": False, # era-INDEPENDENT salvage (Fallback A)
-        "needs_duchies": 3,        # 3 held duchies OR sub_realm_size >= 30
-        "gold_cost": 300, "piety_cost": 200, "prestige_cost": 500,
-    },
-}
-
-SHIELD_DECISIONS = tuple(_SHIELD_DECISION_GATES.keys())
-
-
-def _clause(key: str, label: str, ok, *, requirement: str,
-            measured=None, fix: str = "", unmeasured: str = "") -> dict:
-    """One decision-gate clause verdict. `ok` is True or False when the reads
-    established it; a clause no read can establish is UNMEASURED: pass None and
-    `unmeasured` says why, never a pass by default."""
-    if unmeasured:
-        c = {"clause": key, "label": label, "pass": None, "requirement": requirement,
-             "unmeasured": unmeasured}
-    else:
-        c = {"clause": key, "label": label, "pass": bool(ok), "requirement": requirement}
-    if measured is not None:
-        c["measured"] = measured
-    if (unmeasured or not ok) and fix:
-        c["fix"] = fix
-    return c
-
-
-def shield_decision_why_blocked(decision: str, *, realm: dict, character: dict,
-                                duchy_control: dict | None = None) -> dict:
-    """Compute per-clause pass/fail for a SHIELD decision from structural reads.
-
-    Inputs are raw bridge query results (any may be {} / None — degrades safely),
-    read only by keys the bridge writes (query_handlers.cpp):
-      realm        — query_realm      (title_tier: the primary title's tier;
-                                       war_count)
-      character    — query_character  (id, top_liege_id, ruler_tier, prestige,
-                                       is_imprisoned)
-      duchy_control— optional pre-computed {complete_duchies, candidate_duchies,
-                     unmeasured_duchies} for the kingdom (each a list of
-                     {title_id,key,held,total}; an unmeasured row carries the reason).
-    A clause no read establishes is UNMEASURED (pass None, with the reason):
-    prestige_level and the tribal era (government, culture era) are in neither
-    reply, duchy control when duchy_control is absent, and duchy control short of
-    the count while a held duchy did not read back.
-
-    Returns {decision, gate, clauses[], blocking[], unmeasured[],
-    all_structural_pass, note}. NEVER raises — every read is defensive. This is a
-    HINT surface; the engine's AI_TRY_DECISION_CORE remains the authority.
-    """
-    gate = _SHIELD_DECISION_GATES.get(decision)
-    if gate is None:
-        return {"decision": decision, "supported": False,
-                "note": "no structural gate model — supported: "
-                        + ", ".join(SHIELD_DECISIONS)}
-
-    realm = realm if isinstance(realm, dict) else {}
-    character = character if isinstance(character, dict) else {}
-
-    def _int(v):
-        return v if isinstance(v, int) and not isinstance(v, bool) else None
-
-    clauses: list[dict] = []
-
-    # Tier: highest held title must be <= DUKE (tier 3). A king/emperor is
-    # ineligible (forming the kingdom is the TERMINAL act, not a precondition).
-    # The primary title's tier (1 barony .. 5 empire): query_realm title_tier, else
-    # query_character ruler_tier (the same TITLE_TYPE_TIER read, build_char_profile).
-    # query_realm's own ruler_tier is title_realm+0x1D4, another scale (7=empire).
-    prim_tier = _int(realm.get("title_tier"))
-    if prim_tier is None:
-        prim_tier = _int(character.get("ruler_tier"))
-    clauses.append(_clause(
-        "highest_title_le_duke", "highest held title <= duke (tier 3)",
-        prim_tier is not None and 0 < prim_tier <= 3,
-        requirement="primary title tier <= 3 (already a KING -> ineligible)",
-        measured={"primary_title_tier": prim_tier},
-        fix="you already hold a kingdom; this shield is done",
-        unmeasured="" if prim_tier is not None else
-        "neither query_realm title_tier nor query_character ruler_tier came back"))
-
-    # Independent: top_liege == self. query_character's top_liege_id is the
-    # independent ruler at the head of the liege chain (an independent ruler's own
-    # id; 0 when the walk could not be made, build_char_profile).
-    me = _int(character.get("id"))
-    top = _int(character.get("top_liege_id"))
-    indep_read = bool(me) and bool(top)
-    clauses.append(_clause(
-        "independent", "independent (top_liege = self)",
-        indep_read and top == me,
-        requirement="top_liege == self",
-        measured={"character_id": me, "top_liege_id": top},
-        fix="you are a vassal — only an independent ruler can form a kingdom",
-        unmeasured="" if indep_read else
-        "query_character carried no id / top_liege_id (0 = the liege walk failed)"))
-
-    # At peace. query_realm war_count (the realm's war array, do_query_realm).
-    wc = _int(realm.get("war_count"))
-    clauses.append(_clause(
-        "at_peace", "at peace (is_at_war = no)", wc == 0,
-        requirement="is_at_war == false",
-        measured={"war_count": wc},
-        fix="go to peace first: end or white-peace your active wars",
-        unmeasured="" if wc is not None else "query_realm carried no war_count"))
-
-    # not imprisoned (showing-failure gate). query_character is_imprisoned.
-    imp = character.get("is_imprisoned")
-    clauses.append(_clause(
-        "not_imprisoned", "not imprisoned", imp is False,
-        requirement="imprisoned == false",
-        measured={"is_imprisoned": imp},
-        unmeasured="" if isinstance(imp, bool) else
-        "query_character carried no is_imprisoned"))
-
-    # prestige_level. No reply carries a character's prestige level (only the
-    # spendable prestige), so the clause is unmeasured; prestige is shown beside it.
-    need_plvl = gate["prestige_level_min"]
-    clauses.append(_clause(
-        "prestige_level", f"prestige_level >= {need_plvl}",
-        None,
-        requirement=f"prestige_level >= {need_plvl} "
-                    f"({'1000' if need_plvl == 2 else '2000'} prestige)",
-        measured={"prestige": character.get("prestige")},
-        fix="bank prestige (GHA + create_title + conquests pump it); do not "
-            "stress-break (a break dumps prestige)",
-        unmeasured="no bridge reply carries a character's prestige level; the "
-                   "engine's refusal names it"))
-
-    # Tribal era (one-way timer) — only for negotiate_the_danelaw. Neither
-    # query_character nor query_realm carries the government or the culture's era.
-    if gate["needs_era_tribal"]:
-        clauses.append(_clause(
-            "tribal_era", "culture still in TRIBAL era (one-way timer)",
-            None,
-            requirement="government == tribal AND culture era < early_medieval",
-            fix="if feudal/era-advanced use found_kingdom_decision (Fallback A) instead",
-            unmeasured="neither query_character nor query_realm carries the government "
-                       "or the culture's era"))
-
-    # 2 (or 3) completely-controlled k_england duchy TITLES.
-    need_duchies = gate["needs_duchies"]
-    if duchy_control is not None and isinstance(duchy_control, dict):
-        complete = duchy_control.get("complete_duchies") or []
-        candidates = duchy_control.get("candidate_duchies") or []
-        unread = duchy_control.get("unmeasured_duchies") or []
-        n_complete = len(complete)
-        # A held duchy that could not be read (its kingdom or its meter) may be a
-        # complete one: short of the count with such a duchy is UNMEASURED, not a fail.
-        duchy_ok = True if n_complete >= need_duchies else (None if unread else False)
-        clauses.append(_clause(
-            "controlled_duchies",
-            f"control {need_duchies} {gate['kingdom'] or 'held'} duchy titles "
-            "(every de-jure county, vassal control counts)",
-            duchy_ok,
-            requirement=f"count >= {need_duchies} completely-controlled duchy "
-                        f"titles de-jure-above = {gate['kingdom'] or '(any)'}",
-            measured={"complete": n_complete, "need": need_duchies,
-                      "complete_duchies": complete,
-                      "incomplete_candidates": candidates,
-                      "unmeasured_duchies": unread},
-            fix="THE usual blocker: complete one more duchy. A duchy you control by "
-                "VASSAL satisfies this gate but to MINT its TITLE create_title needs "
-                "a de-jure county in PERSONAL demesne. Re-conquer any lost duchy "
-                "county FAST (a mid-build loss breaks this gate).",
-            unmeasured="" if duchy_ok is not None else
-            f"{len(unread)} held duchy title(s) did not read back (kingdom or meter)"))
-    else:
-        clauses.append(_clause(
-            "controlled_duchies",
-            f"control {need_duchies} duchy titles (UNMEASURED)",
-            None,
-            requirement=f"count >= {need_duchies} completely-controlled duchy titles",
-            measured={"need": need_duchies, "note": "duchy control not enumerated "
-                      "in this call — pass duchy_control or read query(domain='titles') "
-                      "+ per-duchy query(domain='de_jure')"},
-            unmeasured="duchy control was not enumerated in this call"))
-
-    blocking = [c["clause"] for c in clauses if c["pass"] is False]
-    unmeasured = [c["clause"] for c in clauses if c["pass"] is None]
-    all_pass = not blocking and not unmeasured
-    if blocking:
-        note = "fix the BLOCKING clause(s) before firing the decision; do not spam-retry"
-    elif unmeasured:
-        note = ("no measured clause blocks; the UNMEASURED ones ("
-                + ", ".join(unmeasured) + ") no read here can establish — if "
-                "do(intent='take_decision') returns vtable_validation_failed, one of them "
-                "or a negotiation rejection (british_isles.1011) is the cause")
-    else:
-        note = ("all STRUCTURAL clauses pass — if do(intent='take_decision') still returns "
-                "vtable_validation_failed, a negotiation rejection (british_isles.1011) "
-                "is the cause; re-fire next peace window")
-    return {
-        "decision": decision,
-        "kingdom": gate.get("kingdom"),
-        "gate": "negotiate_the_danelaw / found_kingdom shield gate (structural model)",
-        "clauses": clauses,
-        "blocking": blocking,
-        "unmeasured": unmeasured,
-        "all_structural_pass": all_pass,
-        "is_structural_hint": True,
-        "note": note,
-    }
 
 
 #: discover(what=...) values served by mcp_server.discover itself (not resolve_discover).
@@ -785,24 +516,24 @@ QUERY_REPLY_KB = 8
 #: remaining_counties row and on a duchy row (bridge/src/query_handlers.cpp, the
 #: r.key lines inside `r.key("duchies")`; test_conquest_targets_size reads them off
 #: the emitter). The county list lacked is_kin,
-#: already_at_war_opposing and holder_top_liege_unresolved/_independent, which the
+#: already_at_war_opposing and holder_top_liege_unresolved, which the
 #: lean row shows when set, so "full" dropped the kin flag.
 _CONQUEST_COUNTY_KEYS = ("county_id", "county_key", "county_name", "holder_id", "holder_name",
-                         "holder_top_liege_id", "holder_top_liege_independent",
+                         "holder_top_liege_id", "war_target_id",
                          "holder_top_liege_unresolved", "is_independent", "is_kin", "is_allied",
                          "is_truced", "already_at_war_opposing", "adjacent", "conquerable_now",
-                         "conquerable_now_source", "engine_valid_cbs", "block_reason", "declare",
+                         "conquerable_now_source", "engine_valid_cbs", "block_reason", "not_asked", "next_call", "declare",
                          "declare_options")
 _CONQUEST_DUCHY_KEYS = ("duchy_id", "duchy_key", "duchy_name", "de_jure_kingdom_id",
                         "de_jure_kingdom_key", "in_toward", "expansion_target", "partially_held",
                         "held_by_ruler_count", "total_count", "remaining_count", "adjacent")
 _CONQUEST_TOP_KEYS = ("action", "ruler_id", "duchy_count", "expansion_count", "toward_count",
                       "conquerable_count", "target_count", "include_expansion",
-                      "engine_checks_done", "engine_checks_truncated", "note")
+                      "engine_checks_done", "engine_checks_truncated", "incomplete", "unread", "cut", "note")
 #: the default row: always these when the bridge sent them ...
 _CONQUEST_LEAN_KEYS = ("county_id", "county_name", "holder_id", "holder_name",
-                       "holder_top_liege_id", "adjacent", "conquerable_now",
-                       "conquerable_now_source", "block_reason")
+                       "holder_top_liege_id", "war_target_id", "adjacent", "conquerable_now",
+                       "conquerable_now_source", "block_reason", "not_asked", "next_call")
 #: ... and a gate only when it is set (is_independent only when it is NOT)
 _CONQUEST_LEAN_GATES = ("is_kin", "is_allied", "is_truced", "already_at_war_opposing",
                         "holder_top_liege_unresolved")
@@ -850,7 +581,8 @@ def compact_conquest_targets(reply: dict, max_results: int = 0, detail: str = ""
             if ruler and rc.get("holder_top_liege_id") == ruler:
                 own += 1
                 continue
-            flat.append((not rc.get("conquerable_now"), di, rc))
+            now = rc.get("conquerable_now")
+            flat.append((0 if now else 1 if now is None else 2, di, rc))
     flat.sort(key=lambda t: (t[0], t[1]))
     kept, omitted = flat[:cap], flat[cap:]
     by_duchy: dict = {}
@@ -879,7 +611,7 @@ def compact_conquest_targets(reply: dict, max_results: int = 0, detail: str = ""
     out["duchies"] = duchies
     out["compact"] = {"counties_listed": len(kept), "counties_omitted": len(omitted),
                       "own_realm_counties_dropped": own,
-                      "how": ("conquerable_now first, then the rest in duchy order; counties "
+                      "how": ("conquerable_now first, then those the game was not asked of, then the rest, each in duchy order; counties "
                               "inside your own realm are dropped. max_results=<n> lists more, "
                               + ("" if full else "detail='full' gives every row field (the CB "
                                  "lists, both declare options) and the bridge's note, ")
@@ -893,7 +625,7 @@ def compact_conquest_targets(reply: dict, max_results: int = 0, detail: str = ""
 _DISCOVER_RESOLVED = (
     "interactions", "decisions", "decisions_annotated", "valid_decisions",
     "valid_cbs", "valid_cbs_strict", "trigger_result", "war_validity",
-    "construction_check", "imprisonment", "trigger_slots",
+    "construction_check", "imprisonment",
     "interaction_validity",
 )
 
@@ -944,8 +676,8 @@ def resolve_discover(params: dict) -> tuple[str, dict] | None:
     elif what == "valid_cbs_strict":
         # Per-CB outer/inner verdict surface with reason strings.
         # Mirrors AI_CB_EVALUATE_ALL Stage 1 (bilateral) + Stage 2 (group flags)
-        # outer filter. Per-CB outer triggers (allowed_for_character /
-        # allowed_against_character / valid_to_start) are not evaluated.
+        # outer filter, then the engine's own per-CB check, which asks each one's
+        # allowed_for_character, allowed_against_character and valid_to_start.
         return "query_cb_validity_strict", {
             "actor_id": params.get("actor_id", 0),
             "target_id": params.get("target_id", 0),
@@ -997,10 +729,6 @@ def resolve_discover(params: dict) -> tuple[str, dict] | None:
         return "query_imprisonment_reasons", {
             "actor_id": params.get("actor_id", 0),
             "target_id": params.get("target_id", 0),
-        }
-    elif what == "trigger_slots":
-        return "query_trigger_slots", {
-            "interaction_type": params.get("interaction_type", ""),
         }
     elif what == "interaction_validity":
         # Evaluate the full 6-gate cascade for an interaction
@@ -1062,8 +790,8 @@ def shape_interaction_validity_response(params: dict, response):
         response: the bridge JSON response (already unwrapped to a dict).
 
     Returns:
-        A dict with at minimum a boolean `valid` field, plus diagnostic fields
-        (`reason`, `gates_evaluated`, `gates_unchecked`, etc.). For unknown
+        A dict with at minimum `valid` (True, False, or None when not settled), plus diagnostic fields
+        (`reason`, `not_settled`). For unknown
         interactions or invalid responses, returns valid=False with a reason.
     """
     interaction = (
@@ -1077,94 +805,42 @@ def shape_interaction_validity_response(params: dict, response):
             "valid": False,
             "interaction": interaction,
             "reason": "invalid_bridge_response",
-            "raw": response,
-        }
+                    }
 
-    # Bridge errors bubble up here as either status=="error"/"timeout" or
-    # an explicit error field. Surface them with valid=false.
     err = response.get("error")
     status = response.get("status")
-    if err or status in ("error", "timeout", "busy", "bilateral_filter_reject"):
-        return {
-            "valid": False,
-            "interaction": interaction,
-            "reason": err or status or "bridge_error",
-            "bridge_status": status,
-            "raw": response,
-        }
+    if status == "bilateral_filter_reject":
+        return {"valid": False, "interaction": interaction, "reason": "no war can be declared on him: not a living ruler, or your own"}
+    if err or status in ("error", "timeout", "busy"):          # nobody was asked, so it is no verdict
+        return {"valid": None, "interaction": interaction, "not_settled": f"it did not read ({err or status}): ask again"}
 
     if interaction == "declare_war":
         return _shape_declare_war_validity(params, response)
     return _shape_trigger_result_validity(params, response)
 
 
+WAR_NOT_SETTLED = ("not all the game asks of a declaration is asked here (the border, a truce, your armies, debt, price): cbs(target_id) and plan_war put each war to the game's own check")
+
+
+def _cb_passes(row: dict) -> bool:
+    return row.get("outer_status") == "pass" and row.get("inner_status") == "pass"
+
+
 def _shape_declare_war_validity(params: dict, response: dict) -> dict:
-    """Extract the verdict for the requested (cb, title) pair from the
-    query_cb_validity_strict response. If no `cb` is supplied, return the
-    aggregate "any CB valid?" verdict.
-    """
-    cb_filter = params.get("cb") or params.get("cb_name") or ""
-    title = params.get("title") or params.get("cb_title") or None
-    results = response.get("results") or []
-    summary = response.get("summary") or {}
-
-    if cb_filter:
-        match = next(
-            (r for r in results if r.get("cb_name") == cb_filter),
-            None,
-        )
-        if match is None:
-            return {
-                "valid": False,
-                "interaction": "declare_war",
-                "cb": cb_filter,
-                "title": title,
-                "reason": "cb_not_in_db",
-                "gates_evaluated": response.get("gates_evaluated", []),
-                "gates_unchecked": response.get("gates_unchecked", []),
-                "summary": summary,
-            }
-        outer = match.get("outer_status") or ""
-        inner = match.get("inner_status") or ""
-        valid = (outer == "pass" and inner == "pass")
-        reason = None
-        if not valid:
-            if outer != "pass":
-                reason = f"outer:{match.get('outer_reason') or outer or 'fail'}"
-            else:
-                reason = f"inner:{inner or 'fail'}"
-        return {
-            "valid": valid,
-            "interaction": "declare_war",
-            "cb": cb_filter,
-            "cb_index": match.get("cb_index"),
-            "target_mode": match.get("target_mode"),
-            "title": title,
-            "outer_status": outer,
-            "inner_status": inner,
-            "outer_reason": match.get("outer_reason"),
-            "reason": reason,
-            "gates_evaluated": response.get("gates_evaluated", []),
-            "gates_unchecked": response.get("gates_unchecked", []),
-            "summary": summary,
-        }
-
-    # No CB filter — return aggregate verdict from summary.
-    inner_valid = int(summary.get("inner_valid", 0) or 0)
-    valid_results = [
-        r for r in results
-        if r.get("outer_status") == "pass" and r.get("inner_status") == "pass"
-    ]
-    return {
-        "valid": inner_valid > 0 or bool(valid_results),
-        "interaction": "declare_war",
-        "title": title,
-        "valid_cb_count": inner_valid,
-        "valid_cbs": [r.get("cb_name") for r in valid_results],
-        "gates_evaluated": response.get("gates_evaluated", []),
-        "gates_unchecked": response.get("gates_unchecked", []),
-        "summary": summary,
-    }
+    """The verdict for the casus belli asked about, or, with none named, the ones the game's check passes on this target."""
+    cb = params.get("cb") or params.get("cb_name") or ""
+    results = [r for r in response.get("results") or [] if isinstance(r, dict)]
+    out: dict = {"interaction": "declare_war", "title": params.get("title") or params.get("cb_title") or None}
+    if cb:
+        row = next((r for r in results if r.get("cb_name") == cb), None)
+        if row is not None and _cb_passes(row):
+            return {"valid": None, "not_settled": WAR_NOT_SETTLED, **out, "cb": cb}
+        return {"valid": False, **out, "cb": cb,
+                "reason": "the game lists no casus belli of that name" if row is None else
+                          "the game's check does not pass this casus belli for you against him now"}
+    names = [r.get("cb_name") for r in results if _cb_passes(r) and not ai_terms.closed_cb(r.get("cb_name"))]
+    return {"valid": None if names else False, **({"not_settled": WAR_NOT_SETTLED} if names else {}), **out,
+            "valid_cb_count": len(names), "valid_cbs": names}
 
 
 def _shape_trigger_result_validity(params: dict, response: dict) -> dict:
@@ -1186,16 +862,23 @@ def _shape_trigger_result_validity(params: dict, response: dict) -> dict:
         if not entry.get("present", False):
             continue  # absent slot does not gate
         slot = entry.get("slot")
-        if slot in _INTERACTION_HARD_GATE_SLOTS and not entry.get("result", True):
+        if (slot in _INTERACTION_HARD_GATE_SLOTS or entry.get("name") == "unworded") and entry.get("result") is False:
             failing.append(entry.get("name") or f"slot{slot}")
 
-    valid = len(failing) == 0
+    unread = [e.get("name") or f"slot{e.get('slot')}" for e in results if e.get("present", False)
+              and e.get("slot") in _INTERACTION_HARD_GATE_SLOTS and not isinstance(e.get("result"), bool)]
+    # no row, or a condition with no answer, is not a yes; nor is this read, which asks neither price nor answer
+    valid = False if failing else None
     return {
         "valid": valid,
+        **({"not_settled": (
+            "not read: " + (", ".join(unread) or "any of its conditions") if unread or not results else
+            "its conditions pass; its price and the recipient's answer are not asked here: "
+            "discover(what='acceptance') asks both")} if valid is None else {}),
         "interaction": interaction,
         "failing_slots": failing,
         "slot_results": results,
-        "reason": None if valid else "failing_slots:" + ",".join(failing),
+        "reason": "failing_slots:" + ",".join(failing) if failing else None,
     }
 
 
@@ -1303,6 +986,61 @@ def resolve_targets_plan(action: str, params: dict) -> dict:
     }
 
 
+#: How the bridge ran its casus-belli read: no window has a word of it.
+_CB_READ_ITSELF = frozenset(("declarable_authoritative", "declarable_count", "inner_valid_count", "inner_valid", "inner_invalid",
+                             "inner_status", "outer_status", "outer_reason", "cull_reason", "cb_index", "target_mode", "summary",
+                             "total_checked", "deferred", "wait_ms", "gates_evaluated", "gates_unchecked", "status"))
+
+
+def war_candidates(reply):
+    """A war read that does not ask the game's own check of the declaration. Of the casus belli it lists, those the game's
+    check passes on this ruler, as candidates (None, never true); the names of the rest are on no list of a player's."""
+    def refused(v) -> bool:
+        return isinstance(v, dict) and "cb_name" in v and (
+            v.get("declarable", v.get("valid")) is False or "dropped" in (v.get("outer_status"), v.get("inner_status"))
+            or bool(ai_terms.closed_cb(v["cb_name"])))
+
+    def walk(v):
+        if isinstance(v, list):
+            return [walk(x) for x in v if not refused(x)]
+        if not isinstance(v, dict):
+            return v
+        out = {k: walk(x) for k, x in v.items() if k not in _CB_READ_ITSELF}
+        for k in ("declarable", "valid"):
+            if out.get(k) is True:
+                out[k] = None
+        if v.get("declarable_count"):
+            out["candidate_count"] = v["declarable_count"]
+        return out
+    return {**walk(reply), "not_settled": WAR_NOT_SETTLED} if isinstance(reply, dict) else reply
+
+
+#: declare_war refuses these before it sends anything, whatever the game would say (redesign.toolkit_sends_none)
+NO_WAR_THAT_BREAKS = "declare_war sends no war on an ally or in a truce; that is this toolkit's limit, not the game's rule"
+
+#: What the bridge's detail says of a condition it passed without looking.
+_NOT_LOOKED = re.compile(r"unchecked|engine evaluates|assumed|skipped")
+
+
+def war_conditions(reply):
+    """discover(what="war_validity"): the conditions that were looked at, each met or not. One the bridge passes without a look
+    is left out; a casus-belli read that did not come back is no verdict. A truce or an alliance that the war would break has
+    no verdict either (the game refuses it to some cultures only): its row has the window's warning, and this toolkit's limit."""
+    if not isinstance(reply, dict) or not isinstance(reply.get("conditions"), list):
+        return war_candidates(reply)
+    rows = []
+    for c in reply["conditions"]:
+        said = str(c.get("detail") or "") if isinstance(c, dict) else ""
+        if not isinstance(c, dict) or (c.get("pass") is True and _NOT_LOOKED.search(said)):
+            continue
+        rows.append({**{k: c[k] for k in ("condition", "name", "pass", "warns", "truce_end_date") if k in c},
+                     **({"pass": None} if "unavailable" in said else {}),
+                     **({"this_toolkit": NO_WAR_THAT_BREAKS} if c.get("breaks") else {})})
+    bad = [r for r in rows if r.get("pass") is False]
+    out = {k: v for k, v in reply.items() if k not in ("conditions", "valid")}
+    return {**out, "valid": False if bad else None, "conditions": rows, "not_settled": WAR_NOT_SETTLED}
+
+
 def shape_discover_response(params: dict, response):
     """Dispatch optional response shaping for discover() outputs. Returns
     the original response unchanged unless the `what` value has a registered
@@ -1310,6 +1048,10 @@ def shape_discover_response(params: dict, response):
     what = (params or {}).get("what")
     if what == "interaction_validity":
         return shape_interaction_validity_response(params, response)
+    if what == "war_validity":
+        return war_conditions(response)
+    if what in ("valid_cbs", "valid_cbs_strict"):
+        return war_candidates(response)
     return response
 
 

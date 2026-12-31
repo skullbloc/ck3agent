@@ -3,11 +3,12 @@
   Removes what install.ps1 placed (ADR 0001, Windows port).
 
 .DESCRIPTION
-  Reads %LOCALAPPDATA%\ck3agent\install.json. Removes the bridge (version.dll beside
+  Reads %LOCALAPPDATA%\ck3agent\install.json. Removes the bridge (msacm32.dll beside
   ck3.exe) only if it is still the file the installer put there (same SHA-256); a
-  version.dll that changed since is left in place and named. Removes the venv and
-  the ck3 entry of the play directory's .mcp.json (other servers in it are kept).
-  -KeepData keeps %LOCALAPPDATA%\ck3agent (logs, state).
+  msacm32.dll that changed since is left in place and named. Removes the venv and
+  the ck3 entry of the play directory's .mcp.json (other servers in it are kept),
+  and the bridge's own files in %LOCALAPPDATA%\ck3agent (logs, state), which
+  -KeepData keeps. The rest of the play directory stays: it is yours.
 #>
 [CmdletBinding()]
 param([switch]$KeepData)
@@ -44,5 +45,14 @@ if (Test-Path $mcpPath) {
 
 if (Test-Path $s.venv) { Remove-Item -Recurse -Force $s.venv; Write-Host "removed $($s.venv)" }
 Remove-Item -Force $state
-if (-not $KeepData) { Remove-Item -Recurse -Force $localAppData -ErrorAction SilentlyContinue; Write-Host "removed $localAppData" }
+# The installer's folder goes only when nothing else is in it.
+function Remove-IfEmpty([string]$dir) {
+    if ((Test-Path $dir) -and -not (Get-ChildItem -Force $dir)) { Remove-Item -Force $dir; Write-Host "removed $dir" }
+}
+# The bridge's own folder is always this one, whatever CK3AGENT_DATA_DIR says, and holds nothing of anybody else's.
+if (-not $KeepData -and $env:LOCALAPPDATA) {
+    $bridgeBase = Join-Path $env:LOCALAPPDATA 'ck3agent'
+    if (Test-Path $bridgeBase) { Remove-Item -Recurse -Force $bridgeBase -ErrorAction SilentlyContinue; Write-Host "removed $bridgeBase" }
+}
+Remove-IfEmpty $localAppData
 Write-Host 'ck3agent uninstalled.'

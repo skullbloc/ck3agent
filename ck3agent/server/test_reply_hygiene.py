@@ -2,7 +2,7 @@
 per-reply ETA warning), each against the pilot reply that showed it.
 
 W1  inspect(subject="war_score") with no war_id answered every war in the game:
-    budget0 e2/s3 (Bhoja 11329, 0873.10) "count": 394, 118,312 characters, over the
+    recorded (Bhoja 11329, 0873.10) "count": 394, 118,312 characters, over the
     CLI cap; the seat then jq'd out `.breakdowns[] | select(.war_id==...)`. Without
     war_id the reply is now the actor's own wars (get_active_wars).
 W2  CONTROL: with war_id the one war is read, whoever fights it, and
@@ -60,7 +60,7 @@ def run(coro):
 
 def _bd(wid, total=0):
     # query_war_score_breakdown, war_id=0: {count, breakdowns[]} with the keys the
-    # e2/s3 seat listed (.breakdowns[0] | keys)
+    # recorded reply had (.breakdowns[0] | keys)
     return {"war_id": wid, "total": total, "cached_tick": 2480, "battle": 0, "battle_atk": 0,
             "battle_def": 0, "imprisonment": 0, "imprisonment_atk": 0, "imprisonment_def": 0,
             "landless": 0, "landless_atk": 0, "landless_def": 0, "occupation": 0,
@@ -77,7 +77,7 @@ def test_W1_war_score_without_war_id_is_your_wars():
              "get_active_wars": {"wars": [{"war_id": 117440524, "attacker_id": 11329}]}})
     res = run(R.inspect_impl(gw, subject="war_score", character_id=BHOJA))["result"]
     assert [b["war_id"] for b in res["breakdowns"]] == [117440524], res
-    assert res["count"] == 1 and "394" in res["scope"], res
+    assert res["count"] == 1 and "394" not in str(res), res
 
 
 def test_W2_CONTROL_a_war_id_reads_that_war_and_nothing_else():
@@ -113,11 +113,10 @@ def test_G3_a_self_scope_interaction_is_offered_target_zero_as_a_value():
     assert r["reason"] == "self_target" and r["retry_with"]["target_id"] == 0, r
 
 
-def test_T1_no_reply_carries_the_eta_warning_and_the_basis_is_on_the_field():
+def test_T1_no_reply_carries_the_eta_warning_or_an_eta():
     src = _inspect.getsource(R)
     assert '"war_duration_unavailable"' not in src
-    assert R.succession_eta_years(43) == 22 and R.succession_eta_years(None) is None
-    assert R.succession_eta_years(70) == 0
+    assert not hasattr(R, "succession_eta_years")
 
 
 # ── Q1/Q2: query(domain="conquest_targets") compact by default ────────────────

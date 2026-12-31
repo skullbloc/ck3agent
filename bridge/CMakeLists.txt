@@ -14,6 +14,10 @@ endif()
 if(NOT CK3_BRIDGE_VERSION MATCHES "^([0-9]+(\\.[0-9]+)*)")
     message(FATAL_ERROR "VERSION '${CK3_BRIDGE_VERSION}' does not start with a number")
 endif()
+# On Windows CMake would settle on Debug, whose asserts end the player's game. Said before project(), which decides it.
+if(CK3_PLATFORM STREQUAL "windows" AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
+endif()
 project(ck3_bridge VERSION ${CMAKE_MATCH_1} LANGUAGES CXX C)
 # Global, so every target that compiles the handshake code sees it.
 add_compile_definitions(CK3_BRIDGE_VERSION="${CK3_BRIDGE_VERSION}")
@@ -49,7 +53,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # ═════════════════════════════════════════════════════════════════════════════
 # The bridge core: one source list for both builds (ADR 0001 P5). Linux links it
 # into libck3_bridge.so; Windows compiles it (minus the Linux-only
-# launcher_bypass.cpp) into ck3_bridge_core_win, linked into version.dll.
+# launcher_bypass.cpp) into ck3_bridge_core_win, linked into msacm32.dll.
 set(CK3_BRIDGE_SOURCES
     src/bridge_init.cpp
     src/hooks.cpp
@@ -61,6 +65,7 @@ set(CK3_BRIDGE_SOURCES
     src/json_helpers.cpp
     src/query_handlers.cpp
     src/action_handlers.cpp
+    src/quit_game.cpp             # The game's own Exit to Desktop (quit_game.h)
     src/personality.cpp
     src/personality_world_reset.cpp
     # The save/world IDENTITY and the cross-process lock carrier.
@@ -157,6 +162,7 @@ set(CK3_BRIDGE_SOURCES
 
 set(CK3_PLATFORM "linux" CACHE STRING "Platform layer implementation: linux|windows|macos")
 set_property(CACHE CK3_PLATFORM PROPERTY STRINGS linux windows macos)
+set(CK3_TARGET "" CACHE STRING "CK3 build the library is for: empty (the pinned one) or 1_21_2")
 if(NOT CK3_PLATFORM MATCHES "^(linux|windows|macos)$")
     message(FATAL_ERROR "CK3_PLATFORM='${CK3_PLATFORM}': must be linux, windows or macos")
 endif()
@@ -248,18 +254,17 @@ elseif(CK3_PLATFORM STREQUAL "windows")
     target_compile_definitions(ck3_os PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
     # The transport cell (and its test, which links ck3_os) needs Winsock.
     target_link_libraries(ck3_os PUBLIC ws2_32)
-    # ck3_bridge_win: the Windows bridge DLL, built as version.dll (ADR 0001
-    # phase P4). It is the platform layer, the version.dll proxy
+    # ck3_bridge_win: the Windows bridge DLL, built as msacm32.dll (ADR 0001
+    # phase P4). It is the platform layer, the msacm32.dll proxy
     # (src/os/windows/proxy.cpp: one forward per export of the real DLL) and
     # DllMain + the init thread that runs the identity gate
     # (src/os/windows/dll_main.cpp). The DLL exports ONLY the forwards: the
     # .def below is generated from the export list, one declaration for three
     # readers (this .def, proxy.cpp's forwards, the post-build check).
     set(CK3_PROXY_LISTS
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/os/windows/version_exports.h
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/os/windows/version_exports_extra.h)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/os/windows/acm_exports.h)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CK3_PROXY_LISTS})
-    set(_def "LIBRARY version.dll\nEXPORTS\n")
+    set(_def "LIBRARY msacm32.dll\nEXPORTS\n")
     set(_n 0)
     foreach(_l ${CK3_PROXY_LISTS})
         file(STRINGS ${_l} _xs REGEX "^X\\([A-Za-z0-9_]+, *[0-9]+\\)")
@@ -269,19 +274,19 @@ elseif(CK3_PLATFORM STREQUAL "windows")
             math(EXPR _n "${_n} + 1")
         endforeach()
     endforeach()
-    if(_n LESS 17)
-        message(FATAL_ERROR "proxy export list: parsed ${_n} names from ${CK3_PROXY_LISTS}, want at least 17")
+    if(_n LESS 42)
+        message(FATAL_ERROR "proxy export list: parsed ${_n} names from ${CK3_PROXY_LISTS}, want at least 42")
     endif()
-    file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ck3_proxy_version.def CONTENT "${_def}")
+    file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ck3_proxy.def CONTENT "${_def}")
     add_library(ck3_bridge_win SHARED src/os/windows/dll_main.cpp src/os/windows/proxy.cpp
-        ${CMAKE_CURRENT_BINARY_DIR}/ck3_proxy_version.def)
+        ${CMAKE_CURRENT_BINARY_DIR}/ck3_proxy.def)
     target_link_libraries(ck3_bridge_win PRIVATE ck3_os)
     target_compile_definitions(ck3_bridge_win PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
     target_compile_options(ck3_bridge_win PRIVATE ${CK3_OS_WARNINGS})
-    # The file is version.dll; its import library keeps the target's name so
-    # it can never shadow the SDK's version.lib.
+    # The file is msacm32.dll; its import library keeps the target's name so
+    # it can never shadow the SDK's msacm32.lib.
     set_target_properties(ck3_bridge_win PROPERTIES CXX_EXTENSIONS OFF
-        OUTPUT_NAME version ARCHIVE_OUTPUT_NAME ck3_bridge_win)
+        OUTPUT_NAME msacm32 ARCHIVE_OUTPUT_NAME ck3_bridge_win)
 
     # ── ADR 0001 P5: the bridge core on Windows (observe-only) ──────────────
     # The Linux bridge sources, compiled with clang-cl/MSVC against
@@ -291,7 +296,7 @@ elseif(CK3_PLATFORM STREQUAL "windows")
     #                           re/scripts/windows/gen_win_offsets.py from the
     #                           Linux header, ck3_offsets_win.h and the P3
     #                           probe reports (report.json: the rule per constant)
-    # and linked into version.dll, whose init thread calls ck3_bridge_start()
+    # and linked into msacm32.dll, whose init thread calls ck3_bridge_start()
     # after the identity gate matched.
     # The core needs the Windows offsets, from one of two sources:
     #   research tree: the inputs (the generator, the annotated ck3_offsets_win.h, the
@@ -323,9 +328,9 @@ elseif(CK3_PLATFORM STREQUAL "windows")
     else()
         set(_win_core_default OFF)
         message(STATUS "ck3 Windows bridge core: OFF by default, ${_win_missing} is not in this tree "
-                       "and no generated offset headers either (version.dll is the P4 identity gate only)")
+                       "and no generated offset headers either (msacm32.dll is the P4 identity gate only)")
     endif()
-    option(CK3_WIN_BRIDGE_CORE "Build the bridge core into version.dll (ADR 0001 P5)" ${_win_core_default})
+    option(CK3_WIN_BRIDGE_CORE "Build the bridge core into msacm32.dll (ADR 0001 P5)" ${_win_core_default})
     if(CK3_WIN_BRIDGE_CORE)
         if(NOT _win_core_default)
             message(FATAL_ERROR "CK3_WIN_BRIDGE_CORE=ON needs ${_win_missing}, or the generated "
@@ -334,7 +339,36 @@ elseif(CK3_PLATFORM STREQUAL "windows")
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
         set(_reo ${CMAKE_CURRENT_SOURCE_DIR}/../re/offsets)
         set(_wo ${CMAKE_CURRENT_BINARY_DIR}/win_offsets)
-        if(_win_have_inputs)
+        if(CK3_TARGET)
+            # -DCK3_TARGET=1_21_2: the same names with that build's Windows values
+            # (re/offsets/builds/<build>_windows.json over the build's Linux header).
+            set(_ready ${_reo}/targets/${CK3_TARGET}/windows)     # the public tree carries them made
+            if(NOT _win_have_inputs AND NOT EXISTS ${_ready}/ck3_offsets.h)
+                message(FATAL_ERROR "CK3_TARGET=${CK3_TARGET} needs ${_win_missing}, or the ready headers in re/offsets/targets/")
+            endif()
+            if(BUILD_BRIDGE_TESTS)
+                message(FATAL_ERROR "CK3_TARGET=${CK3_TARGET} builds the library only; leave BUILD_BRIDGE_TESTS off")
+            endif()
+            set(_pm ${CMAKE_CURRENT_SOURCE_DIR}/../re/scripts/port_match)
+            option(CK3_TARGET_INCOMPLETE "Compile although a name the library cannot load without has no value (never to be run)" OFF)
+            if(EXISTS ${_ready}/ck3_offsets.h)
+                file(COPY ${_ready}/ DESTINATION ${_wo})
+            else()
+            file(GLOB _readings CONFIGURE_DEPENDS ${_reo}/builds/${CK3_TARGET}*.json
+                ${_pm}/../../investigations/*/*.json)
+            set(_tgt ${_wo}/ck3_offsets.h ${_wo}/windows/ck3_offsets_win.h ${_wo}/offset_version.h
+                ${_wo}/pinned_identity_target.h ${_wo}/build_gates.h ${_wo}/report.json)
+            add_custom_command(
+                OUTPUT ${_tgt}
+                COMMAND ${Python3_EXECUTABLE} ${_pm}/gen_win_build_offsets.py --build ${CK3_TARGET} --out ${_wo} $<$<BOOL:${CK3_TARGET_INCOMPLETE}>:--incomplete>
+                COMMAND ${CMAKE_COMMAND} -E touch ${_tgt}
+                COMMAND_EXPAND_LISTS
+                DEPENDS ${_pm}/gen_win_build_offsets.py ${_pm}/gen_build_offsets.py ${_win_core_inputs} ${_readings}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/src/os/windows/recipes.inc ${CMAKE_CURRENT_SOURCE_DIR}/src/os/windows/recipes_${CK3_TARGET}.inc
+                    ${_reo}/ck3_offsets.h ${_reo}/offset_version.h ${_reo}/ck3_offsets_${CK3_TARGET}.h ${CMAKE_CURRENT_SOURCE_DIR}/src/os/windows/pinned_identity.h
+                COMMENT "Generating the Windows headers for CK3 ${CK3_TARGET}")
+            endif()
+        elseif(_win_have_inputs)
             set(_ref ${CMAKE_CURRENT_SOURCE_DIR}/../re/findings/windows)
             set(_gen ${CMAKE_CURRENT_SOURCE_DIR}/../re/scripts/windows/gen_win_offsets.py)
             set(_probes ${_ref}/p3_probe_867_pair.json ${_ref}/p3_probe_867_07_09_pair.json)
@@ -358,6 +392,13 @@ elseif(CK3_PLATFORM STREQUAL "windows")
                 COMMENT "Using the generated Windows ck3_offsets.h")
         endif()
         add_custom_target(gen_win_offsets DEPENDS ${_wo}/ck3_offsets.h)
+        if(CK3_TARGET)
+            add_dependencies(ck3_os gen_win_offsets)     # the identity gate's pin
+            target_include_directories(ck3_os BEFORE PRIVATE ${_wo})
+            target_compile_definitions(ck3_os PUBLIC CK3_TARGET_BUILD=1 CK3_TARGET_${CK3_TARGET}=1)
+            add_dependencies(ck3_bridge_win gen_win_offsets)
+            target_include_directories(ck3_bridge_win BEFORE PRIVATE ${_wo})
+        endif()
         add_custom_target(gen_provenance_win ALL
             COMMAND ${CMAKE_COMMAND} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build_provenance.h
                 -DSRCDIR=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/gen_provenance.cmake
@@ -403,12 +444,32 @@ elseif(CK3_PLATFORM STREQUAL "windows")
         FetchContent_MakeAvailable(zydis)
         target_link_libraries(ck3_bridge_core_win PUBLIC Zydis)
         target_link_libraries(ck3_bridge_win PRIVATE ck3_bridge_core_win)
-        # A PDB for version.dll (the recovered-fault log names RIPs as dll+RVA;
+        # A PDB for msacm32.dll (the recovered-fault log names RIPs as dll+RVA;
         # llvm-symbolizer turns them into functions). CodeView on these two targets
         # only: the identity tests keep their own (no-debug) builds.
+        # The build host's folders stay out of __FILE__.
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            get_filename_component(_top ${CMAKE_CURRENT_SOURCE_DIR}/.. ABSOLUTE)
+            foreach(_t Zydis Zycore ck3_os ck3_bridge_core_win ck3_bridge_win)
+                target_compile_options(${_t} PRIVATE "/clang:-fmacro-prefix-map=${FETCHCONTENT_BASE_DIR}/="
+                    "/clang:-fmacro-prefix-map=${_top}/=")
+            endforeach()
+        endif()
         target_compile_options(ck3_bridge_core_win PRIVATE /Z7)
         target_compile_options(ck3_bridge_win PRIVATE /Z7)
-        target_link_options(ck3_bridge_win PRIVATE /DEBUG)
+        target_link_options(ck3_bridge_win PRIVATE /DEBUG /PDBALTPATH:%_PDB%)   # the file names its symbols by name, not by the folder it was built in
+        # A printf/scanf argument wider than its conversion is an error here: LLP64
+        # `long` is 32 bits, so "%lx" with a uintptr_t logs the low half of an
+        # address ("base=0x40000000" for 0x140000000). The shared sources spell
+        # 64-bit conversions with <cinttypes> (PRIxPTR, PRIx64, PRIu64, PRId64,
+        # SCNxPTR), which expand to the same "l" conversions on Linux, so the Linux
+        # binary is unchanged. cl.exe: C4477; clang-cl: -Wformat (format-security
+        # stays a warning: fault_site.h's ladder formats through a non-literal).
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            target_compile_options(ck3_bridge_core_win PRIVATE -Werror=format -Wno-error=format-security)
+        else()
+            target_compile_options(ck3_bridge_core_win PRIVATE /we4477)
+        endif()
         if(BUILD_BRIDGE_TESTS)
             # The shim's fault recovery in the bridge's inline-query shape.
             add_executable(test_os_win_posix_recovery src/os/test/test_os_win_posix_recovery.cpp
@@ -425,6 +486,21 @@ elseif(CK3_PLATFORM STREQUAL "windows")
             target_include_directories(test_win_anchor_refusal BEFORE PRIVATE ${_wo}
                 ${CMAKE_CURRENT_SOURCE_DIR}/include)
             add_test(NAME test_win_anchor_refusal COMMAND test_win_anchor_refusal)
+            # The console call under the game's guard: the model shared with Linux, then the Windows lock reading; with
+            # -DCK3_WIN_GAME_EXE=<pinned ck3.exe> also the game's own guard functions (mapped, never started).
+            add_executable(test_game_state_hold test/test_game_state_hold.cpp)
+            target_include_directories(test_game_state_hold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+            add_test(NAME test_game_state_hold COMMAND test_game_state_hold)
+            add_executable(test_win_game_state_hold test/test_win_game_state_hold.cpp)
+            target_include_directories(test_win_game_state_hold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/../re/offsets)
+            target_compile_definitions(test_win_game_state_hold PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+            # out of the game image's preferred base: Wine maps it without its relocations otherwise
+            target_link_options(test_win_game_state_hold PRIVATE /BASE:0x200000000 /DYNAMICBASE:NO /FIXED)
+            add_test(NAME test_win_game_state_hold COMMAND test_win_game_state_hold)
+            if(CK3_WIN_GAME_EXE)
+                add_test(NAME test_win_game_state_hold_game COMMAND test_win_game_state_hold ${CK3_WIN_GAME_EXE})
+            endif()
         endif()
         target_compile_definitions(ck3_bridge_win PRIVATE CK3_WIN_BRIDGE_CORE=1)
     endif()
@@ -537,6 +613,7 @@ if(BUILD_BRIDGE_TESTS)
         target_link_libraries(test_os_win_identity PRIVATE dbghelp ole32 bcrypt psapi)
         target_link_options(test_os_win_identity PRIVATE /DEBUG)
         add_executable(test_os_win_identity_nodebug src/os/test/test_os_win_identity.cpp)
+        target_link_options(test_os_win_identity_nodebug PRIVATE /DEBUG:NONE)   # CMake adds /debug to an optimised build
         target_link_libraries(test_os_win_identity_nodebug PRIVATE ck3_os dbghelp ole32 bcrypt psapi)
         target_compile_definitions(test_os_win_identity_nodebug PRIVATE
             CK3_EXPECT_NO_RSDS WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
@@ -551,7 +628,7 @@ if(BUILD_BRIDGE_TESTS)
         add_test(NAME test_os_win_identity_gate COMMAND test_os_win_identity_gate)
 
         # P4: the built DLL, loaded by two hosts from one source, each beside
-        # its own copy named version.dll: a plain exe (inert) and an exe named
+        # its own copy named msacm32.dll: a plain exe (inert) and an exe named
         # ck3.exe that is not the pinned build (REFUSED).
         foreach(_h load host)
             add_executable(test_os_win_proxy_${_h} src/os/test/test_os_win_proxy_load.cpp)
@@ -560,29 +637,29 @@ if(BUILD_BRIDGE_TESTS)
             target_compile_options(test_os_win_proxy_${_h} PRIVATE ${CK3_OS_WARNINGS})
             add_dependencies(test_os_win_proxy_${_h} ck3_bridge_win)
         endforeach()
-        # test_os_win_proxy_load sits beside the built version.dll itself. The
+        # test_os_win_proxy_load sits beside the built msacm32.dll itself. The
         # ck3.exe host gets a copy that is re-taken whenever the DLL relinks
         # (a POST_BUILD copy on the test exe would go stale: the exe does not
         # relink when only the DLL changes, and the test would grade the old DLL).
         set(_ph ${CMAKE_CURRENT_BINARY_DIR}/proxyhost)
         # $<1:...>: a multi-config generator (Visual Studio, the public
         # windows-latest leg) appends <Config>/ to a plain directory, which put
-        # ck3.exe in proxyhost/Release/ away from proxyhost/version.dll
+        # ck3.exe in proxyhost/Release/ away from proxyhost/msacm32.dll
         # (LoadLibraryW error 126); a generator expression stops the append.
         set_target_properties(test_os_win_proxy_host PROPERTIES OUTPUT_NAME ck3 RUNTIME_OUTPUT_DIRECTORY $<1:${_ph}>)
-        add_custom_command(OUTPUT ${_ph}/version.dll
+        add_custom_command(OUTPUT ${_ph}/msacm32.dll
             COMMAND ${CMAKE_COMMAND} -E make_directory ${_ph}
-            COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ck3_bridge_win> ${_ph}/version.dll
+            COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ck3_bridge_win> ${_ph}/msacm32.dll
             DEPENDS ck3_bridge_win $<TARGET_FILE:ck3_bridge_win>
-            COMMENT "proxyhost/version.dll <- the built ck3_bridge_win")
-        add_custom_target(test_os_win_proxy_host_dll ALL DEPENDS ${_ph}/version.dll)
+            COMMENT "proxyhost/msacm32.dll <- the built ck3_bridge_win")
+        add_custom_target(test_os_win_proxy_host_dll ALL DEPENDS ${_ph}/msacm32.dll)
         add_dependencies(test_os_win_proxy_host test_os_win_proxy_host_dll)
         add_test(NAME test_os_win_proxy_load COMMAND test_os_win_proxy_load inert)
         add_test(NAME test_os_win_proxy_refused COMMAND test_os_win_proxy_host refused)
-        # Wine resolves a DLL named version.dll to its builtin unless told
+        # Wine resolves a DLL named msacm32.dll to its builtin unless told
         # native-first, exactly as the Proton recipe does. Harmless on Windows.
         set_tests_properties(test_os_win_proxy_load test_os_win_proxy_refused PROPERTIES
-            ENVIRONMENT "WINEDLLOVERRIDES=version=n,b")
+            ENVIRONMENT "WINEDLLOVERRIDES=msacm32=n,b")
         # The export table of the built DLL == the list (another reader: the
         # generator's own PE parser), both directions.
         find_package(Python3 COMPONENTS Interpreter)
@@ -625,6 +702,7 @@ target_sources(ck3_bridge PRIVATE src/os/session_pass.cpp)
 # The game-log finder (os/game_logs.h): the Linux cell is the
 # /proc/self/fd walk, moved; Windows builds src/os/windows/game_logs.cpp into ck3_os.
 target_sources(ck3_bridge PRIVATE src/os/game_logs.cpp src/os/linux/game_logs.cpp)
+target_sources(ck3_bridge PRIVATE src/os/sha256.cpp)   # cb_price_file.h
 
 # Build provenance — regenerated every build (git SHA, dirty state, offsets MD5,
 # build time) so a deployed .so can always be matched to its source commit.
@@ -638,6 +716,37 @@ add_custom_target(gen_provenance ALL
 )
 add_dependencies(ck3_bridge gen_provenance)
 target_include_directories(ck3_bridge PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+
+# The same source for another CK3 build: -DCK3_TARGET=1_21_2. The pinned header's
+# names with that build's values come first on the include path (generated from
+# re/offsets/builds/<build>.json and ck3_offsets_<build>.h; a name with no reading
+# there faults instead of landing on something else). Empty: the pinned build,
+# exactly as without this block. The tests are the pinned build's.
+if(CK3_TARGET)
+    if(BUILD_BRIDGE_TESTS)
+        message(FATAL_ERROR "CK3_TARGET=${CK3_TARGET} builds the library only; leave BUILD_BRIDGE_TESTS off")
+    endif()
+    set(_to ${CMAKE_CURRENT_BINARY_DIR}/target_offsets)
+    set(_ro ${CMAKE_CURRENT_SOURCE_DIR}/../re)
+    if(EXISTS ${_ro}/offsets/targets/${CK3_TARGET}/linux/ck3_offsets.h)    # the public tree carries them made
+        file(COPY ${_ro}/offsets/targets/${CK3_TARGET}/linux/ DESTINATION ${_to})
+    else()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_custom_command(
+        OUTPUT ${_to}/report.json ${_to}/ck3_offsets.h ${_to}/offset_version.h
+        COMMAND ${Python3_EXECUTABLE} ${_ro}/scripts/port_match/gen_build_offsets.py --build ${CK3_TARGET} --out ${_to}
+        COMMAND ${CMAKE_COMMAND} -E touch ${_to}/report.json ${_to}/ck3_offsets.h ${_to}/offset_version.h
+        DEPENDS ${_ro}/scripts/port_match/gen_build_offsets.py ${_ro}/scripts/windows/gen_win_offsets.py
+                ${_ro}/offsets/ck3_offsets.h ${_ro}/offsets/offset_version.h
+                ${_ro}/offsets/ck3_offsets_${CK3_TARGET}.h ${_ro}/offsets/builds/${CK3_TARGET}.json
+                ${_ro}/investigations/patch-adapt-1.21.2/product_closure.json
+        COMMENT "Generating ck3_offsets.h for CK3 ${CK3_TARGET}")
+    endif()
+    add_custom_target(gen_target_offsets DEPENDS ${_to}/ck3_offsets.h)
+    add_dependencies(ck3_bridge gen_target_offsets)
+    target_include_directories(ck3_bridge BEFORE PRIVATE ${_to})
+    target_compile_definitions(ck3_bridge PRIVATE CK3_TARGET_BUILD=1 CK3_TARGET_${CK3_TARGET}=1)
+endif()
 
 target_include_directories(ck3_bridge PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -739,7 +848,7 @@ target_link_libraries(ck3_bridge PRIVATE rt)
 target_compile_options(ck3_bridge PRIVATE -O2 -Wall -Wextra)
 
 # Debug verbs, compiled out unless ON: memory_probe, resolve_global,
-# inject_mouse_click, select_observe_default, set_cb_selector_override
+# inject_mouse_click, select_observe_default, set_cb_selector_override, query_asked_as_played
 # (their registry entries AND handler bodies), plus
 # every process VA in a reply. Default OFF; research builds pass
 # -DCK3_BRIDGE_DEBUG_VERBS=ON. test_debug_verbs pins the set; the
@@ -936,14 +1045,70 @@ if(BUILD_BRIDGE_TESTS)
     add_executable(test_event_rules test/test_event_rules.cpp)
     target_include_directories(test_event_rules PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(test_event_rules PRIVATE -O2 -Wall -Wextra)
+    add_executable(test_scope_wait test/test_scope_wait.cpp)
+    target_include_directories(test_scope_wait PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_scope_wait PRIVATE -O2 -Wall -Wextra)
     # A truce is the character's slot in the pair's relation (truce_read.h).
     add_executable(test_truce_read test/test_truce_read.cpp)
     target_include_directories(test_truce_read PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(test_truce_read PRIVATE -O2 -Wall -Wextra)
+    # A hook's two dates, a trait's likes, an ally who is the spouse (hook_dates.h, trait_compat.h, ally_tally.h).
+    add_executable(test_window_facts test/test_window_facts.cpp)
+    target_include_directories(test_window_facts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                               ${CMAKE_CURRENT_SOURCE_DIR}/../re/offsets)
+    target_compile_options(test_window_facts PRIVATE -O2 -Wall -Wextra)
+    # What a reason of an opinion is worth today (opinion_value.h).
+    add_executable(test_opinion_value test/test_opinion_value.cpp)
+    target_include_directories(test_opinion_value PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                               ${CMAKE_CURRENT_SOURCE_DIR}/../re/offsets)
+    target_compile_options(test_opinion_value PRIVATE -O2 -Wall -Wextra)
+    # What a read could not see or cut is named in its reply (read_gaps.h).
+    add_executable(test_read_gaps test/test_read_gaps.cpp)
+    target_include_directories(test_read_gaps PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_read_gaps PRIVATE -O2 -Wall -Wextra)
+    # A regiment's days to full strength and a war's total and favoured side (game_defines.h, war_total.h).
+    add_executable(test_reply_reckoning test/test_reply_reckoning.cpp)
+    target_include_directories(test_reply_reckoning PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_reply_reckoning PRIVATE -O2 -Wall -Wextra)
     # The army order switches, the hold table, the hold hook's drop decision.
     add_executable(test_army_orders test/test_army_orders.cpp)
     target_include_directories(test_army_orders PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(test_army_orders PRIVATE -O2 -Wall -Wextra)
+    # Where an order goes in a holding of CK3 1.21.2, whose places hold districts.
+    add_executable(test_holding_districts test/test_holding_districts.cpp)
+    target_include_directories(test_holding_districts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_holding_districts PRIVATE -O2 -Wall -Wextra)
+    # The console call under the game's own guard; its control is the bare call, which never ends.
+    add_executable(test_game_state_hold test/test_game_state_hold.cpp)
+    target_include_directories(test_game_state_hold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_game_state_hold PRIVATE -O2 -Wall -Wextra)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_game_state_hold PRIVATE Threads::Threads)
+    # The ruler asked as a played one: scope, answer, tickets, tables (asked_as_played.h).
+    add_executable(test_asked_as_played test/test_asked_as_played.cpp)
+    target_include_directories(test_asked_as_played PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_asked_as_played PRIVATE -O2 -Wall -Wextra)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_asked_as_played PRIVATE Threads::Threads)
+    # The places of the script answered for a held ruler as for a player (played_places.h); the scan is Linux's.
+    if(NOT WIN32)
+        add_executable(test_played_places test/test_played_places.cpp)
+        target_include_directories(test_played_places PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_options(test_played_places PRIVATE -O2 -Wall -Wextra)
+        target_link_libraries(test_played_places PRIVATE Threads::Threads)
+        add_test(NAME test_played_places COMMAND test_played_places)
+    endif()
+    # What a player's window shows before he starts a scheme (scheme_window.h).
+    add_executable(test_scheme_window test/test_scheme_window.cpp)
+    target_include_directories(test_scheme_window PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_scheme_window PRIVATE -O2 -Wall -Wextra)
+    target_compile_definitions(test_scheme_window PRIVATE CK3_BRIDGE_DEBUG_VERBS)     # for the facts of a live test (test_facts.h)
+    add_test(NAME test_scheme_window COMMAND test_scheme_window)
+    add_executable(test_scheme_window_1_21_2 test/test_scheme_window.cpp)      # the same, for the tables of 1.21.2
+    target_include_directories(test_scheme_window_1_21_2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_scheme_window_1_21_2 PRIVATE -O2 -Wall -Wextra)
+    target_compile_definitions(test_scheme_window_1_21_2 PRIVATE CK3_BRIDGE_DEBUG_VERBS CK3_TARGET_1_21_2)
+    add_test(NAME test_scheme_window_1_21_2 COMMAND test_scheme_window_1_21_2)
     # The veto table, the dispatch hook's decision, the attempt ring (ai_veto.h).
     add_executable(test_ai_veto test/test_ai_veto.cpp)
     target_include_directories(test_ai_veto PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -957,6 +1122,10 @@ if(BUILD_BRIDGE_TESTS)
         target_compile_options(${_v} PRIVATE -O2 -Wall -Wextra)
     endforeach()
     target_compile_definitions(test_dejure_bar_pre_fix_control PRIVATE DEJURE_BAR_PRE_FIX_CONTROL)
+    # A faction's power threshold is told only when it read (faction_power.h)
+    add_executable(test_faction_power test/test_faction_power.cpp)
+    target_include_directories(test_faction_power PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_faction_power PRIVATE -O2 -Wall -Wextra)
     # Other rulers' armies where the disband check looks (armies_around.h)
     add_executable(test_armies_around test/test_armies_around.cpp)
     target_include_directories(test_armies_around PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -966,6 +1135,9 @@ if(BUILD_BRIDGE_TESTS)
     target_include_directories(test_title_history PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(test_title_history PRIVATE -O2 -Wall -Wextra)
     # The faction-demand letters, their refuse option, a dynamic option name (faction_demand.h).
+    add_executable(test_quit_game test/test_quit_game.cpp)
+    target_include_directories(test_quit_game PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_quit_game PRIVATE -O2 -Wall -Wextra)
     add_executable(test_faction_demand test/test_faction_demand.cpp)
     target_include_directories(test_faction_demand PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(test_faction_demand PRIVATE -O2 -Wall -Wextra)
@@ -979,30 +1151,55 @@ if(BUILD_BRIDGE_TESTS)
     add_executable(test_monthly_currency test/test_monthly_currency.cpp)
     target_include_directories(test_monthly_currency PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(test_monthly_currency PRIVATE -O2 -Wall -Wextra)
-    # Who shares a partition succession (the late ruler's children in the line)
-    add_executable(test_partition_heirs test/test_partition_heirs.cpp)
-    target_include_directories(test_partition_heirs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_compile_options(test_partition_heirs PRIVATE -O2 -Wall -Wextra)
+    # The sharing of a ruler's titles under a partition law, against recorded cases (partition_share.h)
+    add_executable(test_partition_share test/test_partition_share.cpp)
+    target_include_directories(test_partition_share PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                               ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+    target_compile_options(test_partition_share PRIVATE -O2 -Wall -Wextra)
     # The line of succession with the holder's children first (heir_line.h)
     add_executable(test_heir_line test/test_heir_line.cpp)
     target_include_directories(test_heir_line PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(test_heir_line PRIVATE -O2 -Wall -Wextra)
+    # An innovation's era is its place among the culture's eras (innovation_era.h)
+    add_executable(test_innovation_era test/test_innovation_era.cpp)
+    target_include_directories(test_innovation_era PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_innovation_era PRIVATE -O2 -Wall -Wextra)
     # A missing parent is no parent (family_ids.h)
     add_executable(test_family_ids test/test_family_ids.cpp)
     target_include_directories(test_family_ids PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(test_family_ids PRIVATE -O2 -Wall -Wextra)
+
+    # Whom and which title an interaction's window offers (interaction_window.h).
+    add_executable(test_interaction_window test/test_interaction_window.cpp)
+    target_include_directories(test_interaction_window PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_interaction_window PRIVATE -O2 -Wall -Wextra)
     # A function-local `extern thread_local` inside an anonymous namespace named a
     # symbol nothing defines; the library linked, ctest passed, and CK3 refused to load it (undefined
     # symbol). The library must not import a non-weak bridge:: symbol.
     add_test(NAME test_no_undefined_bridge_symbols
              COMMAND sh -c "nm -D --undefined-only \"$<TARGET_FILE:ck3_bridge>\" | awk '$1 != \"w\"' | grep _ZN6bridge && exit 1 || exit 0")
 
+    add_executable(test_cb_option_list test/test_cb_option_list.cpp)
+    target_include_directories(test_cb_option_list PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_executable(test_offered_wars test/test_offered_wars.cpp)
+    target_include_directories(test_offered_wars PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_executable(test_cb_price_file test/test_cb_price_file.cpp src/os/sha256.cpp)
+    target_include_directories(test_cb_price_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(test_cb_price_file PRIVATE -O2 -Wall -Wextra)
+    add_test(NAME test_cb_price_file COMMAND test_cb_price_file $ENV{CK3_GAME_DIR})
     foreach(_v test_script_templates test_script_templates_raw_control)
         add_executable(${_v} test/test_script_templates.cpp)
         target_include_directories(${_v} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
         target_compile_options(${_v} PRIVATE -O2 -Wall -Wextra)
     endforeach()
     target_compile_definitions(test_script_templates_raw_control PRIVATE SCRIPT_TPL_RAW_CONTROL)
+    # The demo product's templates and switch (script_templates.h demo_*, demo_mode.h).
+    foreach(_v test_demo_templates test_demo_templates_raw_control)
+        add_executable(${_v} test/test_demo_templates.cpp)
+        target_include_directories(${_v} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_options(${_v} PRIVATE -O2 -Wall -Wextra)
+    endforeach()
+    target_compile_definitions(test_demo_templates_raw_control PRIVATE DEMO_TPL_RAW_CONTROL)
 
     # CrashReporter inherited the listening socket and kept
     # it answering. The control is the superseded calls and must fail (WILL_FAIL).
@@ -2326,18 +2523,31 @@ endif()
                test_council_pin test_council_pin_dispatcher_arg_control   # the council-task pin (the control exits 0 only on its exact rows)
                test_council_task_target   # County task target province + progress
                test_script_templates
+               test_offered_wars       # A war asked for is on the game's own list
+               test_cb_option_list     # That list may outgrow the bridge's buffer
                test_event_rules        # Event answer table
+               test_scope_wait         # The arm waits out another thread's scope
                test_truce_read         # A truce is one character's relation slot
+               test_window_facts       # Hook dates, trait likes, a spouse is one ally
+               test_opinion_value      # A reason of an opinion, faded to today
+               test_read_gaps          # Unread and cut are named in the reply
+               test_reply_reckoning    # Days to full strength; a war's total and side
                test_army_orders        # Army order switches + hold table
                test_ai_veto            # Veto table, hook decision, attempt ring
+               test_holding_districts  # 1.21.2: the district and the place an order goes to
+               test_game_state_hold    # The console call under the game's guard, and where a call was stuck
+               test_asked_as_played    # The is_ai answer's scope, tickets, tables
                test_lifestyle_points   # Unspent perk points, prerequisites
+               test_quit_game          # The one-shot of the game's own exit
                test_faction_demand     # Demand letters, refuse option, dynamic name
                test_monthly_currency   # Monthly prestige/piety change
-               test_partition_heirs    # Partition shares go to the ruler's children
                test_heir_line          # A stale heir cache; the holder's children first
+               test_innovation_era     # An innovation's era, never a guess
+               test_interaction_window # The people and the title an interaction's window offers
                test_family_ids         # A missing parent is no parent (the "sibling" relation)
                test_title_history      # Title-history date and type
                test_dejure_bar test_dejure_bar_pre_fix_control   # (the control exits 0 only on its marked rows)
+               test_faction_power      # A faction's power threshold, only when it read
                test_armies_around      # Armies around a disband, others in named counties
                test_war_stance_record   # A stance row reads its own side's record
                test_decision_eval_plan  # No failure-key pass on a not-shown decision
@@ -2358,6 +2568,9 @@ endif()
     # structural half (the drain samples the world before any queued write).
     add_test(NAME test_action_log_row
              COMMAND test_action_log_row ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME test_partition_share
+             COMMAND test_partition_share
+                     ${CMAKE_CURRENT_SOURCE_DIR}/../ck3agent/server/fixtures/partition_cases.json)
     add_test(NAME test_claim_rule
              COMMAND test_claim_rule ${CMAKE_CURRENT_SOURCE_DIR})
     add_test(NAME test_council_holder
@@ -2380,6 +2593,14 @@ endif()
     set_tests_properties(test_council_task_family_prefix_control PROPERTIES WILL_FAIL TRUE)
     add_test(NAME test_script_templates_raw_control COMMAND test_script_templates_raw_control)
     set_tests_properties(test_script_templates_raw_control PROPERTIES WILL_FAIL TRUE)
+    # The demo switch: off in the default environment (the gate's refusal), on
+    # with CK3_BRIDGE_DEMO=1; the call sites are read from the source.
+    add_test(NAME test_demo_templates COMMAND test_demo_templates ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(test_demo_templates PROPERTIES ENVIRONMENT "CK3_BRIDGE_DEMO=")
+    add_test(NAME test_demo_templates_on COMMAND test_demo_templates ${CMAKE_CURRENT_SOURCE_DIR} expect_on)
+    set_tests_properties(test_demo_templates_on PROPERTIES ENVIRONMENT "CK3_BRIDGE_DEMO=1")
+    add_test(NAME test_demo_templates_raw_control COMMAND test_demo_templates_raw_control ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(test_demo_templates_raw_control PROPERTIES WILL_FAIL TRUE ENVIRONMENT "CK3_BRIDGE_DEMO=")
     add_test(NAME test_console_call_prefix_control COMMAND test_console_call_prefix_control)
     set_tests_properties(test_console_call_prefix_control PROPERTIES WILL_FAIL TRUE)
     # The superseded war scope read must fail the same rows.

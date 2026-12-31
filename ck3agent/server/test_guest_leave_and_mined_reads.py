@@ -69,49 +69,16 @@ def test_1_a_guest_reads_what_it_blocks_and_his_way_out():
     a = A.in_activity(CORONATION_GUEST)
     assert a["type"] == "activity_coronation" and a["you_host"] is False
     assert "declaring war" in a["blocks"] and "not peace offers" in a["blocks"]
-    assert a["leave"]["args"] == {"intent": "host_activity", "args": {"activity": "leave"}}
-    assert a["leave"]["proven"] == "built, not proven live"
-
-
-def test_1_CONTROL_a_host_is_not_offered_the_leave():
-    a = A.in_activity(CORONATION_GUEST + ["HOSTING"])
-    assert a["you_host"] is True and "leave" not in a
-
-
-def test_1_leave_sends_the_template_leave_and_reads_him_out():
-    gw = ActGw([CORONATION_GUEST, []])
-    env = run(A.do_host_activity(gw, {"activity": "leave"}, ME, {"id": ME}))
-    sent = [p for a, p in gw.writes if a == "script_action"]
-    assert sent[0] == {"actor_id": ME, "leave": True, "template": "activity"}, sent
-    assert sent[1] == {"actor_id": ME, "template": "activity"}            # the read-back listing writes nothing
-    assert env["verdict"] == "applied" and "in no activity" in env["result"]["after"], env
-    assert env["result"]["was_in"]["type"] == "activity_coronation"
-    assert env["result"]["proven"] == "built, not proven live"
-
-
-def test_1_leave_the_game_ran_but_he_is_still_in_it_is_not_applied():
-    gw = ActGw([CORONATION_GUEST, CORONATION_GUEST])
-    env = run(A.do_host_activity(gw, {"activity": "leave"}, ME, {"id": ME}))
-    assert env["verdict"] == "rejected" and env["blocked"]["raw_reason"] == "still_in_activity"
-
-
-def test_1_leave_refused_by_the_games_guard_says_why():
-    gw = ActGw([CORONATION_GUEST + ["HOSTING"]], guards=["refused"])
-    env = run(A.do_host_activity(gw, {"activity": "leave"}, ME, {"id": ME}))
-    assert env["verdict"] == "rejected" and "a host cannot leave" in env["blocked"]["summary"], env
-    gw = ActGw([[]], guards=["refused"])
-    env = run(A.do_host_activity(gw, {"activity": "leave"}, ME, {"id": ME}))
-    assert "in no activity" in env["blocked"]["summary"]
+    assert "leave" not in a                          # the game's window has no button for it
 
 
 def test_1_the_declaration_refusal_names_the_leave_and_the_rule():
     from test_map_digest_and_turn_one_notes import _act_gw
     from test_raised_army_declaration_rule import DA_MAYO
-    env = run(R.declare_war_impl(_act_gw(CORONATION_GUEST + ["RAN"]), 31506, declare_args=dict(DA_MAYO),
-                                 confirm_straddle=True))
+    env = run(R.declare_war_impl(_act_gw(CORONATION_GUEST + ["RAN"]), 31506, declare_args=dict(DA_MAYO)))
     b = env["blocked"]
-    assert b["fix"] == {"tool": "do", "args": {"intent": "host_activity", "args": {"activity": "leave"}}}
-    assert "activity=leave" in b["summary"] and "no ai_veto kind stops" in b["summary"]
+    assert b["fix"] == {"tool": "do", "args": {"action_class": "activities"}}
+    assert "activity=leave" not in b["summary"] and "in an activity" in b["summary"] and b["raw_reason"] == "involved_activity"
     assert b["measured"]["in_activity"]["blocks"] == A.IN_ACTIVITY_BLOCKS
 
 
@@ -119,19 +86,12 @@ def test_1_CONTROL_a_hosts_declaration_refusal_points_at_the_listing():
     from test_map_digest_and_turn_one_notes import _act_gw
     from test_raised_army_declaration_rule import DA_MAYO
     env = run(R.declare_war_impl(_act_gw(CORONATION_GUEST + ["HOSTING", "RAN"]), 31506,
-                                 declare_args=dict(DA_MAYO), confirm_straddle=True))
+                                 declare_args=dict(DA_MAYO)))
     assert env["blocked"]["fix"] == {"tool": "do", "args": {"action_class": "activities"}}
 
 
-def test_1_the_args_table_takes_leave_and_the_bridge_template_carries_it():
-    assert ("host_activity", "activity") in do_intent_args.arg_values()
-    assert do_intent_args.arg_values()[("host_activity", "activity")][-1] == "leave"
-    h = (HERE.parents[1] / "bridge" / "include" / "script_templates.h").read_text()
-    assert "remove_from_activity = involved_activity return_home = yes" in h   # the game's own Go home effects
-
-
 def test_1_the_game_files_hold_the_effects_the_template_runs():
-    game = Path.home() / ".local/share/Steam/steamapps/common/Crusader Kings III/game"
+    game = Path(__import__("os").environ["CK3_GAME_DIR"])
     ev = game / "events" / "activities" / "activity_system_events.txt"
     if not ev.is_file():
         pytest.skip("no local install")
@@ -139,16 +99,16 @@ def test_1_the_game_files_hold_the_effects_the_template_runs():
     i = t.index("activity_system.0400.b")
     assert "remove_from_activity = involved_activity" in t[i:i + 300] and "return_home = yes" in t[i:i + 300]
     war = (game / "common" / "character_interactions" / "00_war.txt").read_text(encoding="utf-8-sig")
-    assert "exists = involved_activity" in war
+    assert "allows_declaring_war_against_target_trigger = {" in war
+    t = (game / "common" / "scripted_triggers" / "00_war_and_peace_triggers.txt").read_text(encoding="utf-8-sig")
+    rule = t[t.index("\nallows_declaring_war_against_target_trigger = {"):].split("\n}")[0]
+    assert "\tis_in_activity = no" in rule
 
 
 def test_1_the_turn_one_note_names_the_guest_activity():
     doc = N.load()
     text = " ".join(N.turn_one_texts(doc))
-    assert "guest invitations" in text and "do host_activity activity=leave" in text
-    # The leave was seen working in a seated run (a recorded game, turn 22: refused in_activity naming it; the seat left
-    # and declared), so the note no longer says it is unproven
-    assert "built, not proven live" not in text
+    assert "guest invitations" in text and "activity=leave" not in text
 
 
 # ── "hostile armies are around" (a recorded game turns 5-11) ──────────────────────────────────────────────────
@@ -181,7 +141,7 @@ def test_2_the_disband_refusal_names_whose_armies_and_the_rule(monkeypatch):
     env = run(AO.do_army(_army_gw(reply), {"action": "disband", "army_id": 261}, ME, {"id": ME}))
     d = env["blocked"]["summary"]
     assert "army 166 of 32287 (900 men) at b_ossory" in d and "army 170 of 28892" in d and "1 more" in d, d
-    assert AO.AROUND_RULE in d and "built, not proven live" in d
+    assert AO.AROUND_RULE in d and "proven" not in d
     assert env["result"]["army_at"] == "1491:0"
 
 
@@ -247,10 +207,10 @@ def test_2_the_do_tool_re_asks_a_moved_army_and_repeats_a_standing_one(monkeypat
     assert calls.count("army_disband") == 4                            # a check is never memoised
 
 
-def test_2_the_note_says_any_other_rulers_army_wherever():
+def test_2_the_note_says_which_armies_near_it_refuse_the_disband():
     by = {n["id"]: n for n in N.load()["notes"]}
     t = by["raised-armies-block-declares"]["text"]
-    assert "near another ruler's army, wherever" in t and "for as long as they stand" in t and "cbs names the call" in t
+    assert "refused while enemy or hostile armies are near" in t and "for as long as they stand" in t and "cbs names the call" in t
 
 
 # ── A lost or white-peaced war's prestige (a recorded run) ───────────────────────────────────
@@ -268,7 +228,7 @@ def test_3_the_price_table_prices_the_defeat_and_the_white_peace():
 
 def test_3_CONTROL_a_factor_price_says_unread_and_a_defender_gets_nothing():
     r = news.war_end_prestige(_ended("claim_cb", "defender_victory"))
-    assert "expected" not in r and "factor is unread" in r["basis"]
+    assert r == {"basis": news.WAR_END_BASIS}
     # a defender's share is the casus belli's own block for that ending (vassalization_cb on_defeat: +150)
     assert news.war_end_prestige(_ended("vassalization_cb", "defender_victory", side="defender")).get(
         "expected") in (150.0, None)
@@ -280,7 +240,7 @@ def test_3_the_purse_row_carries_it_and_the_unexplained_falls():
     snap = {"actor_id": ME, "date": "1068.03.18", "prestige": 148.93}
     ev = news._events_for("prestige", prev, snap, {"wars_ended": [_ended("vassalization_cb", "defender_victory")]})
     row = next(e for e in ev if e["what"].startswith("war ended defender_victory"))
-    assert row["expected"] == -350 and "00_vassalization.txt" in row["basis"]
+    assert row["expected"] == -350 and row["basis"] == news.WAR_END_BASIS
 
 
 # ── The head of faith's gold (117 checks, 44 sends, 4 accepted) ──────────────────────────────────
@@ -296,50 +256,40 @@ def _hof_gw(defender_faith="catholic", gold=600.0, opinion=20):
                    {"target_id": POPE, "sendable": True, "answer": "no", "accept_score": -58}]}}})
 
 
-def test_4_the_terms_put_in_the_co_religionist_war_the_rich_band_and_his_opinion():
-    t = run(R.hof_gold_terms(_hof_gw(), ME, POPE))
-    assert t["attacking_your_faith"] == {"wars": [44], "term": -50}
-    assert t["rich"] == {"gold": 600.0, "term_if_treasury_income_is_your_income": -75}   # 600 >= max(300, 120)
-    assert t["opinion_term"] == 10.0
-    assert "-50 while you are the attacker" in t["terms"] and t["source"].startswith("common/character_interactions")
-
-
-def test_4_CONTROL_another_faith_and_a_poor_ruler():
-    t = run(R.hof_gold_terms(_hof_gw(defender_faith="norse_pagan", gold=100.0), ME, POPE))
-    assert t["attacking_your_faith"]["term"] == 0 and t["rich"]["term_if_treasury_income_is_your_income"] == 0
-
-
-def test_4_discover_acceptance_carries_the_terms():
+def test_4_discover_acceptance_gives_the_games_answer_and_not_its_formula():
     env = run(R.acceptance_impl(_hof_gw(), "hof_ask_for_gold_interaction", POPE, ME))
-    assert env["result"]["accept_score"] == -58 and env["result"]["acceptance_terms"]["attacking_your_faith"]["term"] == -50
-    env = run(R.acceptance_impl(_hof_gw(), "gift_interaction", POPE, ME))
+    assert env["result"]["accept_score"] == -58
     assert "acceptance_terms" not in env["result"]
 
 
-def test_4_the_refused_send_and_the_lever_row_state_the_terms():
+def test_4_the_refused_send_and_the_lever_row_name_the_read_of_his_answer():
     env = {"verdict": "rejected", "blocked": {"gate": "recipient_refuses", "raw_reason": "target_would_reject"}}
     R._explain_interaction_refusal(env, "hof_ask_for_gold_interaction")
-    assert env["blocked"]["he_accepts_when"] == R.HOF_GOLD_ACCEPT
-    assert R.hof_gold_lever({"monthly_income": 10.0, "piety": 300.0})["he_accepts_when"] == R.HOF_GOLD_ACCEPT
+    assert env["blocked"]["his_answer"] == R.HOF_GOLD_ASK_READ
+    assert R.hof_gold_lever({"monthly_income": 10.0, "piety": 300.0})["his_answer"] == R.HOF_GOLD_ASK_READ
 
 
 def test_4_the_terms_are_the_game_files():
-    game = Path.home() / ".local/share/Steam/steamapps/common/Crusader Kings III/game"
+    game = Path(__import__("os").environ["CK3_GAME_DIR"])
     f = game / "common" / "character_interactions" / "00_religious_interactions.txt"
     if not f.is_file():
         pytest.skip("no local install")
     t = f.read_text(encoding="utf-8-sig")
     body = t[t.index("hof_ask_for_gold_interaction = {"):]
     body = body[body.index("ai_accept = {"):body.index("auto_accept = {")]
+    assert "ask_for_gold_acceptance_modifier = yes" in body
+    m = (game / "common/scripted_modifiers/00_religion_scripted_modifiers.txt").read_text(encoding="utf-8-sig")
+    body += m[m.index("\nask_for_gold_acceptance_modifier = {"):].split("\n}")[0]
+    body = body.replace("\n\t\t", "\n\t\t\t").replace("\t\t\t\t", "\t\t\t") + body
     for want in ("base = -40", "multiplier = 0.5", "add = -50\n\t\t\tdesc = I_AM_ATTACKING_A_CORELIGIONIST",
                  "add = 30", "add = -20", "add = -25\n\t\t\tdesc = I_AM_RICH", "add = -75\n\t\t\tdesc = I_AM_RICH",
                  "add = -100\n\t\t\tdesc = WE_ARE_RIVALS"):
         assert want in body, want
 
 
-def test_4_the_note_says_he_refuses_during_such_a_war():
+def test_4_the_note_says_such_a_war_weighs_on_his_answer():
     by = {n["id"]: n for n in N.load()["notes"]}
-    assert "attack a ruler of your faith" in by["piety-into-gold"]["text"]
+    assert "a war on a ruler of your faith" in by["piety-into-gold"]["text"]
 
 
 # ── gold_reserve is not a stop (a recorded game, turn 57, 1089.06) ─────────────────────────────────────────
@@ -376,7 +326,7 @@ def test_6_refused_checked_and_applied():
     env = run(R._do_maa_disband(G({"success": True, "check": True, "applied": False}), dict(p, check=True), {"id": ME}))
     assert "verdict" not in env and env["result"]["checked_only"] is True
     env = run(R._do_maa_disband(G({"success": True, "applied": True, "regiment_after": "absent"}), p, {"id": ME}))
-    assert env["verdict"] == "applied" and env["result"]["proven"].startswith("built, not proven live")
+    assert env["verdict"] == "applied" and "proven" not in env["result"]
     env = run(R._do_maa_disband(G({"success": True, "applied": True, "regiment_after": "present"}), p, {"id": ME}))
     assert env["verdict"] == "rejected" and env["blocked"]["raw_reason"] == "regiment_not_gone"
     env = run(R._do_maa_disband(G({"success": False, "error": "unknown_action"}), p, {"id": ME}))
@@ -393,7 +343,7 @@ def test_6_do_routes_the_disband_and_the_args_table_lists_it():
     env = run(R.do_impl(G({}, "1089.06.01"), intent="men_at_arms", character_id=ME,
                         args={"action": "disband", "regiment_id": 48}))
     assert seen and seen[-1][0] == "maa_disband" and seen[-1][1]["regiment_id"] == 48, (seen, env)
-    assert env["verdict"] == "applied" and env["result"]["proven"] == R.MAA_DISBAND_UNPROVEN, env   # its own verdict
+    assert env["verdict"] == "applied" and "proven" not in env["result"], env   # its own verdict
     assert "action=recruit|station|unstation|disband" in do_intent_args.table_text()
 
 
@@ -445,10 +395,11 @@ def test_budgets_listing_and_notes():
     out = [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in run(ms.mcp.list_tools())]
     out = [{"name": d["name"], "description": d.get("description", ""), "inputSchema": d["inputSchema"]}
            for d in out]
-    assert len(out) == 13 and len(json.dumps(out)) <= 31_049 and len(json.dumps(out, indent=1)) <= 36_298
+    assert len(out) == 13 and len(json.dumps(out)) <= 31_513 and len(json.dumps(out, indent=1)) <= 36_685
     doc = N.load()
     assert N.problems(doc) == []
     sizes = [len(json.dumps([N.render(n) for n in doc["notes"] if n["topic"] == t], ensure_ascii=False).encode())
              for t in doc["topics"]]
-    assert sum(sizes) <= 7416 and max(len(n["text"].encode()) for n in doc["notes"]) <= 240
+    # 7847: the pool after the three general succession and title-price notes (each served set has its own cap)
+    assert sum(sizes) <= 7847 and max(len(n["text"].encode()) for n in doc["notes"]) <= 240
     assert len(json.dumps(N.turn_one_texts(doc), ensure_ascii=False).encode()) <= 1700

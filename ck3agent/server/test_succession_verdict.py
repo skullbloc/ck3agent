@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
 
 import succession_verdict as SV  # noqa: E402
 R = pytest.importorskip("redesign")
+from test_partition_forecast import library  # noqa: E402
 
 FIX = os.path.join(HERE, "..", "hooks", "fixtures")
 
@@ -73,13 +74,16 @@ def test_the_verdict_reads_the_simulation_the_bridge_emits(name):
 def test_succession_plan_observe_and_the_hook_say_the_same(name):
     import inject_state
     r = _replies(name)
+    r["query_succession_simulation"] = library(r["query_succession_simulation"])   # recorded in the older form
     plan = asyncio.run(R.succession_plan_impl(Gw(r), character_id=0))["result"]
     obs = asyncio.run(R.observe_impl(Gw(r), character_id=0))["result"]["succession"]
     line = inject_state.partition_line(r["query_succession_simulation"], r["query_succession"], None)
     assert plan["passes_intact"] is obs["passes_intact"] is CASES[name][0], (plan, obs)
     assert plan["breaker"] == obs["breaker"]
     assert plan["eligible_heir_count"] == obs["eligible_heir_count"]
-    assert ("passes intact" in line) is CASES[name][0], line
+    for t in (plan["breaker"] or {}).get("takes") or []:
+        assert t in line, line
+    assert ("does not pass intact" in line) is not CASES[name][0], line
 
 
 def test_no_reply_states_a_retired_succession_field():
@@ -234,7 +238,7 @@ LOUIS, CARLOMAN = 14577, 15319
 
 
 def _s3_sim():
-    return {"action": "query_succession_simulation", "character_id": 12015,
+    sim = {"action": "query_succession_simulation", "character_id": 12015,
             "primary_title_id": 7052, "primary_title_tier": 4, "total_titles": 4,
             "succession_types": {"partition": 2, "single_heir": 2, "elective": 0},
             "player_heir": {"character_id": LOUIS, "name": "Louis", "titles_kept": 4,
@@ -250,6 +254,7 @@ def _s3_sim():
                            {"title_id": 7152, "tier": 2, "key": "c_orleans", "name": "c_orleans",
                             "succession_type": "partition"}]}],
             "titles_lost": [], "status": "ok"}
+    return library(sim, partition=False)      # the form the library answers in now
 
 
 def _s3_map(aquitaine_heir=CARLOMAN):

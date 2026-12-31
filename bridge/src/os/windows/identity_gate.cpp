@@ -2,7 +2,11 @@
 
 #include "identity_gate.h"
 
+#ifdef CK3_TARGET_BUILD
+#include "pinned_identity_target.h"   // generated: the ck3.exe of the build this library is for
+#else
 #include "pinned_identity.h"
+#endif
 
 #include <cstring>
 

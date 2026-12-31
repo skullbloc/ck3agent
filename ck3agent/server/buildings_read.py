@@ -27,8 +27,32 @@ BUILDABLE_SHOWN = 20
 REFUSAL_KINDS_SHOWN = 6
 _LEVEL = re.compile(r"^(.*)_(\d\d)$")
 #: a refusal whose only words are the gold missing (the game's construction validity, as _reason renders it)
-_GOLD_ONLY = re.compile(r"^the game refuses: Missing gold (\d+)$")
+#: The game's reasons of a build that fails for the gold and for the place too: a rule of its own that carries no words (a
+#: terrain, a culture, a coast: can_construct_potential) leaves only the gold standing there. 190 rows of one reading of the
+#: whole list were such (elephant_pens_01 in Ireland), and read as "only the gold is missing".
+GOLD_SO_FAR = " (it may refuse for more)"
+WITH_GOLD_NOTE = ("gold is all the game names; it does not say when the place itself (terrain, culture, coast) rules a building "
+                  "out, so ask again with the gold in hand before you save for one")
+_GOLD_ONLY = re.compile(r"^the game refuses: Missing gold (\d+)" + re.escape(GOLD_SO_FAR) + "$")
+#: The scenery the game draws round a holding (is_graphical_background = yes, common/buildings/99_background_graphics_
+#: buildings.txt). Its building window lists none, and its construction check allows them, for nothing.
+BACKDROPS = frozenset(("walls_00", "walls_01_tribal", "walls_01", "walls_02", "walls_03", "walls_04"))
+BACKDROP_NOTE = "this is scenery the game draws round a holding, not a building a player can order. Nothing was sent"
+#: What this read asks the game about, said where it asked about none
+NOTHING_ASKED = ("the game was asked about no building: this read asks about first levels of lines not built here and the next "
+                 "level of those built, by their names; another building can be asked with do(intent='build') by name")
 NO_REASON = "the game's construction validity refuses, with no reason text"
+#: From CK3 1.21 a holding's buildings stand in districts. An order that has no place to go to is not put to the game.
+NO_PLACE = {
+    "no_free_district_place": "every district place of the holding is taken, and this toolkit does not replace a standing district",
+    "district_place_taken": "a district stands in that place, or is being built there",
+    "no_such_district_place": "the holding has no district place of that number",
+    "no_district_here_takes_it": "no district standing in this holding takes this building",
+    "previous_level_not_built_here": "its previous level does not stand in this holding",
+    "no_free_building_place_in_its_district": "the district that takes it has no free building place",
+}
+DISTRICTS_NOTE = ("a building goes into a district that takes it; founds_district=true founds one in a free district place "
+                  "with this building as its first")
 
 
 def _i(v) -> Optional[int]:
@@ -47,17 +71,25 @@ def _names(types_reply: Any) -> Optional[list]:
     rows = types_reply.get("building_types") or []
     if not isinstance(rows, list):
         return None
-    return [str(b["name"]) for b in rows if isinstance(b, dict) and b.get("name")]
+    return [str(b["name"]) for b in rows if isinstance(b, dict) and b.get("name") and b["name"] not in BACKDROPS]
 
 
 def holding_row(h: dict) -> dict:
-    """One holding: its barony, type, slots, the buildings in them and how many are empty (the bridge's
-    building_slots_used counts slots, not buildings, so the empty ones are counted here from the slots)."""
+    """One holding: its barony, type, slots, the buildings in them and how many are empty (the slots
+    less the buildings: a library before listed an empty slot as a building without a type, and counted it as used)."""
     slots = [s for s in h.get("buildings") or [] if isinstance(s, dict)]
     built = [f"{s['type']}" for s in slots if s.get("type")]
+    if isinstance(h.get("districts"), list):
+        places, taken = _i(h.get("district_places")) or 0, _i(h.get("district_places_taken")) or 0
+        stand = [d for d in h["districts"] if isinstance(d, dict)]
+        return {"barony_title_id": h.get("barony_title_id"), "holding_type": h.get("holding_type"), "built": built,
+                "district_places": places, "districts": stand, "empty_slots": max(places - taken, 0),
+                "empty_building_places": sum(max((_i(d.get("building_places")) or 0) - (_i(d.get("building_places_taken")) or 0), 0)
+                                             for d in stand)}
+    total = h.get("building_slots_total", len(slots))
     return {"barony_title_id": h.get("barony_title_id"), "holding_type": h.get("holding_type"),
-            "slots": h.get("building_slots_total", len(slots)), "built": built,
-            "empty_slots": sum(1 for s in slots if not s.get("type"))}
+            "slots": total, "built": built,
+            "empty_slots": max(total - len(built), 0) if isinstance(total, int) else sum(1 for s in slots if not s.get("type"))}
 
 
 def find_county(details: Any, title_id: int) -> tuple[Optional[dict], Optional[dict]]:
@@ -71,6 +103,11 @@ def find_county(details: Any, title_id: int) -> tuple[Optional[dict], Optional[d
             if isinstance(h, dict) and _i(h.get("barony_title_id")) == title_id:
                 return c, h
     return None, None
+
+
+#: A building whose name ends in no level (a university, a palace, a wonder of one place) is no line of a holding's
+SPECIAL_NOT_ASKED = ("special buildings whose names carry no level are not put to the game here; do(intent=build) with the name asks "
+                     "of one")
 
 
 def candidates(all_names: list, built: list) -> list:
@@ -95,8 +132,16 @@ def candidates(all_names: list, built: list) -> list:
 def _reason(chk: dict) -> str:
     import redesign as R  # noqa: PLC0415
     if chk.get("success") is not True:
-        return str(chk.get("reason") or chk.get("error") or "not checked")
+        why = str(chk.get("reason") or chk.get("error") or "not checked")
+        return NO_PLACE.get(why, why)
     return R._build_refusal_summary(chk) or NO_REASON
+
+
+def where(v: dict) -> dict:
+    """The district an order goes to, on a build with districts."""
+    if not v.get("district"):
+        return {}
+    return {"district": v["district"], **({"founds_district": True} if v.get("founds_district") else {})}
 
 
 async def buildings_reply(gw, me: int, title_id: int = 0, name_filter: str = "",
@@ -141,7 +186,22 @@ async def buildings_reply(gw, me: int, title_id: int = 0, name_filter: str = "",
         out["why"] = "the county read lists no holding"
         return out, errors
     loc = _i(target.get("barony_title_id"))
-    cand = candidates(names, target["built"])
+    # With districts the holding itself says what could be ordered there: the bridge lists it and asks the game about each
+    by_district = "districts" in target
+    chk = None
+    if by_district and loc:
+        chk = await gw.read("construction_check", {"actor_id": me, "location_id": loc, "all": True})
+        chk = chk if isinstance(chk, dict) else {}
+        cand = [v["building"] for v in chk.get("rows") or [] if isinstance(v, dict) and v.get("building")]
+        out["districts_note"] = DISTRICTS_NOTE
+        if chk.get("success") is not True:
+            errors.append({"code": "engine_unreachable",
+                           "detail": f"construction_check did not answer: {chk.get('reason') or 'no reply'}"})
+            out["can_build"] = None
+            out["why"] = "the game did not answer what can be built here"
+            return out, errors
+    else:
+        cand = candidates(names, target["built"])
     if frag:
         cand = [n for n in cand if frag in n.lower()]
     at = {"barony_title_id": loc, "holding_type": target.get("holding_type"),
@@ -149,26 +209,31 @@ async def buildings_reply(gw, me: int, title_id: int = 0, name_filter: str = "",
           **({"chosen": "the county's first holding (its capital barony, as the bridge reads a county)"}
              if holding is None else {})}
     out["at"] = at
+    special = [n for n in names if not _LEVEL.match(n) and n not in (target["built"] or []) and frag in n.lower() and n not in cand]
+    if special:
+        out["not_asked"] = {"names": len(special), "e.g.": special[:3], "why": SPECIAL_NOT_ASKED}
     if not cand or not loc:
         out["can_build"] = []
         out["checked"] = 0
+        out["why"] = NOTHING_ASKED if loc else "the holding's barony did not read, so the game was asked about no building"
         return out, errors
-    chk = await gw.read("construction_check", {"actor_id": me, "location_id": loc, "buildings": cand})
-    chk = chk if isinstance(chk, dict) else {}
+    if chk is None:
+        chk = await gw.read("construction_check", {"actor_id": me, "location_id": loc, "buildings": cand})
+        chk = chk if isinstance(chk, dict) else {}
     verdicts = {v["building"]: v for v in chk.get("rows") or [] if isinstance(v, dict) and v.get("building")}
     ok_rows, gold_rows, refused = [], [], {}
     for n in cand:
         v = verdicts.get(n) or chk
         call = {"tool": "do", "args": {"intent": "build", "args": {"building": n, "location_id": loc}}}
         if v.get("success") is True and v.get("buildable"):
-            ok_rows.append({"building": n, "price": v.get("price"), "do_call": call})
+            ok_rows.append({"building": n, "price": v.get("price"), **where(v), "do_call": call})
             continue
         r = _reason(v)
         m = _GOLD_ONLY.match(r)
         if m:
             # a live test run: farm_estates_01 "Missing gold 66", hill_farms_01 "Missing gold 16" each made a
             # refusal kind of its own and fell past the kinds shown; the gold is their only gate
-            gold_rows.append({"building": n, "price": v.get("price"), "gold_missing": int(m.group(1)),
+            gold_rows.append({"building": n, "price": v.get("price"), "gold_missing": int(m.group(1)), **where(v),
                               "do_call": call})
             continue
         refused.setdefault(r, []).append(n)
@@ -182,6 +247,8 @@ async def buildings_reply(gw, me: int, title_id: int = 0, name_filter: str = "",
     out["can_build"] = ok_rows[:cap]
     gold_rows.sort(key=lambda r: r["gold_missing"])
     out["can_build_with_gold"] = gold_rows[:cap]
+    if gold_rows:
+        out["can_build_with_gold_note"] = WITH_GOLD_NOTE
     if len(ok_rows) > cap or len(gold_rows) > cap:
         out["truncated"] = max(len(ok_rows) - cap, 0) + max(len(gold_rows) - cap, 0)
     kinds = sorted(refused.items(), key=lambda kv: -len(kv[1]))

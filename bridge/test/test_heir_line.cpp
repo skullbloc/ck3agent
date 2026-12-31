@@ -70,6 +70,26 @@ int main() {
     auto j = hl::check({}, {s1, s2}, 0, 0, hl::MALE_PREFERENCE);
     ROW("9 empty cache: eldest son", j.line == std::vector<uint32_t>({100, 101}) && j.stale);
 
+    // 10 who does not inherit: an adventurer's son who holds land has no place in the line of the camp, but in every other
+    hl::Bars none, lowborn, captain, priest, lord;
+    lowborn.no_house = captain.company = priest.realm_priest = lord.landed = true;
+    ROW("10a an ordinary child inherits", !hl::does_not_inherit(none, false) && !hl::does_not_inherit(none, true));
+    ROW("10b lowborn, captain of a company, realm priest: no", hl::does_not_inherit(lowborn, false)
+        && hl::does_not_inherit(captain, false) && hl::does_not_inherit(priest, false));
+    ROW("10c a landed child: not the camp, but any other title", hl::does_not_inherit(lord, true) && !hl::does_not_inherit(lord, false));
+
+    // 11 a nomad's county, 1099.11.12: the son 68288 left for a life of adventure, the line holds his sister and her daughters
+    hl::Child seseg{61983, true, true, 38, false}, belikto{68288, true, false, 29, false};
+    const std::vector<uint32_t> hers = {61983, 49183, 75737};
+    hl::Bars away; away.outside_nomads = hl::out_of_a_nomads_county("landless_adventurer_government", false, "");
+    belikto.barred = hl::does_not_inherit(away, false);
+    auto k = hl::check(hers, {seseg, belikto}, 0, 0, hl::MALE_PREFERENCE);
+    ROW("11a the sister's line stands", k.line == hers && !k.stale);
+    ROW("11b a guest, an adventurer's courtier, a clan's ruler: no", hl::out_of_a_nomads_county("", true, "")
+        && hl::out_of_a_nomads_county("", false, "landless_adventurer_government") && hl::out_of_a_nomads_county("clan_government", false, ""));
+    ROW("11c a nomad, a nomad's courtier, one whose court is not known: yes", !hl::out_of_a_nomads_county("nomad_government", false, "")
+        && !hl::out_of_a_nomads_county("", false, "nomad_government") && !hl::out_of_a_nomads_county("", false, ""));
+
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "PASSED", g_fail);
     return g_fail ? 1 : 0;
 }

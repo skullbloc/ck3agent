@@ -1,6 +1,6 @@
 """session(action="wait") and the unpause reply read the bridge, not the cache.
 
-Measured 2026-10-18 (persona test): Claude Code refuses a foreground `sleep` of
+Measured: Claude Code refuses a foreground `sleep` of
 30 s or more, so the protocol's `sleep 60` never ran and every multi-cycle run
 stopped after one cycle; and a successful `unpause` replied `paused: true`
 because the gateway's cached tick_start is not refreshed by a management write.

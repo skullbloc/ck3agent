@@ -63,10 +63,10 @@ def test_an_unknown_key_and_a_non_key_are_refused_and_nothing_is_sent():
 
 def test_do_sends_the_id_for_a_key_and_names_it_in_the_reply():
     gw = Gw()
-    env = run(R.do_impl(gw, intent="move_capital", character_id=5, args={"title_id": "c_dublin"}))
+    env = run(R.do_impl(gw, intent="council_task", character_id=5, args={"task": "task_fabricate_claim", "target_title_id": "c_dublin"}))
     sent = [p for a, p in gw.writes]
-    assert sent and all(p.get("title_id") == 11 for p in sent if "title_id" in p), gw.writes
-    assert env["result"]["titles_named"] == [{"arg": "title_id", "title_key": "c_dublin",
+    assert sent and all(p.get("target_title_id") == 11 for p in sent), gw.writes
+    assert env["result"]["titles_named"] == [{"arg": "target_title_id", "title_key": "c_dublin",
                                               "title_id": 11, "name": "Dublin"}]
 
 
@@ -113,7 +113,7 @@ def test_inspect_takes_a_key_as_title_id():
 def test_marriage_rows_carry_a_ready_do_call_and_say_alliance_is_not_read():
     reply = {"actor_id": 5, "candidates": [{"id": 77, "name": "Gormlaith", "is_ruler": True, "age": 30}]}
     people = {5: {"id": 5, "name": "Me", "is_female": False, "age": 30, "spouses": []},
-              77: {"id": 77, "name": "Gormlaith", "is_female": True, "age": 30, "spouses": []}}
+              77: {"id": 77, "name": "Gormlaith", "house_id": 7, "dynasty_id": 8, "is_female": True, "age": 30, "spouses": []}}
 
     async def read(_a, p):
         return people.get(p["character_id"], {})
@@ -143,4 +143,5 @@ def test_income_levers_name_only_intents_classes_and_args_the_code_has():
             assert en["args"]["subject"] in R.INSPECT_SUBJECTS
     env = run(R.do_impl(Gw(), action_class="income_levers", character_id=5))
     # The head of faith's gold, priced per ruler, after the static rows
-    assert [r["lever"] for r in env["result"]["available"]] == [r["lever"] for r in R.INCOME_LEVERS] + ["hof_gold"]
+    assert env["result"]["available"] == []
+    assert [r["lever"] for r in env["result"]["unchecked"]] == [r["lever"] for r in R.INCOME_LEVERS] + ["hof_gold"]

@@ -420,6 +420,85 @@ def test_launch_env_switches_wayland_to_x11():
     assert env["SDL_VIDEODRIVER"] == "wayland" and env["CK3_STRICT_BUILD_ID"] == "0"
 
 
+def _dot_steam(home: Path, registry_pid=None, pid_file=None, root=None) -> Path:
+    d = home / ".steam"
+    d.mkdir()
+    if registry_pid is not None:
+        (d / "registry.vdf").write_text(
+            '"Registry"\n{\n\t"HKLM"\n\t{\n\t\t"SteamPID"\t\t"%d"\n\t}\n}\n' % registry_pid)
+    if pid_file is not None:
+        (d / "steam.pid").write_text(f"{pid_file}\n")
+    if root is not None:
+        (d / "root").symlink_to(root)
+    return d
+
+
+def _fake_proc(tmp_path: Path, **exes) -> Path:
+    """A /proc stand-in: pid -> its exe link."""
+    proc = tmp_path / "proc"
+    for pid, exe in exes.items():
+        (proc / pid.lstrip("p")).mkdir(parents=True)
+        (proc / pid.lstrip("p") / "exe").symlink_to(exe)
+    return proc
+
+
+def test_stale_steam_reads_whether_the_named_client_runs(tmp_path):
+    """A Steam client that exited leaves HOME/.steam behind; the game's Steam API then
+    attaches to its dead IPC object and the game faults at start (seen after a
+    Steam session ended). Only a .steam whose pids are all gone counts as stale."""
+    home = tmp_path / "h"
+    home.mkdir()
+    proc = _fake_proc(tmp_path, p111="/opt/steam/ubuntu12_32/steam", p222="/usr/bin/bash",
+                      p333=str(tmp_path / "S/ubuntu12_32/steam-runtime-bin"))
+    assert cli.stale_steam(home, proc) is None                              # no .steam: nothing to attach to
+    _dot_steam(home, registry_pid=111)
+    assert cli.stale_steam(home, proc) is None                              # the client runs
+    shutil.rmtree(home / ".steam")
+    _dot_steam(home, registry_pid=999, pid_file=998)
+    why = cli.stale_steam(home, proc)
+    assert why and "999" in why and "998" in why and "not running" in why   # both gone
+    shutil.rmtree(home / ".steam")
+    _dot_steam(home, registry_pid=222)
+    assert cli.stale_steam(home, proc)                                      # a reused pid, not Steam
+    shutil.rmtree(home / ".steam")
+    (tmp_path / "S").mkdir()
+    _dot_steam(home, pid_file=333, root=tmp_path / "S")
+    assert cli.stale_steam(home, proc) is None                              # inside the install root
+    shutil.rmtree(home / ".steam")
+    _dot_steam(home)
+    assert "no Steam pid" in cli.stale_steam(home, proc)
+
+
+def test_launch_env_moves_home_and_keeps_the_xdg_dirs_it_implied():
+    so = Path("/lib/b.so")
+    base = {"HOME": "/u", "XDG_DATA_HOME": "/d"}
+    env, _ = cli.launch_env(base, so, False, False)
+    assert env["HOME"] == "/u" and "XDG_CONFIG_HOME" not in env             # no game_home: unchanged
+    env, _ = cli.launch_env(base, so, False, False, Path("/g"))
+    assert env["HOME"] == "/g" and env["XDG_DATA_HOME"] == "/d"
+    assert env["XDG_CONFIG_HOME"] == "/u/.config" and env["XDG_CACHE_HOME"] == "/u/.cache"
+    assert "XDG_STATE_HOME" not in env and base == {"HOME": "/u", "XDG_DATA_HOME": "/d"}
+
+
+def test_launch_gives_the_game_a_home_without_a_stale_steam(install, supported, owner_tree, hermetic,
+                                                          tmp_path, monkeypatch, capsys):
+    ck3, so = install
+    monkeypatch.setenv("CK3_BINARY", str(ck3))
+    monkeypatch.setenv("CK3AGENT_BRIDGE", str(so))
+    rc, _ = _launch(monkeypatch)
+    assert rc == 0 and _Popen.calls[0][1]["env"]["HOME"] == str(hermetic)  # no .steam: HOME kept
+    _dot_steam(hermetic, registry_pid=2 ** 22 + 7)                          # above pid_max: never running
+    rc, _ = _launch(monkeypatch)
+    env = _Popen.calls[0][1]["env"]
+    gh = cfg.state_dir() / "home"
+    assert rc == 0 and env["HOME"] == str(gh) and gh.is_dir() and not (gh / ".steam").exists()
+    assert env["XDG_DATA_HOME"] == os.environ["XDG_DATA_HOME"]
+    assert env["XDG_CACHE_HOME"] == str(hermetic / ".cache")
+    assert "not running" in capsys.readouterr().out
+    assert json.loads((cfg.data_dir() / "state/last-launch.json").read_text())["game_home"] == str(gh)
+    assert (hermetic / ".steam/registry.vdf").is_file()                     # the user's .steam untouched
+
+
 def test_launch_flags():
     p = cli.build_parser()
     a = p.parse_args(["launch", "--continue", "--unsupported", "--", "-debug_mode"])
@@ -1176,7 +1255,7 @@ def _calls(*names):
 
 
 def test_a_cycle_is_counted_once_however_it_ends():
-    """The pilots' shapes (budget0 e1, 18 cycles asked): s1 waited after its last
+    """Recorded shapes (18 cycles asked): s1 waited after its last
     cycle, s2 ended its last cycle in `pause` (the hand analyzer counted 17 wait
     groups and called it "ended_early_success"), s4 observed twice in a cycle."""
     cyc = ["observe", "plan_war", "pass_turn", "session:wait"]
@@ -1245,8 +1324,9 @@ def test_a_refusal_for_any_other_reason_still_warns(play, bridge, tmp_path, monk
 
 def test_a_server_holding_two_rulers_releases_all_but_its_last(play, bridge, tmp_path, monkeypatch, capsys):
     """Releasing one of several claims is allowed; only the last is refused.
-    The second ruler is ADDED (`session(action="add")`): `control` would switch."""
+    The second ruler is ADDED (`session(action="add")`), which the server serves only with the setting."""
     fb = bridge()
+    monkeypatch.setenv("CK3_CAMPAIGN_MULTI_REALM", "1")
     monkeypatch.setenv("FAKE_SERVE", str(tmp_path / "server.log"))
     monkeypatch.setenv("FAKE_WAIT_LOG", ARMED)
     monkeypatch.setenv("FAKE_MCP_CALL", json.dumps(
@@ -1572,7 +1652,7 @@ def _results(*rows):
 
 
 def test_a_resumed_sessions_cost_is_its_last_cumulative_value_not_the_sum():
-    """seat-review.md problem 15: summary.json showed resumed seats at 20-30x their
+    """summary.json showed resumed seats at 20-30x their
     cost because every result event's CUMULATIVE total_cost_usd was summed. The
     numbers are seat K of a sealed pilot bundle (one session
     0649e4ae, two processes: 0.8999130 then 1.6094637; turns 71 then 46); the

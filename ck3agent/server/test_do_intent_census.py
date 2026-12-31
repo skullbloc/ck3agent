@@ -204,7 +204,7 @@ def test_1a_S48_make_peace_check_sends_nothing_and_says_the_defeat_takes_everyth
     assert res["side"] == "defender" and res["casus_belli"] == "eradicate_house_cb"
     assert "LOSE EVERY county and duchy" in res["takes_everything"] and "DIE" in res["takes_everything"]
     assert "LOSE EVERY" in res["gives_up"]["you"]
-    assert res["your_war_score"] == -60 and res["proof"] == "built, not proven live"
+    assert res["your_war_score"] == -60 and "proof" not in res
     assert res["send"]["args"]["args"] == {"war_id": WAR, "terms": "surrender"}
 
 
@@ -268,7 +268,8 @@ court_chaplain_task.0302 = {
 \toption = { name = court_chaplain_task.0301.b }
 }
 stress_threshold.1731 = {
-\toption = { name = { trigger = { always = yes } desc = stress_threshold.1731.a } }
+\toption = { name = { trigger = { always = yes } text = stress_threshold.1731.e.journaller.gain }
+\t\tname = { trigger = { always = no } text = stress_threshold.1731.e.journaller.effect } }
 \toption = { trigger = { always = yes } }
 }
 """
@@ -286,37 +287,41 @@ def game_files(tmp_path, monkeypatch):
         cache.clear()
 
 
+from test_event_rule_attacker import sets, told, with_table  # noqa: E402
+
+
 def _rule(gw, **a):
     return run(SE.do_event_rule(gw, dict(op="set", answer="option", **a), ME, {"id": ME}))
 
 
-def test_1b_S16_an_option_of_another_event_is_refused_with_the_events_options(game_files):
-    gw = Gw()
-    env = _rule(gw, event="court_chaplain_task.0302", option="court_chaplain_task.0301.a")
-    assert env["verdict"] == "rejected" and env["blocked"]["raw_reason"] == "option_not_in_event", env
-    assert "1=court_chaplain_task.0302.b" in env["blocked"]["summary"]
-    assert [a for a, _ in gw.writes] == []
-
-
-def test_1b_an_index_past_the_last_option_is_refused(game_files):
-    gw = Gw()
-    env = _rule(gw, event="court_chaplain_task.0301", option=2)
-    assert env["blocked"]["raw_reason"] == "option_not_in_event" and gw.writes == []
+@pytest.mark.parametrize("event,option", [("court_chaplain_task.0302", "court_chaplain_task.0301.a"),
+                                          ("court_chaplain_task.0301", 2)])
+def test_1b_S16_an_option_the_event_has_not_shown_is_refused(game_files, event, option):
+    """An option of another event, and an index past the last: before the event has come no option is taken, whatever its
+    name; once it came one answer names those shown."""
+    gw = with_table(Gw())
+    env = _rule(gw, event=event, option=option)
+    assert env["blocked"]["raw_reason"] == "names_an_option" and "court_chaplain_task.0302.b" not in str(env) and gw.writes == []
+    told(event, me=ME)
+    env = _rule(gw, event=event, option=option)
+    assert env["verdict"] == "rejected" and env["blocked"]["raw_reason"] == "option_not_shown" and not sets(gw.table)
 
 
 def test_1b_CONTROL_the_events_own_option_and_index_are_sent(game_files):
     for opt in ("court_chaplain_task.0302.b", 2, "court_chaplain_task.0301.b"):
-        gw = Gw({"query_event_rules": {"success": True}})
-        _rule(gw, event="court_chaplain_task.0302", option=opt)
-        assert [a for a, _ in gw.writes] == ["set_event_rule"], (opt, gw.writes)
+        gw = with_table(Gw())
+        told("court_chaplain_task.0302", me=ME)
+        env = _rule(gw, event="court_chaplain_task.0302", option=opt, debt=True)
+        assert env["verdict"] == "applied" and len(sets(gw.table)) == 1, (opt, env)
 
 
-def test_1b_CONTROL_an_event_whose_file_does_not_name_every_option_is_not_refused_by_key(game_files):
-    """The stress events' options are named by the game when they fire (stress_threshold.1731.e.journaller.gain,
-    a recorded run's rule, applied): the file cannot say, so the key goes to the bridge."""
-    gw = Gw({"query_event_rules": {"success": True}})
-    _rule(gw, event="stress_threshold.1731", option="stress_threshold.1731.e.journaller.gain")
-    assert [a for a, _ in gw.writes] == ["set_event_rule"]
+def test_1b_an_option_is_found_by_the_text_of_its_name(game_files):
+    """A stress event names its options by blocks, one text a variant (stress_threshold.1731.e.journaller.gain, a recorded
+    run's rule, applied)."""
+    gw = with_table(Gw())
+    told("stress_threshold.1731", ["stress_threshold.1731.e.journaller.gain"], ME)
+    env = _rule(gw, event="stress_threshold.1731", option="stress_threshold.1731.e.journaller.gain")
+    assert env["verdict"] == "applied" and len(sets(gw.table)) == 1
 
 
 # ── P2 ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -335,27 +340,29 @@ def test_2d_an_ai_event_pick_that_spent_gold_is_attributed_in_the_purse():
     row = next(r for r in g["in_this_step"] if "stress_threshold.1731" in r["what"])
     assert "by the game's AI" in row["what"] and "profligate" in row["what"]
     assert row["expected"] == round(162.41 - 257.61 - 7.3 * 22 / 30.44, 2) and row["next"] == pick["next"]
-    assert "built, not proven live" in row["basis"]
+    assert "gold read at the pick" in row["basis"] and "proven" not in row["basis"]
     assert abs(g.get("unexplained", 0)) < 1 or g["unexplained"] > -10, g
 
 
 def test_2d_CONTROL_a_pick_your_rule_took_or_a_claim_letter_adds_no_ai_row():
     prev = {"actor_id": FOE, "date": "1093.08.01", "gold": 250.0, "monthly_income": 7.3}
     snap = {"actor_id": FOE, "date": "1093.09.01", "gold": 162.41}
-    ruled = {"date": "1093.08.10", "event": "stress_threshold.1731", "applied": "x", "rule": {"answer": "option"},
+    ruled = {"date": "1093.08.10", "event": "stress_threshold.1731", "applied": "x", "rule": "x: take x", "rule_used": True,
              "gold_at_pick": 257.61}
     letter = {"date": "1093.08.10", "event": "court_chaplain_task.0301", "applied": "x", "gold_at_pick": 257.61}
     assert NEWS.ai_pick_gold(prev, snap, [ruled, letter]) == []
 
 
-def test_2d_the_note_tells_the_seat_to_rule_stress_events_within_the_budgets():
+def test_2d_the_note_tells_the_seat_to_rule_events_it_minds_within_the_budgets():
     import notes as N
     doc = N.load()
     t1 = " ".join(N.turn_one_texts(doc))
-    assert "event_rule on a stress event" in t1 and "Declare on each claim" in t1 and "not in debt" in t1
+    assert "do event_rule sets answers ahead" in t1 and "Below 0 gold no war is allowed" in t1 and "Declare on each" not in t1
     ids = {n["id"] for n in doc["notes"]}
     assert "legitimacy-claim-price" not in ids and "chaplain-resets-after-claim" not in ids
-    sizes = [len(json.dumps([N.render(n) for n in doc["notes"] if n["topic"] == t], ensure_ascii=False).encode())
+    # the Ireland set as served (the pool but the general notes it drops: it was at the limit when they came)
+    served = N.derive(doc, "ireland1066")
+    sizes = [len(json.dumps([N.render(n) for n in served["notes"] if n["topic"] == t], ensure_ascii=False).encode())
              for t in doc["topics"]]
     assert sum(sizes) <= 7416 and N.problems(doc) == []
 
@@ -384,8 +391,8 @@ def test_2e_the_first_news_after_a_ruler_change_briefs_cbs_price_perks_and_the_o
     assert b["casus_belli"] == [{"target_id": 29703, "before": ["claim_cb", "vassalization_cb"], "read": "1068.01.01",
                                  "lost": ["vassalization_cb"], "gained": []}]
     assert b["price"]["was"] == 325.0 and b["price"]["now"] == 425.0 and "dies with him" in b["price"]["basis"]
-    assert b["perk_points"] == {"diplomacy": 2} and "ducal_conquest_perk" in b["perk_note"]
-    assert "not his blood" in b["another_dynasty"] and b["proof"] == "built, not proven live"
+    assert b["perk_points"] == {"diplomacy": 2} and "perk_note" not in b      # the points, and no plan for them
+    assert "not his blood" in b["another_dynasty"] and "proof" not in b
     assert ("query_cbs_for_target", {"attacker_id": 36303, "target_id": 29703, "timeout_ms": 6000}) in gw.reads
 
 
@@ -415,14 +422,12 @@ def test_2g_an_always_pay_letter_rule_below_the_letters_price_never_pays_into_de
                                             "skills": {"learning": 12}}]},
              "query_character": {"gold": 9.0, "income_breakdown": {"total_monthly": 2.4}},
              "query_armies": {"armies": []}})
+    with_table(gw)
     for ev in ("court_chaplain_task.0301", "court_chaplain_task.0302"):
+        told(ev, me=ME)
         env = run(SE.do_event_rule(gw, {"op": "set", "event": ev, "answer": "option", "option": ev + ".a"}, ME, None))
-        if SE.game_dir() is None:
-            assert env["verdict"] == "rejected" and env["blocked"]["raw_reason"] == "letter_floor_unread", env
-        else:
-            assert env["result"]["event_check"]["always_pay_floor"]["letter_costs"] == 84.0, env
-    sent = [p for a, p in gw.writes if a == "set_event_rule"]
-    assert all(p["answer"] == "pay_if" and p["amount"] >= 84 for p in sent), sent
+        assert env["result"]["claim_letter"] and "50" not in str(env["result"]), env      # its price, (40 - 12) x 1.8 in fives, is not said
+    assert sets(gw.table) and all(p["answer"] == "pay_if" and p["amount"] >= 50 for p in sets(gw.table)), sets(gw.table)
 
 
 def test_2h_a_dukes_mercenary_price_carries_his_rank_and_affordable_reads_the_upper_bound(monkeypatch):
@@ -436,7 +441,7 @@ def test_2h_a_dukes_mercenary_price_carries_his_rank_and_affordable_reads_the_up
     r = rows[0]
     assert r["price_estimate"] == round(230.98 * 1.1, 2) and r["price_upper"] == round(230.98 * 1.25, 2)
     assert r["debt_after_hire"]["gold_after"] == round(233.0 - 230.98 * 1.25, 2)
-    assert "duke +10%" in note and "price_upper" in note
+    assert "your rank" in note and "price_upper" in note
 
 
 def test_2i_the_price_row_basis_and_the_realised_net():
@@ -456,16 +461,6 @@ def test_2j_plan_war_reads_the_claim_as_cbs_does():
     assert R.claim_word_pressed(purse, 503, True) is True          # not named by the claims read: the row's own
 
 
-def test_2j_appoint_unchanged_names_the_seats_holder_and_the_candidates_seat():
-    gw = Gw({"query_council": {"council": [
-        {"position_key": "councillor_steward", "position_id": 7108, "holder_id": 15611},
-        {"position_key": "councillor_marshal", "position_id": 7107, "holder_id": 36742}]}})
-    env = {"blocked": {"raw_reason": "seat_holder_unchanged", "gate": "already_in_that_state"}}
-    run(R._explain_seat_unchanged(gw, env, {"character_id": 36742, "position_id": 7108}, FOE))
-    b = env["blocked"]
-    assert b["gate"] == "engine_refused" and "15611" in b["summary"] and "councillor_marshal" in b["summary"]
-
-
 def test_2j_control_refused_by_the_realm_guard_is_named():
     for code in ("realm_unresolved", "heir_outside_realm"):
         assert R.control_refusal_reason({"success": False, "reason": code}) == code
@@ -474,5 +469,6 @@ def test_2j_control_refused_by_the_realm_guard_is_named():
 
 def test_3_a_war_whose_defeat_takes_everything_says_so_where_it_starts():
     assert "LOSE EVERY" in NEWS._takes_all({"cb_type": "eradicate_house_cb", "is_attacker": False})["if_you_lose"]
-    assert NEWS._takes_all({"cb_type": "eradicate_house_cb", "is_attacker": True}) == {}
+    # its attacker risks the same: on_defeat hands his titles to the defender and fires the same death
+    assert "to the defender" in NEWS._takes_all({"cb_type": "eradicate_house_cb", "is_attacker": True})["if_you_lose"]
     assert NEWS._takes_all({"cb_type": "claim_cb", "is_attacker": False}) == {}
