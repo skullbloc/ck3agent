@@ -1,6 +1,6 @@
 """Who owns the clock after launch, and what the hook says when nothing is bound.
 
-Persona test 2026-10-18: the bridge forces the first tick by unpausing and nothing
+The bridge forces the first tick by unpausing and nothing
 paused the game afterwards (a player save lost ten game months before Claude's
 first turn); the live-state hook opened every unbound turn with a succession
 emergency; and the server's wait replaced a Bash `sleep` Claude Code refuses.

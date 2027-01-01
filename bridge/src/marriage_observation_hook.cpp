@@ -10,10 +10,13 @@
 //
 // This is a pure observer — it does not modify any game state.
 
+#include "ck3_compiler.h"   // CK3_RETURN_ADDRESS
+#include "asked_as_played.h"
 #include "action_dispatch_internal.h"
 #include "init_order.h"   // CK3_EARLY_INIT
 
 #include <shared_mutex>
+#include <cinttypes>
 #include <deque>
 #include <chrono>
 #include <cstring>
@@ -48,11 +51,11 @@ static void* g_orig_interaction_try_send = nullptr;
 
 // =============================================================================
 // INTERACTION_TRY_SEND signature (from ai_eval_hook.cpp):
-//   char fn_try_send(uintptr_t* tls_ctx, long extra)
+//   char fn_try_send(uintptr_t* tls_ctx, uintptr_t extra)
 // Returns: 0 = rejected/failed, non-zero = accepted/sent
 // =============================================================================
 
-using fn_interaction_try_send = char(*)(uintptr_t* tls_ctx, long extra);
+using fn_interaction_try_send = char(*)(uintptr_t* tls_ctx, uintptr_t extra);
 
 // =============================================================================
 // Marriage interaction name detection
@@ -72,10 +75,21 @@ static bool is_marriage_interaction(const char* name) {
 // Post-Hook: called instead of INTERACTION_TRY_SEND
 // =============================================================================
 
-static char on_interaction_try_send(uintptr_t* tls_ctx, long extra) {
+static char on_interaction_try_send(uintptr_t* tls_ctx, uintptr_t extra) {
     // Call original first
     auto orig = reinterpret_cast<fn_interaction_try_send>(g_orig_interaction_try_send);
-    char result = orig(tls_ctx, extra);
+    char result;
+    {
+        // A send asked as played is asked so again when its command is checked and run (asked_as_played.h);
+        // the pipeline's own call keeps the scope it is in.
+        bridge::played::SendStep step;
+        const uint32_t ticket = bridge::asked_as_played_actor(reinterpret_cast<uintptr_t>(tls_ctx),
+                                                              CK3_RETURN_ADDRESS(), &step);
+        bridge::played::PlayedScope as_played(bridge::played::ticket_or_current(ticket));
+        bridge::played::BridgeCall mark(ticket ? bridge::played::Where::Ticket : bridge::played::where_state());
+        result = orig(tls_ctx, extra);
+        if (ticket) bridge::asked_as_played_over(reinterpret_cast<uintptr_t>(tls_ctx), step, result != 0);
+    }
 
     if (!tls_ctx) return result;
 
@@ -159,7 +173,7 @@ static char on_interaction_try_send(uintptr_t* tls_ctx, long extra) {
 
         // Log to bridge log
         if (g_trace) ADLOG("MARRIAGE %s: interaction=%s actor=%u(%s) target=%u(%s) "
-              "sec_actor=%u(%s) sec_recip=%u(%s) tick=%lu\n",
+              "sec_actor=%u(%s) sec_recip=%u(%s) tick=%" PRIu64 "\n",
               result ? "ACCEPTED" : "REJECTED",
               rec.interaction_name,
               rec.actor_id, rec.actor_name,
@@ -181,16 +195,18 @@ static char on_interaction_try_send(uintptr_t* tls_ctx, long extra) {
 // Initialization
 // =============================================================================
 
+bool interaction_try_send_hooked() { return g_orig_interaction_try_send != nullptr; }
+
 void init_marriage_observation_hook() {
     uintptr_t target = bridge::game_fn(ck3::funcs::INTERACTION_TRY_SEND);
     g_orig_interaction_try_send = install_hook(target,
         reinterpret_cast<void*>(on_interaction_try_send));
 
     if (g_orig_interaction_try_send) {
-        ADLOG("marriage_observation_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("marriage_observation_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_interaction_try_send);
     } else {
-        ADLOG("marriage_observation_hook: FAILED to install at 0x%lx\n", target);
+        ADLOG("marriage_observation_hook: FAILED to install at 0x%" PRIxPTR "\n", target);
     }
 }
 

@@ -58,6 +58,37 @@ NOT_A_SEAT_REFUSAL = {
     "lobby_view_not_constructed": "the observer boot's lobby capture: an operator verb no MCP tool sends",
     "unknown_rejection": ("the AI-pipeline declare's own 'I do not know why' (action_handlers.cpp, "
                           "the war count rose by none and no cause was read): unmapped_refusal is the true gate"),
+    **dict.fromkeys(("tier_has_no_land_rule", "no_de_jure_counties", "land_check_not_certain", "share_fn_unmapped", "share_unreadable"),
+                    "query_create_title_cost land.reason: why the game's number was not told, beside its verdict; refuses nothing"),
+    "bad_fact": "script_action's test_fact template: compiled with the debug verbs only, and no MCP tool sends it",
+    "target_id": "action_handlers.cpp refuse(no, \"target_id\"): the argument's name beside the code, which is actor_refusal's",
+    "memory_not_scanned": ("ai_eval_hook.cpp: why the two places of the script were not found, read by the live test; a seat is "
+                           "refused with seduce_places_not_found"),
+    "moved": "the same: a place no longer where it was; a seat is refused with seduce_places_not_looked_for_yet",
+    "no_player": ("the demo templates' player read (script_action demo_letter/_toast/_herald/_verdict, "
+                  "CK3_BRIDGE_DEMO=1 only): the demo director's call, a template no seat tool composes"),
+    # demo_letter_text (action_handlers.cpp do_demo_letter_text; demo_letter's slot), CK3_BRIDGE_DEMO=1 only:
+    # the demo director's letter post (ck3demo/letters/post.py), a template no seat tool composes
+    "bad_slot": "demo_letter / demo_letter_text: a letter slot outside 0..3 (the demo director's call)",
+    "bad_clear": "demo_letter_text: `clear` not a JSON boolean (the demo director's call)",
+    "bad_overwrite": "demo_letter_text: `overwrite` not a JSON boolean (the demo director's call)",
+    "bad_probe": "demo_letter: `probe` not a JSON boolean, or a probe without a slot (the demo director's call)",
+    # demo_pact (the mind's typed terms put before the player), CK3_BRIDGE_DEMO=1 only, the demo director's call
+    "bad_pact_no": "demo_pact: no pact number, or one out of range (the demo director's call)",
+    "bad_alliance": "demo_pact: `alliance` not a JSON boolean (the demo director's call)",
+    # demo_verdict's offer/epilogue flags, CK3_BRIDGE_DEMO=1 only, the demo director's call
+    "bad_verdict_flag": "demo_verdict: `offer` / `epilogue` not a JSON boolean, or on another template",
+    "player": ("action_handlers.cpp player_slot: the DETAIL of refuse(w, \"player\") (its code is the variable w, "
+               "character_not_found); a demo template's player read, no seat tool composes one"),
+    # the in-game Chronicle (demo_letter_text's book line, demo_book), CK3_BRIDGE_DEMO=1 only, the demo director's call
+    "bad_line": "demo_letter_text: a book line outside 0..kDemoBookLines-1 (the demo director's call)",
+    "line_takes_one_text": "demo_letter_text: a book line with title/body or overwrite (the demo director's call)",
+    "bad_book_counts": "demo_book: pages, letters or the note index missing or out of range (the demo director's call)",
+    "slot_busy": "demo_letter_text: the slot still holds an unread letter's words (post.py tries the next slot)",
+    "player_dead": "demo_letter_text: the human's character is dead (the demo director's call)",
+    "sender_is_player": "demo_letter_text: the sending mind is the human (the demo director's call)",
+    "engine_function_mismatch": "demo_letter_text: an engine function's first bytes are not the pinned build's",
+    "read_back_mismatch": "demo_letter_text: the stored words did not read back (the demo director's call)",
 }
 
 
@@ -118,6 +149,26 @@ def test_every_exclusion_is_still_emitted_and_still_unmapped():
 #: Codes the walk over every bridge source finds beyond the write paths that no seat's tool receives, with why
 #: (each read from its emitter)
 BRIDGE_WIDE_NOT_A_SEAT_REFUSAL = {
+    "not_in_a_menu_or_game": "quit_game, the game's own exit: the launcher's verb, which no MCP tool sends",
+    "game_busy": "the same verb",
+    "bad_runtime_key": ("script_templates.h, the demo templates (CK3_BRIDGE_DEMO=1 only): the demo director's "
+                        "runtime localization key; no seat tool composes a demo template"),
+    "sender_is_player": "the same demo templates: a letter's sender is the human",
+    "unmark_takes_no_persona": "the same demo templates: demo_mark off with a persona key",
+    "bad_text": ("demo_text_store.h plan (demo_letter_text, CK3_BRIDGE_DEMO=1 only): a letter's words outside "
+                 "is_demo_letter_text; the demo director's call"),
+    "clear_takes_no_text": "the same: demo_letter_text clear=true with words",
+    "slot_and_line": "the same plan: demo_letter_text with a letter slot and a book line in one call",
+    "bad_gold": "script_templates.h compose, demo_pact: gold out of range (the demo director's call)",
+    "bad_truce_years": "script_templates.h compose, demo_pact: truce years out of range (the demo director's call)",
+    "bad_demo_flag": "script_templates.h compose, demo_flag: a name other than ck3demo_flag_* (the demo director's call)",
+    "empty_pact": "script_templates.h compose, demo_pact: terms with nothing the window can apply (the demo director's call)",
+    "bad_peace": "script_templates.h compose, demo_pact: a peace code outside 0..3 (the demo director's call)",
+    "bad_vassal": "script_templates.h compose, demo_pact: a vassal code outside 0..2 (the demo director's call)",
+    "bad_county": "script_templates.h compose, demo_pact: a county key or its direction malformed (the demo director's call)",
+    "offer_takes_no_epilogue": ("script_templates.h compose, demo_verdict: offer=true and epilogue=true together "
+                                "(the demo director's call)"),
+    "native_template": "script_templates.h compose: demo_letter_text is never a script (do_script_action runs it natively)",
     "army_disband": "army_orders.cpp: the action's name, the first argument of refuse(out, action, code)",
     "army_hold": "the same: an action's name, not a code",
     "army_move": "the same: an action's name, not a code",
@@ -134,6 +185,9 @@ BRIDGE_WIDE_NOT_A_SEAT_REFUSAL = {
     "world_epoch_unavailable_abstain": "the same resume verdict's reason",
     "world_changed_no_recorded_identity": "the same resume verdict's reason",
     "world_changed_no_declared_identity": "the same resume verdict's reason",
+    "object_at_an_unknown_line": ("played_places.h judge: why the two places of the script were not found, read by the live test; a "
+                                  "seat is refused with seduce_places_not_found"),
+    "two_objects_for_one_place": "the same judge's other reason",
 }
 #: below this many codes the walk over every file is broken
 WIDE_FLOOR = 300
@@ -197,9 +251,9 @@ def test_every_mapped_gate_is_a_declared_gate():
         assert gate in R.GATE_TABLE, (code, gate)
 
 
-def test_the_r2_code_is_cb_invalid_for_target_and_never_retried():
+def test_the_r2_code_is_cb_invalid_for_target_and_can_pass_later():
     b = R.map_raw_reason("engine_cb_validity_check_failed")
-    assert b["gate"] == "cb_invalid_for_target" and b["retryable"] is False
+    assert b["gate"] == "cb_invalid_for_target" and b["retryable"] is True and b["retry"] == R.RETRY_STATE
     assert "cbs(" in b["next"] and "plan_war(" in b["next"]
 
 
@@ -235,20 +289,25 @@ class GW:
         return {"tick": 50, "date": "0867.02.20", "paused": True}
 
 
-def test_declare_war_refused_by_the_cb_check_names_the_doors_that_list_what_works():
+def test_declare_war_refused_by_the_game_names_the_doors_that_list_what_works(monkeypatch):
+    """The casus-belli read's no is not the last word: the game is asked of exactly this war, and its refusal is told."""
+    asked = []
+
+    async def no(_gw, template, params):
+        asked.append((template, params.get("cb"), params.get("target_id")))
+        return {"raw": {"success": True}, "guard": "refused", "errors": [], "marks": ["PROBED"], "late": False, "channel": None}
+    monkeypatch.setattr(R, "_script_write", no)
     gw = GW("engine_cb_validity_check_failed")
-    env = asyncio.run(R.declare_war_impl(gw, 13902, target_id=12604, cb="county_conquest_cb",
-                                         confirm_straddle=True))
+    env = asyncio.run(R.declare_war_impl(gw, 13902, target_id=12604, cb="county_conquest_cb"))
     assert env["ok"] is False and env["verdict"] == "rejected"
     b = env["blocked"]
     assert b["gate"] == "cb_invalid_for_target", b
-    assert b["raw_reason"] == "engine_cb_validity_check_failed"
+    assert asked[-1] == ("declare_war", "county_conquest_cb", 12604)
     assert b["fix"]["tool"] == "cbs" and b["fix"]["args"]["target_id"] == 12604
     assert b["fix"]["or"]["tool"] == "plan_war"
-    assert gw.sent == []                                   # refused before any dispatch
 
 
 def test_control_a_truce_cull_keeps_its_own_gate():
     env = asyncio.run(R.declare_war_impl(GW("target_in_truce"), 13902, target_id=12604,
-                                         cb="county_conquest_cb", confirm_straddle=True))
+                                         cb="county_conquest_cb"))
     assert env["blocked"]["gate"] == "target_truced" and "fix" not in env["blocked"]

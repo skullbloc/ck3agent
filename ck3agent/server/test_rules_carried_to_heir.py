@@ -29,6 +29,9 @@ import news as N  # noqa: E402
 import notes as NT  # noqa: E402
 import redesign as R  # noqa: E402
 import seat_events as SE  # noqa: E402
+import event_policy as P  # noqa: E402
+import shown as SH  # noqa: E402
+from test_event_rule_attacker import EventTable, TableGw, sets, told  # noqa: E402
 
 MURCHAD, BRIAN, ERNAN = 31762, 36303, 5613
 FILES = SE.game_dir() is not None
@@ -39,86 +42,51 @@ def run(c):
     return asyncio.run(c)
 
 
+L0301, L0302 = "court_chaplain_task.0301", "court_chaplain_task.0302"
 LETTER_RULES = [
-    {"event": "court_chaplain_task.0301", "answer": "pay_if", "option": "court_chaplain_task.0301.a",
-     "currency": "gold", "amount": 91, "else": "ai"},
-    {"event": "court_chaplain_task.0302", "answer": "pay_if", "option": "court_chaplain_task.0302.a",
-     "currency": "gold", "amount": 91, "else": "court_chaplain_task.0301.b"},
+    {"event": L0301, "answer": "pay_if", "option": L0301 + ".a", "currency": "gold", "amount": 91},
+    {"event": L0302, "answer": "pay_if", "option": L0302 + ".a", "currency": "gold", "amount": 91, "else": L0301 + ".b"},
 ]
-
-
-class RulesGw:
-    """query_event_rules / set_event_rule as the bridge answers them (seat_levers.cpp): one table per character."""
-
-    def __init__(self, tables):
-        self.tables = {k: [dict(r) for r in v] for k, v in tables.items()}
-        self.writes = []
-
-    def game(self):
-        return {"date": "1072.07.16"}
-
-    health = "ok"
-
-    async def write(self, action, params=None):
-        p = dict(params or {})
-        self.writes.append((action, p))
-        if action == "set_event_rule":
-            rule = {k: v for k, v in p.items() if k not in ("character_id", "op")}
-            t = self.tables.setdefault(p["character_id"], [])
-            t[:] = [r for r in t if r["event"] != rule["event"]] + [rule]
-            return {"success": True}
-        return {"success": False, "reason": "unknown"}
-
-    async def read(self, action, params=None):
-        if action == "query_event_rules":
-            cid = (params or {}).get("character_id")
-            seats = [{"character_id": c, "rules": list(r)} for c, r in self.tables.items() if c == cid]
-            return {"success": True, "seats": seats, "picks": []}
-        return {}
-
-    async def read_many(self, calls):
-        return [await self.read(a, p) for a, p in calls]
 
 
 # ── 1. event rules carried with the vetoes ──────────────────────────────────────────────────────────────────
 
-def test_1_the_dead_rulers_rules_are_set_for_the_heir_and_read_back():
-    """RED before: carry_event_rules did not exist; the step-12 ruler_changed row had ai_veto_carried only."""
+def _handover(by_bridge: bool):
+    """The dead ruler's rule on the letter, which came to him, and his heir's first read."""
     N.reset()
-    gw = RulesGw({MURCHAD: LETTER_RULES, BRIAN: []})
-    prev = {"actor_id": MURCHAD, "event_rule_events": ["court_chaplain_task.0301", "court_chaplain_task.0302"]}
-    snap = {"actor_id": BRIAN}
-    row = run(N.carry_event_rules(gw, 0, prev, snap))
-    assert row["carried"] == ["court_chaplain_task.0301", "court_chaplain_task.0302"] and "not_carried" not in row
-    sent = [p for a, p in gw.writes if a == "set_event_rule"]
-    assert [p["event"] for p in sent] == ["court_chaplain_task.0301", "court_chaplain_task.0302"]
-    assert sent[1]["else"] == "court_chaplain_task.0301.b" and sent[1]["amount"] == 91 and sent[1]["character_id"] == BRIAN
-    assert snap["event_rule_events"] == ["court_chaplain_task.0301", "court_chaplain_task.0302"]
+    gw = TableGw(EventTable(seated=[MURCHAD, BRIAN]))
+    told(L0301, [L0301 + ".a", L0301 + ".b"], MURCHAD)
+    SH.note_asked(MURCHAD, L0301, {"answer": "pay_if", "option": L0301 + ".a", "currency": "gold", "amount": 91})
+    P.explicit(MURCHAD, L0301, {r["event"]: {k: v for k, v in r.items() if k != "event"} for r in LETTER_RULES})
+    for r in LETTER_RULES:
+        gw.table.write({"character_id": MURCHAD, "op": "set", **r})
+    P._SENT[MURCHAD] = {L0301, L0302}
+    if by_bridge:
+        gw.table.hand_over(MURCHAD, BRIAN)
+    gw.table.sent.clear()
+    return gw, run(N.carry_event_rules(gw, 0, {"actor_id": MURCHAD}, {"actor_id": BRIAN}))
 
 
-def test_1_rules_the_bridge_carried_at_the_handoff_are_read_not_sent_again():
+@pytest.mark.parametrize("by_bridge", [True, False])
+def test_1_the_dead_rulers_rules_answer_for_the_heir_and_are_told_in_the_seats_words(by_bridge):
+    """Whether the bridge carried them at the handoff or not: one row, of what the seat set, and one table."""
+    gw, row = _handover(by_bridge)
+    assert row == {"from": MURCHAD, "to": BRIAN, "note": N.EVENT_RULES_CARRIED_NOTE,
+                   "rules": [{"event": L0301, "answer": "pay_if", "option": L0301 + ".a", "currency": "gold", "amount": 91}]}
+    assert L0302 not in json.dumps(row)
+    heirs = {r["event"]: r for r in gw.table.read()["seats"][1]["rules"]}
+    assert set(heirs) == {L0301, L0302} and heirs[L0302]["else"] == L0301 + ".b" and heirs[L0302]["amount"] == 91
+    assert len(sets(gw.table)) == (0 if by_bridge else 2)
+    # the letter came to the seat: his heir may still name its options
+    assert SH.met(BRIAN, L0301) and SH.seen(BRIAN, L0301) == [L0301 + ".a", L0301 + ".b"]
+
+
+def test_1_CONTROL_no_rule_no_row_whatever_the_bridge_holds():
     N.reset()
-    gw = RulesGw({MURCHAD: LETTER_RULES, BRIAN: LETTER_RULES})
-    prev = {"actor_id": MURCHAD, "event_rule_events": ["court_chaplain_task.0301"]}
-    row = run(N.carry_event_rules(gw, 0, prev, {"actor_id": BRIAN}))
-    assert row["carried"] == ["court_chaplain_task.0301", "court_chaplain_task.0302"] and not gw.writes
-
-
-def test_1_CONTROL_no_rule_no_row_and_a_refused_set_is_named():
-    N.reset()
-    assert run(N.carry_event_rules(RulesGw({MURCHAD: [], BRIAN: []}), 0, {"actor_id": MURCHAD,
-                                                                         "event_rule_events": []},
-                                   {"actor_id": BRIAN})) is None
-
-    class Refuses(RulesGw):
-        async def write(self, action, params=None):
-            self.writes.append((action, dict(params or {})))
-            return {"success": False, "reason": "not_a_controlled_character"}
-    N.reset()
-    row = run(N.carry_event_rules(Refuses({MURCHAD: LETTER_RULES}), 0,
-                                  {"actor_id": MURCHAD, "event_rule_events": ["court_chaplain_task.0301"]},
-                                  {"actor_id": BRIAN}))
-    assert row["carried"] == [] and row["not_carried"]["court_chaplain_task.0302"] == "not_a_controlled_character"
+    gw = TableGw(EventTable(seated=[MURCHAD, BRIAN]))
+    gw.table.write({"character_id": MURCHAD, "op": "set", "event": "hidden_one.0001", "answer": "decline"})
+    gw.table.hand_over(MURCHAD, BRIAN)
+    assert run(N.carry_event_rules(gw, 0, {"actor_id": MURCHAD}, {"actor_id": BRIAN})) is None
 
 
 # ── 2a. activity: a veto kind in the spending preset ────────────────────────────────────────────────────────
@@ -243,31 +211,29 @@ def test_2b_the_game_files_say_which_options_move_gold():
 def _fc_leaving():
     return {"partition": True, "takers": [BRIAN, ERNAN, 67308], "intact": False,
             "younger_shares": [{"id": ERNAN, "name": "Ernán", "fate": "leaves_realm",
-                                "takes_title": {"title": "d_ulster", "title_id": 480, "created": True,
-                                                "counties": {"in_your_realm": 2, "of": 3}}, "takes": ["d_ulster"]},
-                               {"id": 67308, "fate": "stays_vassal", "takes": [524]}]}
+                                "takes": ["c_down"],
+                                "created_for_him": [{"title": "d_ulster", "counties": {"in_your_realm": 2, "of": 3}}]},
+                               {"id": 67308, "fate": "stays_vassal", "takes": ["c_ossory"]}]}
 
 
 def test_3_the_brief_names_what_a_leaving_son_takes():
     b = R._forecast_brief(_fc_leaving())
     assert b["leaves_realm"] == [ERNAN]
-    assert b["leaves_with"] == [{"id": ERNAN, "name": "Ernán", "takes": "d_ulster", "created_by_the_law": True,
-                                 "counties": {"in_your_realm": 2, "of": 3}}]
+    assert b["leaves_with"] == [{"id": ERNAN, "name": "Ernán", "takes": ["c_down", "d_ulster"]}]
     stays = _fc_leaving()
     stays["younger_shares"][0].update(fate="stays_vassal")
     assert "leaves_with" not in R._forecast_brief(stays)
 
 
 def test_3_the_news_says_it_when_it_first_becomes_true_and_not_again():
-    """A recorded game: the forecast at turns 3-7 had Ernán stay a vassal with c_ennis; once the realm met d_ulster's rule
-    (Ulster joined 1071.03.20) the law would create d_ulster for him: the first read that says so names it."""
+    """The first read that has him leave with d_ulster names it."""
     before = {"split": {"takers": [BRIAN, ERNAN, 67308], "intact": False, "leaves_realm": []}, "age": 45, "health": 5}
     now = {"split": R._forecast_brief(_fc_leaving()), "age": 46, "health": 5}
     rows = N.split_rows(before, now, {})
-    assert rows["split_leaves_realm"]["at_your_death"][0]["takes"] == "d_ulster"
+    assert rows["split_leaves_realm"]["at_your_death"][0]["takes"] == ["c_down", "d_ulster"]
     assert "split_leaves_realm" not in N.split_rows(now, dict(now), {})           # the same: once
     other = R._forecast_brief(_fc_leaving())
-    other["leaves_with"][0]["takes"] = "d_connacht"
+    other["leaves_with"][0]["takes"] = ["d_connacht"]
     assert "split_leaves_realm" in N.split_rows(now, {"split": other}, {})      # a new title: again
 
 

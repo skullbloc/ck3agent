@@ -25,7 +25,9 @@ import event_prices as EP
 import news
 import redesign as R
 import seat_events as SE
+import shown as SH
 from test_ireland_walk_replies import Gw
+from test_ai_terms import needs_game  # noqa: E402
 
 MUNSTER, BRIAN = 31762, 36303
 ROOT = Path(__file__).resolve().parents[2]
@@ -77,7 +79,7 @@ def test_1a_one_call_sets_the_spending_kinds():
                     "legacy", "decision", "activity"]   # legacy; decision (the gold rule and the income keys); activity
     res = env["result"]
     assert res["vetoes"] == sent and set(res["left_out"]) == {"ally_call", "perk", "war", "faction",
-                                                              "call_in"}   # call_in; decision in the preset
+                                                              "call_in", "scheme", "revoke_title", "prisoner"}   # call_in; decision in the preset
     assert "defensive" in res["left_out"]["ally_call"]
 
 
@@ -147,6 +149,21 @@ MAA_CTORS = {
     "ADD_MAA_TO_REGIMENT_CMD_VTABLE": (0x6591ba0, 0x1d, 0x0bc4b3f0),
 }
 
+#: these offsets are the 1.18.3.1 binary's; beside another version's files there is another binary
+BINARY_MD5 = "09ba163bbff47f2eb8a69692536307e6"
+
+
+def _the_binary() -> bytes:
+    """The bytes of the 1.18.3.1 binary, or a skip."""
+    import hashlib
+    if not BINARY.is_file():
+        pytest.skip("no binary: the game binary is not installed here")
+    data = BINARY.read_bytes()
+    got = hashlib.md5(data).hexdigest()
+    if got != BINARY_MD5:
+        pytest.skip(f"another build: {got}")
+    return data
+
 
 def _lea_target(code: bytes, va: int, at: int) -> int:
     assert code[at:at + 3] == b"\x48\x8d\x05", code[at:at + 7].hex()
@@ -155,9 +172,7 @@ def _lea_target(code: bytes, va: int, at: int) -> int:
 
 def test_1e_the_maa_vtables_are_what_the_constructors_store_at_cmd_0():
     h = (ROOT / "re" / "offsets" / "ck3_offsets.h").read_text()
-    if not BINARY.is_file():
-        pytest.skip("the game binary is not installed here")
-    data = BINARY.read_bytes()
+    data = _the_binary()
     for name, (va, lea_at, want) in MAA_CTORS.items():
         code = data[va:va + 0x40]
         assert _lea_target(code, va, lea_at) == want
@@ -167,9 +182,7 @@ def test_1e_the_maa_vtables_are_what_the_constructors_store_at_cmd_0():
 
 def test_1e_CONTROL_the_hire_ctor_decodes_to_its_own_vtable():
     """The same decoder on CHireMercenaryCompanyCommand's ctor: its +0x00 store is HIRE_MERC_CMD_VTABLE_PRIMARY."""
-    if not BINARY.is_file():
-        pytest.skip("the game binary is not installed here")
-    code = BINARY.read_bytes()[0x600a410:0x600a450]
+    code = _the_binary()[0x600a410:0x600a450]
     at = code.index(b"\x48\x8d\x05")
     assert _lea_target(code, 0x600a410, at) == 0x0bb5d728
 
@@ -190,40 +203,44 @@ def _need_files():
         pytest.skip("the game's files are not installed here")
 
 
-def test_2a_murchads_325_is_500_less_his_perk_and_his_culture_and_rises_at_succession():
-    """A recorded game: 325 under Murchad (ducal_conquest_perk, irish), 425 under Brian (the final save's perks: no
-    ducal_conquest_perk)."""
+def test_2a_murchads_price_is_the_base_less_his_perk_and_his_culture_and_rises_at_succession():
+    """A recorded game: 0.65 of the base under Murchad (ducal_conquest_perk, irish), 0.85 under Brian (the final save's
+    perks: no ducal_conquest_perk): 325 and 425 of the 500 it then was, 195 and 255 of 300."""
     _need_files()
     b = run(R.creation_price_basis(price_gw(["ducal_conquest_perk", "thoughtful_perk"], ["tax_man_perk"]),
-                                   MUNSTER, "k_ireland", 325.0))
-    assert b["base"] == 500.0 and b["discount"] == 0.35
+                                   MUNSTER, "k_ireland", 195.0))
+    assert b["base"] == 300.0 and b["discount"] == 0.35
     by = {x["key"]: x for x in b["sources"]}
-    assert by["ducal_conquest_perk"]["gold"] == -100.0 and by["ethos_courtly (irish)"]["gold"] == -75.0
+    assert by["ducal_conquest_perk"]["gold"] == -60.0 and by["ethos_courtly (irish)"]["gold"] == -45.0
     assert not any(x["source"] == "other (not read)" for x in b["sources"])
     at = b["at_succession"]
-    assert at["heir_id"] == BRIAN and at["price"] == 425.0 and at["rises"] == 100.0
+    assert at["heir_id"] == BRIAN and at["price"] == 255.0 and at["rises"] == 60.0
     assert "ducal_conquest_perk" in at["why"]
 
 
-def test_2a_CONTROL_an_heir_with_the_same_perk_pays_the_same():
+def test_2a_an_heirs_perks_are_not_read_and_the_price_is_said_as_the_most_it_can_be():
+    """A player is not shown them: the reply is one and the same whether he has the perk or not."""
     _need_files()
-    b = run(R.creation_price_basis(price_gw(["ducal_conquest_perk"], ["ducal_conquest_perk"]),
-                                   MUNSTER, "k_ireland", 325.0))
-    assert b["at_succession"]["price"] == 325.0 and b["at_succession"].get("same") is True
+    has, lacks = (run(R.creation_price_basis(price_gw(["ducal_conquest_perk"], p), MUNSTER, "k_ireland", 195.0))
+                  for p in (["ducal_conquest_perk"], []))
+    assert has == lacks and has["at_succession"]["price"] == 255.0 and has["at_succession"]["at_most"] is True
+    assert "perks are not shown" in has["at_succession"]["assumes"]
+    same = run(R.creation_price_basis(price_gw([], []), MUNSTER, "k_ireland", 255.0))                # control
+    assert same["at_succession"]["price"] == 255.0 and same["at_succession"].get("same") is True
 
 
 def test_2a_CONTROL_another_culture_is_not_guessed():
     _need_files()
     b = run(R.creation_price_basis(price_gw(["ducal_conquest_perk"], [], heir_culture="norse"),
-                                   MUNSTER, "k_ireland", 325.0))
+                                   MUNSTER, "k_ireland", 195.0))
     assert "price" not in b["at_succession"] and "norse" in b["at_succession"]["unread"]
 
 
 def test_2b_a_discount_the_reads_do_not_name_is_said_unread():
     _need_files()
-    b = run(R.creation_price_basis(price_gw([], []), MUNSTER, "k_ireland", 300.0))
+    b = run(R.creation_price_basis(price_gw([], []), MUNSTER, "k_ireland", 180.0))
     other = [x for x in b["sources"] if x["source"] == "other (not read)"]
-    assert other and other[0]["gold"] == -125.0 and "may_be" in other[0]
+    assert other and other[0]["gold"] == -75.0 and "may_be" in other[0]
 
 
 # ── The hire counted in the step ──────────────────────────────────────────────────────────────
@@ -266,14 +283,12 @@ def test_A_a_0302_letter_is_priced_as_the_chaplains():
     snap = {"event_watched": True, "event_picks": [pick], "event_rule_events": ["court_chaplain_task.0301"]}
     letters = news._letter_claims(prev, snap, [{"title_id": 480}])
     assert letters[480] is True
-    d = news._letter_decided(snap, 78)
-    assert "0302" in d["decided_by"] and d["lever"]["args"]["args"]["event"] == "court_chaplain_task.0302"
-    d = news._letter_decided({"event_rule_events": []}, 78)
-    assert d["lever"]["args"]["args"]["event"] == "court_chaplain_task.0301"
-    # The 0302 lever is a gold rule too (pay_if, the decline as its else)
-    assert d["lever_also"]["args"]["args"] == {"op": "set", "event": "court_chaplain_task.0302", "answer": "pay_if",
-                                               "option": "court_chaplain_task.0302.a", "currency": "gold",
-                                               "amount": 78, "else": "court_chaplain_task.0301.b"}
+    d = news._letter_decided(snap)
+    assert "one form" in d["decided_by"] and d["lever"]["args"]["args"]["event"] == "claim_letter"
+    d = news._letter_decided({"event_rule_events": []})
+    # One gold rule covers both forms; the price and the free option are not told before the letter comes
+    assert d["lever"]["args"]["args"] == {"op": "set", "event": "claim_letter", "answer": "pay_up_to",
+                                          "amount": "<the most gold to pay>", "keep": "<gold to keep>"}
 
 
 def test_A_the_duchy_claim_option_is_paid_and_the_0301_b_option_declines():
@@ -283,13 +298,12 @@ def test_A_the_duchy_claim_option_is_paid_and_the_0301_b_option_declines():
     assert news._declined(dict(a, applied="court_chaplain_task.0301.b")) is True
     assert news._declined({"event": "court_chaplain_task.0301", "applied": "court_chaplain_task.0301.b",
                            "options": ["court_chaplain_task.0301.a", "court_chaplain_task.0301.b"]}) is True
-    assert news.claim_duchy_gold_cost(14) == 182.0 and news.claim_duchy_gold_cost(30) == 90.0
+    assert news.claim_letter_price(14, duchy=True)["gold"] == 110.0 and news.claim_letter_price(30, duchy=True)["gold"] == 60.0
 
 
 def test_A_CONTROL_rules_on_both_events_decide():
     snap = {"event_rule_events": list(news.CLAIM_LETTERS)}
-    assert news._letter_decided(snap, 78) == {"decided_by": "your event rules on court_chaplain_task.0301 and "
-                                                            "court_chaplain_task.0302"}
+    assert news._letter_decided(snap) == {"decided_by": "your event rule on the claim letter"}
 
 
 def letter_gw():
@@ -298,28 +312,17 @@ def letter_gw():
     return gw
 
 
-def test_5_the_rule_call_on_a_letter_says_what_it_costs_against_the_kingdom(monkeypatch):
-    async def purse(gw, me):
-        return {"gold": 350.0, "monthly_income": 6.3}
-
+@needs_game
+def test_5_the_rule_call_on_a_letter_does_not_say_what_it_will_cost(monkeypatch):
     async def learning(gw, council):
         return 14
-    monkeypatch.setattr(R, "ruler_purse", purse)
     monkeypatch.setattr(news, "chaplain_learning", learning)
-    monkeypatch.setitem(R._NEWS_WITHIN, MUNSTER, "k_ireland")
-    lf = run(SE.letter_facts(letter_gw(), MUNSTER, "court_chaplain_task.0301", "pay_if", "court_chaplain_task.0301.a",
-                             [{"event": "court_chaplain_task.0301"}]))
-    assert lf["each_letter"]["gold"] == 78.0 and lf["months_of_income"] == 12.4
-    assert "until your ruler's death" in lf["claim_lasts"]
-    assert lf["k_ireland"] == {"price": 425.0, "gold": 350.0, "short_now": 75.0, "short_after_one_letter": 153.0}
-    assert "court_chaplain_task.0302" in lf["not_covered"]
-
-
-def test_5_CONTROL_a_declining_rule_carries_no_price():
-    lf = run(SE.letter_facts(letter_gw(), MUNSTER, "court_chaplain_task.0302", "option", news.CLAIM_DECLINE_OPTION,
-                             [{"event": "court_chaplain_task.0301"}, {"event": "court_chaplain_task.0302"}]))
-    assert lf is None
-    assert run(SE.letter_facts(letter_gw(), MUNSTER, "some_event.0001", "pay_if", None, [])) is None
+    from test_event_rule_attacker import told, with_table
+    told("court_chaplain_task.0301", ["court_chaplain_task.0301.a", "court_chaplain_task.0301.b"], MUNSTER)
+    env = run(SE.do_event_rule(with_table(letter_gw()), {"op": "set", "event": "court_chaplain_task.0301", "answer": "pay_if",
+                                             "option": "court_chaplain_task.0301.a", "currency": "gold",
+                                             "amount": 200}, MUNSTER, {"id": MUNSTER}))
+    assert "78" not in str(env["result"]) and env["result"]["claim_letter"] == SH.CLAIM_RULE
 
 
 # ── B, C ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -328,7 +331,7 @@ def test_C_a_check_that_ran_without_a_titles_required_line_passed_the_tier_rule(
     """A recorded game: after d_ulster k_ireland's row read the tier rule unknown."""
     gw = Gw({"query_dejure_progress": {"held": 9, "total": 14, "fraction": 0.64},
              "query_create_title_cost": {"success": True, "engine_valid": True, "engine_reasons": [],
-                                         "price": {"known": True, "currency": "gold", "cost": 325.0, "have": 330.0}}})
+                                         "price": {"known": True, "currency": "gold", "cost": 195.0, "have": 330.0}}})
     row, blk = run(R.title_requirements(gw, MUNSTER, "k_ireland"))
     (tr,) = [q for q in row["requirements"] if q["requirement"] == "tier_rule"]
     assert tr["met"] is True and "listed no" in tr["rule"]
@@ -364,6 +367,6 @@ def test_4_the_stance_view_reads_no_verdict_for_an_unread_siege():
              "query_war_stance": {}})
     v = run(R._war_stance_view(gw, MUNSTER))
     (w,) = v["wars"]
-    assert w["stall_suspect"] is None and "progress_unread" in w["sieges"][0]
+    assert "progress_unread" in w["sieges"][0]
     assert any(x["code"] == "siege_progress_unread" for x in w["limitations"])
     assert not any(x["code"] == "siege_full_not_fallen" for x in w["limitations"])

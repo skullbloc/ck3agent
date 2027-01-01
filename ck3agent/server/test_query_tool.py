@@ -467,27 +467,25 @@ def test_event_log_a_feed_that_fails_is_a_row_and_the_others_report(bridge):
 
 # ── relative_power ────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("mine,theirs,verdict", [
-    (300, 200, "winnable_on_tempo"), (200, 200, "parity_defense_only"),
-    (100, 200, "unfavorable")])
-def test_relative_power_verdict_follows_the_callable_ratio(bridge, mine, theirs, verdict):
+@pytest.mark.parametrize("mine,theirs", [(300, 200), (200, 200), (100, 200)])
+def test_relative_power_gives_the_ratio_and_no_verdict(bridge, mine, theirs):
     bridge.replies["query_alliances"] = lambda p: (
         {"own_military_strength": mine / 2, "total_callable_strength": mine}
         if p["character_id"] == 0 else {"own_military_strength": theirs})
     bridge.replies["query_faction_threat"] = {"factions": [{"power_pct_of_liege": 50}]}
     r = run(ms.query(domain="relative_power", target_id=555))["result"]
-    assert r["offensive_verdict"] == verdict
+    assert not {"offensive_verdict", "internal_safe", "hint"} & set(r) and "demand_needs_power" in r["basis"] and "80" not in r["basis"]
     assert r["offensive_ratio"] == round(mine / theirs, 2)
     assert r["target_id"] == 555 and r["target_strength"] == float(theirs)
-    assert r["internal_ratio"] == 2.0 and r["internal_safe"] is True
+    assert r["internal_ratio"] == 2.0
 
 
 def test_relative_power_without_a_target_compares_only_against_factions(bridge):
     bridge.replies["query_alliances"] = {"own_military_strength": 80}
     bridge.replies["query_faction_threat"] = {"factions": [{"power_pct_of_liege": 90}]}
     r = run(ms.query(domain="relative_power"))["result"]
-    assert "offensive_verdict" not in r and "target_id" not in r
-    assert r["internal_safe"] is False and r["largest_faction_power_pct"] == 90.0
+    assert "offensive_ratio" not in r and "target_id" not in r
+    assert r["largest_faction_power_pct"] == 90.0
 
 
 def test_relative_power_without_my_own_strength_is_refused(bridge):

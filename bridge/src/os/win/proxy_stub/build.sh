@@ -19,7 +19,7 @@ def=$out/version_proxy.def
 {
   echo "LIBRARY version.dll"
   echo "EXPORTS"
-  sed -nE 's/^X\(([A-Za-z0-9_]+), *[0-9]+\).*/  \1=proxy_\1/p' "$here/../../windows/version_exports.h"
+  sed -nE 's/^X\(([A-Za-z0-9_]+), *[0-9]+\).*/  \1=proxy_\1/p' "$here/version_exports.h"
 } > "$def"
 want=$(grep -c '=proxy_' "$def")
 [ "$want" -gt 0 ] || { echo "build.sh: no exports parsed from version_exports.h" >&2; exit 1; }

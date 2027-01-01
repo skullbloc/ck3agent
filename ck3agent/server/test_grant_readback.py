@@ -33,7 +33,9 @@ class Bridge:
     async def read(self, action, params=None):
         self.reads.append(action)
         if action == "query_character":
-            return {"id": (params or {}).get("character_id") or RULER, "alive": True}
+            return {"id": (params or {}).get("character_id") or RULER, "alive": True, "ruler_tier": 3}
+        if action == "query_title_hierarchy":
+            return {"title": {"title_id": COUNTY, "key": "c_x", "tier": 2}}
         if action == "query_dispatch_result":
             return {"success": True, "status": "success", "dispatch_id": (params or {}).get("dispatch_id")}
         if action == "query_title_succession":

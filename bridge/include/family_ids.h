@@ -18,6 +18,11 @@ constexpr uint32_t NONE_RAW = 0xFFFFFFFFu;
 // The character id a raw family slot names, or 0 for none (0xFFFFFFFF, or 0).
 inline uint32_t parent_id(uint32_t raw) { return raw == NONE_RAW ? 0u : (raw & 0xFFFFFFu); }
 
+// `other` is one of the two parents. The ids are parent_id() values: 0 is "none" and never matches.
+inline bool is_parent(uint32_t father, uint32_t mother, uint32_t other) {
+    return other != 0 && (father == other || mother == other);
+}
+
 // Two characters are siblings when a parent each names is the same character (half siblings included). The
 // ids are parent_id() values: 0 is "none" and never matches.
 inline bool siblings(uint32_t a_father, uint32_t a_mother, uint32_t b_father, uint32_t b_mother) {

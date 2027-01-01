@@ -7,20 +7,20 @@ body:
       value: |
         Each CK3 patch needs new offsets, which need reverse engineering: days
         to weeks after the patch, not hours. No ETA is promised. Meanwhile pin
-        the game to 1.18.3.1 (Steam, Properties, Betas). One report per version
+        the game to 1.21.2 (Steam, Properties, Betas, if Steam offers that version there). One report per version
         is enough; add details to the existing issue.
   - type: input
     id: game
     attributes:
       label: Game version
-      placeholder: "1.19.0.1"
+      placeholder: "1.22.0"
     validations:
       required: true
   - type: input
     id: buildid
     attributes:
       label: BuildID
-      description: "`readelf -n <ck3 binary>`, or the line in the bridge log."
+      description: "`readelf -n <ck3 binary>`, or the `REFUSED` line in the bridge log (on Windows it names the CodeView record)."
     validations:
       required: true
   - type: textarea

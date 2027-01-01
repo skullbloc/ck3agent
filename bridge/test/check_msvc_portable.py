@@ -3,7 +3,7 @@
 
 The public CI's "platform layer (windows-latest)" job builds the whole Windows
 bridge with real MSVC (cl.exe): ck3_bridge_core_win (the Linux bridge sources
-over the POSIX shim), ck3_os (the Windows cells), version.dll and their tests.
+over the POSIX shim), ck3_os (the Windows cells), msacm32.dll and their tests.
 The test host cross-builds the same targets with clang-cl, which ACCEPTS the GNU
 spellings cl.exe rejects, so a source can build on the test host and fail
 there (cl.exe refuses __attribute__ from CK3_EARLY_INIT and weak/format attributes, the shim's __extension__ statement expression, the
@@ -82,6 +82,10 @@ ZERO_ARRAY = re.compile(
     r"(?m)(?:^|[;{}])[ \t]*(?!(?:return|delete|case|throw|else|do|co_return|co_yield|sizeof|goto)\b)"
     r"(?:[A-Za-z_][\w:<>]*[ \t*&]+)+([A-Za-z_]\w*)[ \t]*\[[ \t]*0+[ \t]*\][ \t]*;")
 DESIGNATOR = re.compile(r"[{,]\s*\.\s*[A-Za-z_]\w*\s*=(?!=)")
+# A game function's type with a `long` in it: 8 bytes on Linux, 4 on Windows, so a pointer or an int64 handed
+# through one loses its upper half (a hook on the interaction send crashed the game so). int64_t or uintptr_t instead.
+LONG_ONE = r"(?<!\blong )\blong\b(?!\s+(?:long|double)\b)"
+LONG_IN_FN = re.compile(r"\(\s*\*\s*\w*\s*\)\s*\([^();]*" + LONG_ONE + r"[^();]*\)|" + LONG_ONE + r"\s*\(\s*\*\s*\w*\s*\)\s*\(")
 STMT_EXPR_OPEN = re.compile(r"\(\s*\{")
 
 # POSIX/Linux header names: each must be provided by the shim directory.
@@ -94,7 +98,7 @@ POSIX_HEADER = re.compile(
 GCC_ONLY_HEADER = {"x86intrin.h", "cpuid.h", "execinfo.h", "cxxabi.h", "features.h", "malloc.h"}
 # Generated at build time into the binary dir (CMakeLists.txt gen_provenance_win,
 # gen_win_offsets); their generators write plain constants.
-GENERATED = {"build_provenance.h"}
+GENERATED = {"build_provenance.h", "build_gates.h", "pinned_identity_target.h"}
 
 KNOWN_DEFINED = {"_WIN32": 1, "_WIN64": 1, "_MSC_VER": 1940, "_M_X64": 100, "_M_AMD64": 100,
                  "__cplusplus": 201703, "WIN32_LEAN_AND_MEAN": 1, "NOMINMAX": 1}
@@ -352,6 +356,9 @@ def scan_text(rel: str, src: str) -> tuple[list[str], list[tuple[str, str]]]:
     for m in ELVIS.finditer(code):
         if live(m.start()):
             add(m.start(), "`?:` with the middle operand omitted")
+    for m in LONG_IN_FN.finditer(code):
+        if live(m.start()) and "/os/" not in f"/{rel}":      # the shim's and the system's own types are Windows'
+            add(m.start(), "`long` in a function-pointer type (4 bytes on Windows): int64_t or uintptr_t")
     for m in CASE_RANGE.finditer(code):
         if live(m.start()):
             add(m.start(), "case range `case a ... b:`")
@@ -550,6 +557,8 @@ def census(bridge: Path) -> tuple[list[str], list[str]]:
 
 # ── controls ─────────────────────────────────────────────────────────────────
 BAD = {
+    "long_arg": "using f = char(*)(uintptr_t* ctx, long extra);\n",
+    "long_return": "auto f = reinterpret_cast<unsigned long(*)(void*, int)>(p);\n",
     "attr": "static int x __attribute__((unused));\n",
     "early": "static const Foo g CK3_X __attribute__((init_priority(101)))(1);\n",
     "ext": "#define S(b) (__extension__({ int r = f(b); r; }))\n",
@@ -571,6 +580,7 @@ BAD = {
     "ifndef_msc": "#ifndef _MSC_VER\n#else\nint z __attribute__((weak));\n#endif\n",
 }
 GOOD = {
+    "long_long_arg": "using f = long long(*)(void*, long long, unsigned long long);\nlong n = strtol(p, &e, 10);\n",
     "comment": "// __attribute__((weak)) is GNU; ({ x; }) too\nint a;\n",
     "block": "/* __atomic_load_n(p) and case 1 ... 2: */ int b;\n",
     "string": "const char* s = \"__attribute__ ({ x; }) ?: .x = 1\";\n",

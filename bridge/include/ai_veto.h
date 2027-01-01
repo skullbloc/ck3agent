@@ -56,6 +56,9 @@
 //                                              site 0x4dbc2ac. 00_alliance.txt: ai_accept and no reply delay, so
 //                                              an AI recipient answers inside the send, as vassal_offer's;
 //                                              dropped, the call never reaches him and no decline runs)
+//   scheme        CSendCharacterInteractionCommand whose interaction starts a scheme (kSchemeInteractionKeys),
+//                                              sent by the watched ruler's AI: a player's ruler starts none by
+//                                              himself. The seat's own starts are the bridge's (never dropped)
 // Each carries the acting ruler's full character id at cmd+0x20, except the interaction,
 // whose actor is at cmd+0x2f8 (the interaction context copied whole to cmd+0x20), and the two faction
 // commands (cmd+0x24). The bridge's own faction calls (factions.cpp) run the engine's join/create/leave
@@ -83,13 +86,17 @@
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#ifdef CK3_TARGET_BUILD
+#include "ck3_offsets.h"
+#endif
 
 namespace bridge::ai_veto {
 
 enum class What : uint8_t { kCreateTitle = 0, kLaw = 1, kMercenary = 2, kConstruction = 3, kAllyCall = 4,
                             kPerk = 5, kDecision = 6, kVassalOffer = 7, kMenAtArms = 8, kWar = 9, kCourtType = 10,
-                            kFaction = 11, kLegacy = 12, kCallIn = 13, kActivity = 14 };
-inline constexpr int kWhatCount = 15;
+                            kFaction = 11, kLegacy = 12, kCallIn = 13, kActivity = 14, kScheme = 15, kRevokeTitle = 16,
+                            kPrisoner = 17 };
+inline constexpr int kWhatCount = 18;
 inline constexpr int kNone = -1;
 
 inline const char* what_name(int w) {
@@ -109,6 +116,9 @@ inline const char* what_name(int w) {
     case 12: return "legacy";
     case 13: return "call_in";
     case 14: return "activity";
+    case 15: return "scheme";
+    case 16: return "revoke_title";
+    case 17: return "prisoner";
     }
     return "?";
 }
@@ -144,9 +154,14 @@ inline uint32_t unclassified_ruler(uint32_t word_at_0x20, bool watched) {
 }
 //: CSendCharacterInteractionCommand: the interaction context is copied whole to cmd+0x20, so its
 //: actor (ctx+0x2d8) is at cmd+0x2f8 (re_interaction_command.md §1, HIGH).
-inline constexpr size_t kInteractionActorOffset = 0x2f8;
 //: Its recipient (ctx+0x2dc) at cmd+0x2fc: the watched ruler of a vassal_offer is the one OFFERED to.
+#if defined(CK3_TARGET_BUILD)
+inline constexpr size_t kInteractionActorOffset = ck3::send_interaction_cmd::ACTOR;
+inline constexpr size_t kInteractionRecipientOffset = ck3::send_interaction_cmd::RECIPIENT;
+#else
+inline constexpr size_t kInteractionActorOffset = 0x2f8;
 inline constexpr size_t kInteractionRecipientOffset = 0x2fc;
+#endif
 //: The kind of an interaction the WATCHED ruler's own AI sends (the actor is watched): call_ally_interaction is
 //: an ally_call; hire_laamp_mercenaries_interaction (06_ep3_laamp_interactions.txt: the actor pays
 //: ep3_hire_laamp_mercs_cost_value gold with pay_short_term_gold for a landless adventurer's band) is a mercenary
@@ -197,7 +212,9 @@ inline constexpr size_t kMaaAddTypeOffset = 0x28;
 //: On Windows the regiment's owner is at +0x12C (ck3_offsets_win.h struct_layout::
 //: REGIMENT_OWNER_CHAR_ID: 16,621 of 16,621 regiments of a paired 1.18.3.1 save agree with the Linux
 //: +0x124); its id stays at +0x10. ai_veto.cpp asserts both against the build's ck3_offsets.h.
-#if defined(_WIN32)
+#if defined(CK3_TARGET_BUILD)
+inline constexpr size_t kRegimentOwnerCharOffset = ::regiment::OWNER_CHAR_ID;
+#elif defined(_WIN32)
 inline constexpr size_t kRegimentOwnerCharOffset = 0x12c;
 #else
 inline constexpr size_t kRegimentOwnerCharOffset = 0x124;
@@ -213,8 +230,13 @@ inline constexpr uint32_t kMaaAddFlag = 1;
 //: cmd+0x20 and its host's full id (plan+0x8, ActivityPlan_ctor FUN_05b709a0) at cmd+0x28. The type's key is the db
 //: object's std::string at +0x10 (the 867 dump: "activity_feast"). The post site deletes the command through its
 //: vt[1] when the slot is not null after the dispatch, and builds nothing after it.
+#if defined(CK3_TARGET_BUILD)
+inline constexpr size_t kActivityTypeOffset = ck3::start_activity_cmd::PLAN + ck3::activity_plan::TYPE;
+inline constexpr size_t kActivityHostOffset = ck3::start_activity_cmd::PLAN + ck3::activity_plan::HOST;
+#else
 inline constexpr size_t kActivityTypeOffset = 0x20;
 inline constexpr size_t kActivityHostOffset = 0x28;
+#endif
 //: The activity types the activity veto spares per ruler (the ones the seat put to its AI with host_activity).
 inline constexpr int kMaxActivitySpares = 4;
 
@@ -233,6 +255,41 @@ inline constexpr int kFactionInteractionCount = 4;
 inline constexpr const char* kFactionInteractionKeys[kFactionInteractionCount] = {
     "create_claimant_faction_against_interaction", "create_ceremonial_claimant_faction_against_interaction",
     "start_independence_faction_interaction", "join_independence_faction_interaction"};
+//: The interactions that start a scheme: every one of common/character_interactions with a `scheme` of its own, in the
+//: files of 1.18.3.1 and 1.21.2 (schemes the game starts by an event or a decision are not among them). Resolved by key
+//: on the game thread; one a build does not have stays 0.
+inline constexpr const char* kSchemeInteractionKeys[] = {
+    "agitate_civic_unrest_interaction", "befriend_interaction", "celestial_movement_power_promote_interaction",
+    "celestial_movement_power_slander_interaction", "celestial_siphon_treasury_interaction",
+    "claim_throne_interaction", "convert_to_witchcraft_interaction", "coup_ceremonial_liege_interaction",
+    "court_interaction", "elope_interaction", "fabricate_hook_interaction", "gdp_incite_unrest_start_interaction",
+    "influence_house_ambition_interaction", "learn_language_interaction", "overthrow_regent_scheme_interaction",
+    "seduce_interaction", "seize_realm_interaction", "start_abduct", "start_challenge_status_interaction",
+    "start_coerce_contribution_interaction", "start_coerce_tributary_interaction",
+    "start_damage_legitimacy_interaction", "start_depose_interaction", "start_disbelieve_mandala_interaction",
+    "start_dispute_border_interaction", "start_expand_power_base_interaction", "start_foster_legitimacy_interaction",
+    "start_found_despotate_interaction", "start_gdp_disrupt_trade_routes_interaction",
+    "start_generate_claim_interaction", "start_gg_align_undecided_interaction",
+    "start_gg_claim_leadership_interaction", "start_gg_replace_ruler_interaction",
+    "start_gg_switch_sides_interaction", "start_hostile_takeover_interaction", "start_ingratiate_family_interaction",
+    "start_leverage_contribution_interaction", "start_murder_interaction", "start_patrician_find_secrets_interaction",
+    "start_patrician_promote_interaction", "start_patrician_slander_interaction", "start_promote_interaction",
+    "start_raid_estate_interaction", "start_slander_interaction", "start_steal_trade_post_interaction",
+    "start_stealing_back_artifact", "start_subsume_province_interaction", "start_teach_governor_interaction",
+    "steal_herd_interaction", "steal_market_insights_interaction", "study_faith_interaction", "sway_interaction"};
+inline constexpr int kSchemeInteractionCount = sizeof kSchemeInteractionKeys / sizeof *kSchemeInteractionKeys;
+//: The interactions by which a ruler takes a title from its holder under him: his own, the lease he gave, and the one he
+//: sends as another's regent (00_revoke_title, 00_lease and 00_diarch_interactions.txt). Resolved as the scheme kind's.
+inline constexpr const char* kRevokeInteractionKeys[] = {
+    "revoke_title_interaction", "revoke_leased_title_interaction", "diarch_revoke_title_interaction"};
+inline constexpr int kRevokeInteractionCount = sizeof kRevokeInteractionKeys / sizeof *kRevokeInteractionKeys;
+//: What a ruler does with a prisoner of his, or with the reason he holds to take one: he forgives it, lets him go, asks a
+//: ransom, or harms him (00_prison and 00_vassal_interactions.txt). Taking a prisoner is not among them. Resolved as above.
+inline constexpr const char* kPrisonerInteractionKeys[] = {
+    "release_from_prison_interaction", "pardon_interaction", "ransom_interaction", "execute_prisoner_interaction",
+    "move_to_dungeon_interaction", "torture_interaction", "castrate_interaction", "blind_interaction"};
+inline constexpr int kPrisonerInteractionCount = sizeof kPrisonerInteractionKeys / sizeof *kPrisonerInteractionKeys;
+//: Is this type one of `n` resolved ones (the faction kind's, the scheme kind's, the revoke_title kind's, the prisoner kind's)?
 inline bool faction_interaction(uint64_t itype, const uint64_t* resolved, int n) {
     for (int i = 0; itype && i < n; ++i)
         if (resolved[i] == itype) return true;
@@ -249,12 +306,26 @@ inline int64_t legacy_price(int32_t base, int32_t per, int32_t count, bool held)
     return static_cast<int64_t>(per) * (held ? count - 1 : count) + base;
 }
 
+#if defined(CK3_TARGET_1_21_2)
+//: 1.21.2 passes a law with CChangeLawCommand: +0x20 whose law it is, +0x24 who acts (a vassal's AI may change
+//: his liege's), +0x28 the law, +0x30 how. A construction's building is one word further on.
+inline constexpr size_t kLawActorOffset = ::funcs::CHANGE_LAW_CMD_ACTOR;
+inline constexpr size_t kConstructionTypeOffset = 0x30;
+#else
+inline constexpr size_t kConstructionTypeOffset = 0x2c;
+#endif
 inline constexpr size_t ruler_offset(int what) {
-    return what == static_cast<int>(What::kAllyCall) || what == static_cast<int>(What::kWar) ? kInteractionActorOffset
+    return what == static_cast<int>(What::kAllyCall) || what == static_cast<int>(What::kWar) ||
+                   what == static_cast<int>(What::kScheme) || what == static_cast<int>(What::kRevokeTitle) ||
+                   what == static_cast<int>(What::kPrisoner)
+               ? kInteractionActorOffset
          : what == static_cast<int>(What::kVassalOffer) || what == static_cast<int>(What::kCallIn)
                ? kInteractionRecipientOffset
          : what == static_cast<int>(What::kMenAtArms) ? kMaaCreateOwnerOffset
          : what == static_cast<int>(What::kFaction) ? kFactionCmdActorOffset
+#if defined(CK3_TARGET_1_21_2)
+         : what == static_cast<int>(What::kLaw) ? kLawActorOffset
+#endif
          : what == static_cast<int>(What::kActivity) ? kActivityHostOffset : kCmdRulerOffset;
 }
 

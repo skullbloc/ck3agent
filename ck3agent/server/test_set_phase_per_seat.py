@@ -31,6 +31,11 @@ import sys
 
 import pytest
 
+#: nine values a seat might choose
+GENOME = {"boldness": 85, "energy": 90, "greed": -20, "rationality": 50, "vengefulness": 30, "compassion": -10,
+          "honor": 20, "zeal": 40, "sociability": 30}
+
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 
 redesign = pytest.importorskip("redesign")
@@ -63,39 +68,26 @@ class RecordingGateway:
         return {"tick": 1, "game_date": "1066.09.15"}
 
 
-def _run(phase, cid=30853):
+def _run(genome=GENOME, cid=30853):
     gw = RecordingGateway(cid)
-    env = asyncio.run(redesign.set_phase_impl(gw, phase=phase, character_id=cid))
+    env = asyncio.run(redesign.set_phase_impl(gw, overrides=genome, character_id=cid))
     return gw, env
 
 
 def test_set_phase_NEVER_writes_the_world_wide_DeclareWar_byte():
     """The rule's own row: set_phase never writes the world-wide byte. Driven, not grepped."""
-    gw, env = _run("expansion")
+    gw, env = _run()
     actions = [a for a, _ in gw.writes]
     assert "toggle_ai_subsystem" not in actions, (
         "set_phase issued a world-wide write: " + repr(gw.writes))
     assert actions, "the function wrote nothing at all — the test would be vacuous"
 
 
-@pytest.mark.parametrize("phase", sorted(redesign.PHASE_GENOME))
-def test_NO_phase_writes_the_global_byte(phase):
-    """Every phase, not just the one that used to set it ON. The superseded code routed
-    the phase's disposition to the global byte in BOTH directions — expansion
-    turned it on, defensive phases turned it OFF, which froze the world's AI
-    declarations — so a row that only checked `expansion` would miss half of it."""
-    gw, _ = _run(phase)
-    assert "toggle_ai_subsystem" not in [a for a, _ in gw.writes]
-
-
-def test_TWO_SEATS_WITH_OPPOSITE_PHASES_leave_the_global_byte_untouched():
-    """The control the rule named. Two seats, opposite phases, as seats sharing
+def test_TWO_SEATS_WITH_OPPOSITE_AXES_leave_the_global_byte_untouched():
+    """The control the rule named. Two seats, opposite values, as seats sharing
     one game do to each other every cycle."""
-    phases = sorted(redesign.PHASE_GENOME)
-    a, b = phases[0], phases[-1]
-    assert a != b, "need two distinct phases for this to be a real opposition"
-    gw_a, _ = _run(a, cid=30853)
-    gw_b, _ = _run(b, cid=35395)
+    gw_a, _ = _run(GENOME, cid=30853)
+    gw_b, _ = _run({"boldness": -90, "greed": -1}, cid=35395)
     both = [x for x in gw_a.writes + gw_b.writes if x[0] == "toggle_ai_subsystem"]
     assert not both, f"a world-wide write survived: {both}"
     # and each seat wrote ONLY about its own character
@@ -105,11 +97,22 @@ def test_TWO_SEATS_WITH_OPPOSITE_PHASES_leave_the_global_byte_untouched():
         assert not foreign, f"seat {cid} wrote about another character: {foreign}"
 
 
-def test_the_phase_writes_the_genome_for_this_seat_and_no_toggle():
+def test_a_named_posture_is_refused_and_says_how_to_name_axes():
+    gw = RecordingGateway()
+    for kw in ({"phase": "expansion"}, {"phase": "berserk"}, {"phase": "expansion", "overrides": GENOME}):
+        env = asyncio.run(redesign.set_phase_impl(gw, character_id=30853, **kw))
+        assert env["ok"] is False and "no named postures" in env["blocked"]["summary"], env
+        assert "boldness" in env["blocked"]["summary"] and "-100 to 100" in env["blocked"]["summary"]
+    env = asyncio.run(redesign.steer_impl(gw, character_id=30853, personality={"expansion": 1}))
+    assert env["ok"] is False and "no named postures" in env["blocked"]["summary"], env
+    assert gw.writes == []
+
+
+def test_the_call_writes_the_genome_for_this_seat_and_no_toggle():
     """The per-character subsystem mask (a record the engine
-    never read) is deleted. The phase is still per-seat, not a no-op: it writes
+    never read) is deleted. The call is still per-seat, not a no-op: it writes
     this seat's genome."""
-    gw, env = _run("expansion")
+    gw, env = _run()
     actions = [a for a, _ in gw.writes]
     assert "set_ai_personality" in actions
     assert not [a for a in actions if "subsystem" in a], actions
@@ -129,7 +132,7 @@ def test_the_phase_writes_the_genome_for_this_seat_and_no_toggle():
 ])
 def test_bad_overrides_are_refused_and_nothing_is_written(overrides, needle):
     gw = RecordingGateway()
-    env = asyncio.run(redesign.set_phase_impl(gw, phase="expansion", character_id=30853,
+    env = asyncio.run(redesign.set_phase_impl(gw, character_id=30853,
                                               overrides=overrides))
     assert env["ok"] is False and env["blocked"]["gate"] == "invalid_argument"
     assert needle in env["blocked"]["summary"]
@@ -138,9 +141,9 @@ def test_bad_overrides_are_refused_and_nothing_is_written(overrides, needle):
     assert redesign.personality_refusal(overrides) in env["blocked"]["summary"]
 
 
-def test_control_good_overrides_are_written_over_the_phase():
+def test_control_good_overrides_are_written():
     gw = RecordingGateway()
-    env = asyncio.run(redesign.set_phase_impl(gw, phase="expansion", character_id=30853,
+    env = asyncio.run(redesign.set_phase_impl(gw, character_id=30853,
                                               overrides={"boldness": 100, "greed": -100}))
     assert env["ok"] is True
     (_, p), = [w for w in gw.writes if w[0] == "set_ai_personality"]
@@ -166,10 +169,10 @@ class FaultingGateway(RecordingGateway):
 
 
 def test_a_faulted_personality_write_blocks_the_phase():
-    """The personality write IS the phase. Its fault used to
+    """The personality write is the call. Its fault used to
     become a `personality_write_warning` beside verdict applied. RED without the rule."""
     gw = FaultingGateway({"error": "memory_access_fault"})
-    env = asyncio.run(redesign.set_phase_impl(gw, phase="expansion", character_id=30853))
+    env = asyncio.run(redesign.set_phase_impl(gw, overrides=GENOME, character_id=30853))
     assert env.get("verdict") == "rejected" and env.get("ok") is False, env
     assert env["blocked"]["raw_reason"] == "memory_access_fault", env["blocked"]
     assert [a for a, _ in gw.writes] == ["set_ai_personality"], "nothing more is written"
@@ -177,6 +180,6 @@ def test_a_faulted_personality_write_blocks_the_phase():
 
 def test_an_unconfirmed_personality_write_is_not_applied():
     gw = FaultingGateway({"status": "sent_no_confirmation", "action": "set_ai_personality"})
-    env = asyncio.run(redesign.set_phase_impl(gw, phase="expansion", character_id=30853))
+    env = asyncio.run(redesign.set_phase_impl(gw, overrides=GENOME, character_id=30853))
     assert env.get("verdict") != "applied", env
     assert env["blocked"]["gate"] == "confirmation_pending", env["blocked"]

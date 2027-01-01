@@ -6,9 +6,9 @@
 > generated Windows offset headers) and a Windows installer under
 > `installer/windows/`; which platforms a release supports is stated in the
 > README and in [supported-versions.md](../supported-versions.md), not here.
-> Today the Windows bridge builds with clang-cl and the MSVC libraries (xwin)
-> from Linux (docs/porting), CI builds its platform layer with MSVC, and it is not yet
-> proven on a live Windows game; no release supports Windows.
+> The Windows bridge builds with clang-cl and the MSVC libraries (xwin)
+> from Linux (docs/porting), and CI builds its platform layer with MSVC. Release 2026.12.13 is the
+> first that supports Windows.
 
 - **Status:** proposed (design of record for releases after 2026.10.0)
 - **Date:** 2026-10-17; amended 2026-10-18 (see "Review amendments")
@@ -147,7 +147,7 @@ start); parity: 24-30. macOS is not scheduled.
 project's private research tree and are not published. The `re/scripts` and `re/findings` subset behind the
 string-anchor/RTTI method ships under `re/`: the tools, the two anchor
 procedures and how to run them on a new binary are in
-[re/README.md](../../re/README.md).
+[re/README.md](https://github.com/skullbloc/ck3agent/blob/main/re/README.md).
 
 ## Context
 
@@ -253,6 +253,12 @@ vtables by the locator pointer one slot before each. macOS keeps the Itanium wal
 
 **Injection.** Three options were weighed:
 
+(Changed in December 2026: the name is `msacm32.dll`, which the game's
+`fmod.dll` imports. Windows 11 24H2 now applies a compatibility fix to
+`ck3.exe` that loads the system's own `version.dll` before the game's imports, so a
+`version.dll` beside the game is no longer opened. The rows below that name
+`version.dll` are records of runs made before that.)
+
 (a) **Proxy DLL beside `ck3.exe`** (`version.dll`, `winmm.dll` or `dinput8.dll`,
 whichever `ck3.exe` imports; *verify* from its import table). The loader
 resolves an application-directory DLL before the system one for any import
@@ -323,9 +329,9 @@ cannot be mistaken for working code.
 | `hook_plan` | `stubs.cpp` | stub | `test_os_stubs` | needs `ck3.exe` (per-hook CFG/CET, P6) |
 | `exec_interposition` | `stubs.cpp` | n/a | `test_os_stubs` | `unavailable_on_platform`: a proxy DLL replaces it |
 
-The `ck3_bridge_win` DLL target is built as `version.dll`: the layer, the
-proxy forwards (`windows/proxy.cpp`, every export of the real `version.dll`,
-`.def` generated from `windows/version_exports*.h`) and a `DllMain` that starts
+The `ck3_bridge_win` DLL target is built as `msacm32.dll`: the layer, the
+proxy forwards (`windows/proxy.cpp`, every export of the real `msacm32.dll`,
+`.def` generated from `windows/acm_exports.h`) and a `DllMain` that starts
 the P4 init thread (identity gate, nothing else; see the P4 row below). The `windows-latest` CI leg builds all of it and runs
 the tests, and gates since it was green on real MSVC. macOS is all
 typed refusals (`macos/stubs.cpp`), built on `macos-15`.

@@ -21,6 +21,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#ifdef CK3_TARGET_BUILD
+#include "ck3_offsets.h"
+#endif
 
 namespace bridge::faction_demand {
 
@@ -91,9 +94,15 @@ inline int choose(Want w, const Options& o, const std::vector<std::string>& keys
 // name (`text = { first_valid = ... }`) is a composite entry: its alternatives are a pointer
 // array at +0x08 with the count at +0x14 (the composite's destructor, image FUN_07504e60 /
 // FUN_07503520, destroys exactly those), and +0x30 holds no key string.
+#ifdef CK3_TARGET_BUILD   // another CK3 build: its own values, a missing one unreadable
+inline constexpr size_t kEntryKey = ck3::event_sys::OPTION_ENTRY_KEY;
+inline constexpr size_t kChildren = ck3::event_sys::OPTION_NAME_CHILDREN;
+inline constexpr size_t kChildCount = ck3::event_sys::OPTION_NAME_CHILD_COUNT;
+#else
 inline constexpr size_t kEntryKey = 0x30;        // CSingleDesc: std::string {ptr, len}
 inline constexpr size_t kChildren = 0x08;        // composite: entry* array
 inline constexpr size_t kChildCount = 0x14;      // composite: int32 count
+#endif
 inline constexpr int kMaxChildren = 16;
 inline constexpr int kMaxDepth = 3;
 inline constexpr size_t kMaxKeyLen = 64;

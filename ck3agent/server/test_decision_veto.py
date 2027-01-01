@@ -23,6 +23,7 @@ import news
 import notes as N
 import redesign as R
 import seat_events as SE
+import shown as SH
 from test_ireland_walk_replies import Gw
 from test_ally_call_and_perk_veto import ME, Veto, VGw, actor, run, snap, two  # noqa: F401  (fixtures: _fresh is autouse there)
 
@@ -92,7 +93,7 @@ def test_1_set_decision_without_keys_says_it_drops_the_free_stress_ones_too():
     gw = VGw(DVeto())
     env = run(SE.do_ai_veto(gw, {"op": "set", "what": "decision"}, 0, actor()))
     assert env["verdict"] == "applied" and env["result"]["decision_keys"] == []
-    assert "stress_loss_" in env["result"]["note"]
+    assert env["result"]["note"] == SE.DECISION_ALL_NOTE and "stress_loss_" not in env["result"]["note"]
 
 
 def test_1_keys_that_do_not_read_back_are_not_applied():
@@ -126,7 +127,7 @@ def test_1_a_dropped_conversion_is_news_with_its_price_from_both_cultures_and_th
               snap("1087.11.01", [dec_rec(1), dec_rec(2, date="1087.10.20")], vetoes=["decision"], chr_sect=irish))
     (row,) = out["ai_vetoed"]
     assert row["what"] == "decision" and row["key"] == CONVERT and row["attempts"] == 2
-    assert row["price"] == {"prestige": -1000} and "10_culture_conversion_decisions.txt" in row["price_basis"]
+    assert row["price"] == {"prestige": -1000} and row["price_basis"] == SH.DECISION_NOTE
     assert row["prestige_at_attempt"] == 1212.9
     assert row["next"] == {"tool": "do", "args": {"intent": "take_decision", "args": {"decision": CONVERT}}}
 
@@ -145,9 +146,9 @@ def test_1_a_free_or_computed_decision_price_is_said_so():
         dec_rec(1, key="stress_loss_drunkard_decision", dropped=False),
         dec_rec(2, key="commission_epic_decision", dropped=False)]))
     free, epic = out["ai_acted"]
-    # its effect fires the on_action stress_loss_drunkard, whose events take medium_prestige_loss (the files)
-    assert free["price"] == {"prestige": -150} and "stress_trait_coping_decisions.1001" in " ".join(free["fires"])
-    assert "price" not in epic and epic["price_unknown"]["gold"].startswith("unknown: medium_gold_value")
+    # its effect fires an on_action whose events take prestige: what follows a decision is neither told nor hinted
+    assert free["price"] == SH.NO_PRICE and "fires" not in free and "stress_trait_coping" not in str(free)
+    assert "price" not in epic and epic["price_unknown"]["gold"].startswith("unknown: worked out in play")
 
 
 def test_1_the_seats_own_take_decision_is_not_the_ais():
@@ -173,7 +174,7 @@ def test_1_the_first_news_and_the_culture_warning_name_the_decision_lever():
     kinds = ai["veto"]["args"]["args"]["what"] if "turn_one_notes" in out else None
     assert kinds is None or "decision" in kinds
     full = news.ai_spends()
-    assert full["decisions"]["lever"]["args"]["args"] == {"op": "set", "what": "decision", "keys": [CONVERT]}
+    assert full["decisions"]["lever"]["args"]["args"] == {"op": "set", "what": "decision", "keys": ["<decision key>"]}
 
 
 def _graph_gw():
@@ -200,7 +201,6 @@ def test_1_the_turn_one_note_names_the_decision_veto_within_the_budgets():
     # The note no longer gives every ruler the culture key and the create_title veto (Munster
     # is Irish in Irish land, and a duke's create_title veto blocks his second duchy); the culture veto rides on
     # observe's culture_conversion_ahead row, which carries it keyed (test_1_... above), and create_title is a count's
-    assert "culture_conversion_ahead" in text
     # In one test series every seat vetoes create_title on turn one and mints its duchies and k_ireland itself (the AI
     # spent the ruler's gold on d_meath and k_ireland at its own time; the seat's own mint_title proven live)
     # One call sets the spending kinds (create_title among them; seat_events.AI_VETO_PRESETS)
@@ -211,7 +211,8 @@ def test_1_the_turn_one_note_names_the_decision_veto_within_the_budgets():
     assert N.problems(doc) == []
     sizes = [len(json.dumps([N.render(n) for n in doc["notes"] if n["topic"] == t], ensure_ascii=False).encode())
              for t in doc["topics"]]
-    assert sum(sizes) <= 7416
+    # 7847: the pool after the three general succession and title-price notes (each served set has its own cap)
+    assert sum(sizes) <= 7847
 
 
 def test_1_the_listing_carries_decision_and_keys_within_its_caps():
@@ -221,15 +222,14 @@ def test_1_the_listing_carries_decision_and_keys_within_its_caps():
     out = [{"name": d["name"], "description": d.get("description", ""), "inputSchema": d["inputSchema"]}
            for d in out]
     dump = json.dumps(out)
-    assert "ai_veto: args.{what=create_title|law|mercenary|construction|ally_call|perk|decision|vassal_offer|men_at_arms|war|court_type|faction|legacy|call_in|activity|spending, keys, replace, op}" in dump  # every kind, replace, and the spending preset
-    assert len(out) == 13 and len(dump) <= 31_049 and len(json.dumps(out, indent=1)) <= 36_298
+    assert "ai_veto: args.{what=create_title|law|mercenary|construction|ally_call|perk|decision|vassal_offer|men_at_arms|war|court_type|faction|legacy|call_in|activity|scheme|revoke_title|prisoner|spending, keys, replace, op}" in dump  # every kind, replace, and the spending preset
+    assert len(out) == 13 and len(dump) <= 31_513 and len(json.dumps(out, indent=1)) <= 36_685
 
 
 @need_files
 def test_1_decision_price_reads_numbers_script_values_and_says_unknown_otherwise():
     assert EP.decision_price("scrape_the_barrel_decision")["prestige"] == -150.0
-    assert EP.decision_price("stress_loss_drunkard_decision")["fires"][0]["on_action"] == "stress_loss_drunkard"
-    assert EP.decision_price(CONVERT)["prestige"].startswith("unknown: -1000 x multipliers")
+    assert "fires" not in EP.decision_price("stress_loss_drunkard_decision")
     assert EP.decision_price(CONVERT, "irish", "norse")["prestige"] == -1000
     assert "unread" in EP.decision_price("no_such_decision")
 
@@ -249,6 +249,7 @@ def test_2_an_answered_event_names_its_price_and_the_rule_for_the_option_costing
     assert row["next"]["args"]["args"] == {"op": "set", "event": TRAVEL, "answer": "option", "option": TRAVEL + ".a"}
 
 
+@need_files
 def test_2_an_answered_event_that_costs_nothing_keeps_the_first_option_call():
     row = SE.pick_row({"event": TRAVEL, "options": [TRAVEL + ".a", TRAVEL + ".b"],
                        "applied": {"index": 0, "key": TRAVEL + ".a"}, "date": "1070.03.02"})
@@ -316,11 +317,22 @@ def test_1_the_list_prices_a_decision_attempt_from_its_files():
     env = run(SE.do_ai_veto(VGw(t), {"op": "list"}, 0, actor()))
     a, b = env["result"]["attempts"]
     assert a["price"] == {"prestige": -150.0} and "price_unread" not in a
-    assert b["price_unknown"].startswith("no file under common/decisions")
+    assert b["price_unknown"] == EP.DECISION_UNREAD
+
+
+def test_1_a_decision_cost_named_by_a_file_constant_is_read(tmp_path, monkeypatch):
+    """A live read: Castile's AI posted sale_of_titles_decision (dropped); its cost was the file's @constant."""
+    f = tmp_path / "decisions.txt"
+    f.write_text("@price = 250\nsome_decision = {\n\tcost = { prestige = @price }\n}\n", encoding="utf-8")
+    monkeypatch.setattr(EP, "decision_file", lambda key: f)
+    assert EP.decision_price("some_decision")["prestige"] == -250.0
 
 
 @need_files
-def test_1_a_decision_cost_named_by_a_file_constant_is_read():
-    """A live read: Castile's AI posted sale_of_titles_decision (dropped); its cost is the file's @constant."""
-    p = EP.decision_price("sale_of_titles_decision")
-    assert isinstance(p["prestige"], float) and p["prestige"] < 0, p
+def test_1_a_decision_cost_worked_out_from_the_ruler_is_said_unread():
+    """The same decision now costs 250 for each rank above a baron (00_lifestyle_decisions.txt): no figure is given for it."""
+    t = EP.decision_file("sale_of_titles_decision").read_text(encoding="utf-8-sig")
+    cost = t[t.index("\nsale_of_titles_decision = {"):]
+    cost = cost[cost.index("\n\tcost = {"):][:200]
+    assert "value = 250" in cost and "value = root.highest_held_title_tier" in cost and "subtract = 1" in cost
+    assert str(EP.decision_price("sale_of_titles_decision")["prestige"]).startswith("unknown")

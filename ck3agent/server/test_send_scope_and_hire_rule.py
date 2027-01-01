@@ -166,29 +166,96 @@ TITLED = ("buy_claim_interaction", "grant_titles_interaction", "hof_ask_for_clai
 def test_1b_a_title_interaction_says_its_check_ran_without_the_title(name):
     g = Gw({"query_interaction_check": _no_title, "query_character": {"id": ME, "alive": True}})
     res = run(R.acceptance_impl(g, name, LORD, ME))["result"]
-    assert res["not_checked"] == R.TITLE_NOT_CHECKED
-    assert res["refused"]["retry"] != "never" and res["refused"]["not_checked"] == R.TITLE_NOT_CHECKED
+    assert res["not_checked"] == R.TITLE_NOT_CHECKED and "title_id" in R.TITLE_NOT_CHECKED
+    # the only thing the game missed is the title nobody gave it: neither a yes nor a refusal of the send
+    assert res["sendable"] is None and res["would_accept"] is None and "refused" not in res
+
+
+def _with_title(echo=True, **row):
+    def answer(p):
+        r = dict({"target_id": p["candidates"][0], "sendable": True, "answer": "yes", "accept_score": 200.0}, **row)
+        return {"result": {"results": [dict(r, title_id=p["title_id"]) if echo and "title_id" in p else r]}}
+    return answer
+
+
+@pytest.mark.parametrize("name", TITLED)
+def test_1b_with_its_title_the_verdict_is_the_sends(name):
+    g = Gw({"query_interaction_check": _with_title(), "query_character": {"id": ME, "alive": True}})
+    res = run(R.acceptance_impl(g, name, LORD, ME, title_id=2199))["result"]
+    assert [p["title_id"] for a, p in g.reads if a == "query_interaction_check"] == [2199]
+    assert res["sendable"] is True and res["title_id"] == 2199 and "not_checked" not in res
+    assert res["do_call"]["args"]["args"] == {"interaction": name, "target_id": LORD, "title_id": 2199}
+    g = Gw({"query_interaction_check": _with_title(sendable=False, refused_by="interaction_not_valid_for_target", engine_reason="He holds it"),
+            "query_character": {"id": ME, "alive": True}})
+    res = run(R.acceptance_impl(g, name, LORD, ME, title_id=2199))["result"]
+    assert res["sendable"] is False and "He holds it" in res["refused"]["summary"] and "not_checked" not in res
+
+
+def test_1b_a_library_that_does_not_name_the_title_back_did_not_take_it():
+    g = Gw({"query_interaction_check": _with_title(echo=False), "query_character": {"id": ME, "alive": True}})
+    res = run(R.acceptance_impl(g, "buy_claim_interaction", LORD, ME, title_id=2199))["result"]
+    assert res["sendable"] is None and res["not_checked"] == R.TITLE_NOT_TAKEN and "do_call" not in res
+
+
+def test_1b_a_title_beside_an_interaction_that_takes_none_is_refused_and_nothing_is_asked():
+    g = Gw({"query_interaction_check": _with_title(), "query_character": {"id": ME, "alive": True}})
+    env = run(R.acceptance_impl(g, "gift_interaction", LORD, ME, title_id=2199))
+    assert env["ok"] is False and "without a title" in env["blocked"]["summary"] and not checks(g)
+
+
+def test_1b_war_0_is_checked_with_its_war_where_the_library_names_it_back():
+    zero = dict(WAR_ROW, war_id=0, primary_attacker=LORD, attackers=[LORD])
+    for echo in (True, False):
+        def answer(p):
+            return {"result": {"results": [{"target_id": p["target_id"], "sendable": True, "answer": "yes",
+                                            **({"war_id": p["war_id"]} if echo else {})}]}}
+        g = gw(wars=(zero,))
+        g.replies["query_interaction_check"] = answer
+        res = run(R.acceptance_impl(g, "join_war_interaction", LORD, ME))["result"]
+        assert (res["sendable"], res.get("not_checked")) == ((True, None) if echo else (None, R.WAR_ZERO_NOT_CHECKED))
+
+
+def test_1b_a_prisoner_the_game_will_not_let_an_ai_ruler_take_is_told_why():
+    # opt4: seat, king, vassal and two_claims read "the game will not let you send it now: the game gives no detail"
+    g = Gw({"query_interaction_check": {"result": {"results": [{"target_id": LORD, "sendable": False, "refused_by": "send_conditions_not_met"}]}},
+            "query_character": {"id": ME, "alive": True}})
+    said = run(R.acceptance_impl(g, "imprison_interaction", LORD, ME))["result"]["refused"]["summary"]
+    assert "grounds to imprison him or a struggle" in said and "tyranny" in said
+    said = run(R.acceptance_impl(g, "sway_interaction", LORD, ME))["result"]["refused"]["summary"]
+    assert "tyranny" not in said
+
+
+def test_1b_what_the_door_keeps_back_is_told_in_its_words():
+    g = Gw({"query_interaction_check": {"success": False, "error": "not_a_player_action", "reason": "not_a_player_action", "detail": "his words."},
+            "query_character": {"id": ME, "alive": True}})
+    env = run(R.acceptance_impl(g, "imprison_interaction", LORD, ME))
+    assert env["blocked"]["gate"] == "not_a_player_action" and "his words." in env["blocked"]["summary"]
+    assert "did not run" not in env["blocked"]["summary"]
 
 
 def test_1b_a_marriage_says_its_check_ran_without_the_pair():
     g = Gw({"query_interaction_check": _no_title, "query_character": {"id": ME, "alive": True}})
     res = run(R.acceptance_impl(g, R.MARRIAGE_INTERACTION, LORD, ME))["result"]
-    assert res["not_checked"] == R.PAIR_NOT_CHECKED and res["refused"]["retry"] != "never"
+    assert res["not_checked"] == R.PAIR_NOT_CHECKED and res["sendable"] is None and "refused" not in res
 
 
 def test_1b_CONTROL_an_interaction_that_names_nothing_more_keeps_the_games_verdict():
     g = Gw({"query_interaction_check": _no_title, "query_character": {"id": ME, "alive": True}})
     res = run(R.acceptance_impl(g, "sway_interaction", LORD, ME))["result"]
-    assert "not_checked" not in res and res["refused"]["retry"] == "never"
+    assert "not_checked" not in res and res["refused"]["retry"] == R.RETRY_STATE
 
 
 def test_1b_the_title_list_is_every_checkable_interaction_whose_target_is_a_title():
-    """The bridge's check sets no title (its handler fixes title_id at -1), and the send pipeline checks only the
+    """The bridge's check takes the title and names it back, as it does the war; the send pipeline checks only the
     interactions it sends itself; of those, each whose file declares `target_type = title` is in the list."""
     src = (BRIDGE / "src" / "action_handlers.cpp").read_text(errors="replace")
     body = src[src.index("bool do_query_interaction_check("):]
     body = body[:body.index("\n}\n")]
-    assert "intent.title_id = -1;" in body and '"title_id"' not in body
+    assert "intent.title_id = title > 0 ? title : -1;" in body and "war_ref != 0u" not in body
+    hook = (BRIDGE / "src" / "ai_eval_hook.cpp").read_text(errors="replace")
+    row = hook[hook.index("static void execute_interaction_check_intent("):]
+    row = row[:row.index("execute_tls_pipeline_dispatch(")]
+    assert 'r.key("title_id")' in row and 'r.key("war_id")' in row
     d = GAME / "common" / "character_interactions"
     if not d.is_dir():
         pytest.skip(f"no game install at {GAME}")
@@ -216,12 +283,12 @@ def test_2_the_debt_note_says_whether_the_game_allows_this_hire():
     company 360 at 365.28 is past it, and its row said "the game allows a hire into debt"."""
     inside = R.merc_debt_after(285.66, 236.67, 4.39)
     assert inside["gold_after"] == -48.99 and inside["debt_line"] == -105.36
-    assert inside["note"].startswith("the game allows this hire into debt")
+    assert inside["note"].startswith("at this price the debt is inside the game's line")
     past = R.merc_debt_after(365.28, 236.67, 4.39)
-    assert past["gold_after"] == -128.61 and past["note"].startswith("the game refuses this hire")
+    assert past["gold_after"] == -128.61 and "passes the game's line" in past["note"]
     assert "allows" not in past["note"].split(":")[0]
     unread = R.merc_debt_after(365.28, 236.67, None)
-    assert "not known" in unread["note"] and unread["debt_line"] is None
+    assert "not read" in unread["note"] and unread["debt_line"] is None
     assert R.merc_affordable(285.66, 236.67, 4.39) is True and R.merc_affordable(365.28, 236.67, 4.39) is False
 
 
@@ -234,7 +301,7 @@ C157 = {"company_id": 157, "label": "Mercenary company from Ailech, 829 men", "t
 
 def _hire_gw():
     return Gw({"query_hireable_mercenaries": {"companies": [C157]},
-               "query_character": {"id": ME, "alive": True, "gold": 236.67, "ruler_tier": 3,
+               "query_character": {"id": ME, "alive": True, "liege_id": 0, "gold": 236.67, "ruler_tier": 3,
                                    "income_breakdown": {"total_monthly": 4.39}},
                "query_maa_types": {"types": [{"maa_type": "light_horsemen", "recruit_cost": 85.0}]},
                "query_realm": {"realm_total_counties": 4}}, date="1091.03.09")
@@ -250,22 +317,45 @@ def test_2_the_listing_row_is_the_recorded_one():
 def test_2_a_hire_refused_inside_the_rule_is_not_called_unaffordable():
     """The recorded reply of the hire of 157 with confirm_debt: gate cannot_afford, "cannot pay it now"."""
     env = {"verdict": "rejected", "ok": False, "blocked": R.map_raw_reason("rejected_or_unaffordable")}
-    assert env["blocked"]["gate"] == "cannot_afford"
+    assert env["blocked"]["gate"] == "engine_refused"           # the bridge's one word says neither price nor condition
     run(R._explain_hire_refusal(_hire_gw(), env, 157, ME))
     b = env["blocked"]
     assert b["gate"] == "engine_refused" and b["summary"] == R.HIRE_REFUSED_UNREAD
     assert "cannot pay" not in str(b) and b["raw_reason"] == "rejected_or_unaffordable"
-    assert b["gate_named"]["ruled_out"] == R.HIRE_RULED_OUT
+    assert b["gate_named"]["passed_as_read"] == R.HIRE_RULED_OUT
     # the bridge's hire passes the whole ids, so the reply no longer names the id lookup as the open question
     assert "whole id" not in b["gate_named"]["not_read"] and "available" in b["gate_named"]["not_read"]
     assert b["measured"]["gold_after"] == -48.99 and b["measured"]["debt_line"] == -105.36
 
 
-def test_2_CONTROL_a_hire_past_the_line_keeps_cannot_afford():
+def test_2_the_games_own_words_on_a_refused_hire_are_told():
+    """Seen in the game: a ruler at peace, refused with this sentence while every read passed."""
+    said = "You must be at War to hire Mercenaries"
+    env = {"verdict": "rejected", "ok": False, "blocked": R.map_raw_reason("rejected_or_unaffordable"),
+           "result": {"raw": {"success": False, "reason": "rejected_or_unaffordable", "game_reason": said}}}
+    run(R._explain_hire_refusal(_hire_gw(), env, 157, ME))
+    assert said in env["blocked"]["summary"] and env["blocked"]["gate"] == "engine_refused"
+    assert "gate_named" not in env["blocked"]
+
+
+def test_2_CONTROL_a_hire_past_the_line_names_the_price():
     g = _hire_gw()
-    g.replies["query_character"] = {"id": ME, "alive": True, "gold": 150.0, "ruler_tier": 3,
+    g.replies["query_character"] = {"id": ME, "alive": True, "liege_id": 0, "gold": 150.0, "ruler_tier": 3,
                                     "income_breakdown": {"total_monthly": 4.39}}
     env = {"verdict": "rejected", "ok": False, "blocked": R.map_raw_reason("rejected_or_unaffordable")}
     run(R._explain_hire_refusal(g, env, 157, ME))
-    assert env["blocked"]["gate"] == "cannot_afford"
-    assert env["blocked"]["gate_named"]["gate"] == "HIRED_TROOPS_CANNOT_AFFORD"
+    assert env["blocked"]["gate"] == "engine_refused"
+    assert env["blocked"]["gate_named"]["maybe"] == "HIRED_TROOPS_CANNOT_AFFORD"
+
+
+def test_a_hire_over_the_line_by_our_arithmetic_is_no_refusal_of_the_games():
+    gw = _hire_gw()
+    gw.replies["query_character"] = dict(gw.replies["query_character"], gold=1.0)
+    (row,), _far, _note = run(R.mercenary_rows(gw, ME))
+    assert row["affordable"] == R.MERC_NOT_AT_UPPER and "the game refuses" not in row["debt_after_hire"]["note"]
+
+
+def test_a_company_list_that_did_not_answer_says_so():
+    gw = _hire_gw()
+    gw.replies["query_hireable_mercenaries"] = {}
+    assert run(R.mercenary_rows(gw, ME)) == ([], 0, R.MERC_LIST_UNREAD)

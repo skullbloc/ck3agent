@@ -3,7 +3,11 @@
 //
 // Split from action_dispatch.cpp (mechanical refactor, no logic changes).
 
+#include "character_scope.h"
+#include "holding_districts_game.h"
 #include "council_holder.h"
+#include "war_reads.h"
+#include "win_anchor_refusal.h"   // buffer_size
 #include "title_history.h"
 #include "claim_rule.h"
 #include "war_scope.h"
@@ -15,6 +19,8 @@
 #include "scope_slot_policy.h"   // The scope latch
 #include "engine_text.h"               // war names are rendered text: one cleaner
 #include "instance_paths.h"
+#include "asked_as_played.h"
+#include "played_acts.h"
 #include "action_dispatch_internal.h"
 #include "init_order.h"   // CK3_EARLY_INIT
 #include "game_date.h"
@@ -27,16 +33,28 @@
 #include "liege_walk.h"          // An unfinished liege walk is 0, never self
 #include "realm_tally.h"         // Realm county counts for many rulers, one walk
 #include "war_side.h"            // which side of a war a character is on: the one definition
-#include "partition_heirs.h"     // A partition is shared among the ruler's children
+#include "partition_share.h"     // Who gets which title under a partition law
 #include "heir_line.h"          // The line with the holder's children first (a stale cache)
 #include "family_ids.h"         // A missing parent (0xFFFFFFFF) is no parent
 #include "scheme_engine.h"   // scheme_emit_state
 #include "lifestyle_points.h"    // Unspent perk points, prerequisites
 #include "monthly_currency.h"    // The monthly prestige / piety change
+#include "ally_tally.h"          // each ally counted once
+#include "innovation_era.h"      // an innovation's era: its place among the culture's eras
+#include "birth_date.h"          // a day of birth that agrees with the age
+#include "county_rule.h"         // which titles are counties
+#include "hook_dates.h"          // a hook's two dates
+#include "tier_and_id.h"         // the ranks of titles; the culture and the faith with the id 0
+#include "trait_compat.h"        // a trait's likes and dislikes
 #include "truce_read.h"          // A truce is a slot of the pair's CDiplomaticRelation
 #include "maa_currency.h"        // A tribal ruler buys men-at-arms with prestige
+#include "read_gaps.h"           // What did not read, or was cut, is said in the reply
+#include "game_defines.h"        // The game's numbers this file reckons with
+#include "war_total.h"           // A war's total and the side it favours
+#include "opinion_value.h"       // What a reason of an opinion is worth today
 
 #include <cmath>
+#include <cinttypes>
 #include <thread>
 #include <chrono>
 #include <unordered_set>
@@ -49,6 +67,11 @@
 #include <rapidjson/document.h>
 
 namespace bridge {
+
+// Every reader below asks is_mapped before it follows a pointer. One that was set and is not mapped is not an absence:
+// asked through here it is named in the reply (read_gaps.h), under the read_gaps::Part it lies in when there is one.
+static inline bool is_mapped_or_named(uintptr_t p) { return read_gaps::seen(p, bridge::is_mapped(p)); }
+#define is_mapped(p) is_mapped_or_named(p)
 
 // Runtime flag arming the do_query_war_stance AI-mgr coordinator record walk.
 // DEFAULT ON (since 2026-11-10). It was OFF while the record<->war-id match
@@ -131,83 +154,90 @@ static bool claim_holder_in_realm(uint32_t holder_id, uint32_t defender_id) {
 // against (claim_rule::claim_war_defender): the holder's top liege for an
 // independent attacker, the holder when he is independent; 0 when none (his own
 // vassal, or a walk that does not finish). Pure reads.
+static uintptr_t char_addr_of(uint32_t id) {
+    void* c = lookup_character(id);
+    return (!c || is_sentinel(c)) ? 0 : reinterpret_cast<uintptr_t>(c);
+}
+// Every liege above a character, up to his top liege; `direct` his own (0: none).
+static std::set<uint32_t> lieges_above(uintptr_t addr, uint32_t* direct = nullptr) {
+    std::set<uint32_t> lieges;
+    if (direct) *direct = 0;
+    if (!addr || !is_mapped(addr)) return lieges;
+    const uint32_t me = safe_read<uint32_t>(addr + ck3::character::ID) & 0xFFFFFF;
+    uintptr_t cur = addr;
+    for (int d = 0; d < 30 && cur; d++) {
+        uint32_t l = get_liege_id_from_addr(cur) & 0xFFFFFF;
+        if (l == 0 || l == 0xFFFFFF || l == me || lieges.count(l)) break;
+        if (d == 0 && direct) *direct = l;
+        lieges.insert(l);
+        cur = char_addr_of(l);
+    }
+    return lieges;
+}
 static uint32_t claim_war_defender_for(uintptr_t attacker_addr, uint32_t holder_id) {
     if (!attacker_addr || !is_mapped(attacker_addr)) return 0;
-    auto lookup = [](uint32_t id) -> uintptr_t {
-        void* next = lookup_character(id);
-        return (!next || is_sentinel(next)) ? 0 : reinterpret_cast<uintptr_t>(next);
-    };
-    auto liege_of = [](uintptr_t a) { return get_liege_id_from_addr(a); };
     const uint32_t atk_id = safe_read<uint32_t>(attacker_addr + ck3::character::ID) & 0xFFFFFF;
-    std::set<uint32_t> lieges;
-    uintptr_t cur = attacker_addr;
-    for (int d = 0; d < 30 && cur; d++) {
-        uint32_t l = liege_of(cur) & 0xFFFFFF;
-        if (l == 0 || l == 0xFFFFFF || l == atk_id || lieges.count(l)) break;
-        lieges.insert(l);
-        cur = lookup(l);
-    }
     holder_id &= 0xFFFFFF;
-    return claim_rule::claim_war_defender(holder_id, lookup(holder_id), atk_id, lieges, liege_of, lookup);
+    return claim_rule::claim_war_defender(holder_id, char_addr_of(holder_id), atk_id, lieges_above(attacker_addr),
+                                          [](uintptr_t a) { return get_liege_id_from_addr(a); }, char_addr_of);
+}
+// claim_rule::target_in_reach_of_hierarchy for a defender probed as `ds`.
+static bool claim_target_open(uintptr_t attacker_addr, uint32_t defender_id, const DefenderState& ds) {
+    if (ds.independent) return true;
+    uint32_t direct = 0;
+    const std::set<uint32_t> above = lieges_above(attacker_addr, &direct);
+    return claim_rule::target_in_reach_of_hierarchy(defender_id, ds.liege_id, direct, above);
 }
 
-// Does `attacker_addr` hold a usable claim on a title inside `defender_id`'s
-// realm (held by him or by a vassal below him)? Mirrors the write-path pressed-claim scan
-// (intent_dispatch.cpp:1375-1393) in the discovery direction (no specific war
-// title chosen, so test existence of ANY pressed claim against the defender).
-// Pure reads; returns false on unmapped chains.
-static bool attacker_has_pressed_claim_on(uintptr_t attacker_addr, uint32_t defender_id) {
-    if (!attacker_addr || !is_mapped(attacker_addr)) return false;
-    defender_id &= 0xFFFFFF;
-    uintptr_t core_data = safe_read<uintptr_t>(attacker_addr + ck3::character::REALM_DATA);
-    if (!core_data || !is_mapped(core_data)) return false;
-    uintptr_t claims_pdx = core_data + ck3::core_data::CLAIMS_ARRAY;
-    uintptr_t data = safe_read<uintptr_t>(claims_pdx + 0x00);
-    int32_t cnt = safe_read<int32_t>(claims_pdx + pdx_array::COUNT);
-    if (cnt < 0 || cnt > 200) cnt = 0;
-    if (!data || !is_mapped(data)) return false;
-    for (int32_t j = 0; j < cnt; j++) {
-        uintptr_t entry = data + j * ck3::claim_entry::ENTRY_SIZE;
-        // Per claim_rule.h: the ACTOR's own claim counts pressed or not
-        if (!claim_rule::claim_usable(true, safe_read<uint8_t>(entry + ck3::claim_entry::PRESSED) != 0,
-                                      /*claimant_is_actor=*/true)) continue;
-        uint32_t tid = safe_read<uint32_t>(entry + ck3::claim_entry::TITLE_ID) & 0xFFFFFF;
-        uintptr_t tobj = lookup_title_obj(tid);
-        if (!tobj) continue;
-        uint32_t holder = safe_read<uint32_t>(tobj + ck3::title_obj::HOLDER_CHAR_ID) & 0xFFFFFF;
-        if (claim_holder_in_realm(holder, defender_id)) return true;
-    }
-    return false;
-}
+// One claim of the actor's own on a title inside the target's realm. `pressed` is the claim's own state (a player's
+// window shows an unpressed claim as such); `holder` is who holds the title: the target himself, or somebody below him.
+struct OwnClaim {
+    uint32_t title = 0, holder = 0;
+    bool pressed = false;
+};
 
-// Resolve the pressed-claim TITLE the actor holds against `defender_id` (the
-// title_id a claim_cb war would take). Returns the title id (0 if none) and, on
-// success, the claimant char id = the actor (claim_cb's claimant is the holder of
-// the pressed claim — the actor itself for an actor-pressed claim). This makes a
-// claim_cb row declare-ready (cb_title_id + claimant_id) WITHOUT a second query.
-// Self-contained walk of the actor's claims array; no de-jure walk. Pure safe_read.
-static uint32_t resolve_pressed_claim_title(uintptr_t actor_addr, uint32_t defender_id) {
-    if (!actor_addr || !is_mapped(actor_addr)) return 0;
+// The actor's own claims that can carry a claim war against `defender_id`. The game's rule, claim_rule.h: his OWN claim counts
+// pressed or not (the war presses it), and claim_cb keeps the war while the claimed title's holder is the defender or the
+// defender is his liege or above. Pure reads; empty on unmapped chains.
+static std::vector<OwnClaim> own_claims_in_realm(uintptr_t actor_addr, uint32_t defender_id) {
+    std::vector<OwnClaim> out;
+    if (!actor_addr || !is_mapped(actor_addr)) return out;
     defender_id &= 0xFFFFFF;
     uintptr_t core_data = safe_read<uintptr_t>(actor_addr + ck3::character::REALM_DATA);
-    if (!core_data || !is_mapped(core_data)) return 0;
+    if (!core_data || !is_mapped(core_data)) return out;
     uintptr_t claims_pdx = core_data + ck3::core_data::CLAIMS_ARRAY;
     uintptr_t data = safe_read<uintptr_t>(claims_pdx + 0x00);
     int32_t cnt = safe_read<int32_t>(claims_pdx + pdx_array::COUNT);
-    if (cnt < 0 || cnt > 200) cnt = 0;
-    if (!data || !is_mapped(data)) return 0;
+    cnt = read_gaps::count(cnt, 200, "your claims");
+    if (!data || !is_mapped(data)) return out;
     for (int32_t j = 0; j < cnt; j++) {
         uintptr_t entry = data + j * ck3::claim_entry::ENTRY_SIZE;
-        // Per claim_rule.h: the ACTOR's own claim counts pressed or not
-        if (!claim_rule::claim_usable(true, safe_read<uint8_t>(entry + ck3::claim_entry::PRESSED) != 0,
-                                      /*claimant_is_actor=*/true)) continue;
+        const bool pressed = safe_read<uint8_t>(entry + ck3::claim_entry::PRESSED) != 0;
+        if (!claim_rule::claim_usable(true, pressed, /*claimant_is_actor=*/true)) continue;
         uint32_t tid = safe_read<uint32_t>(entry + ck3::claim_entry::TITLE_ID) & 0xFFFFFF;
         uintptr_t tobj = lookup_title_obj(tid);
-        if (!tobj) continue;
+        if (!tobj) { read_gaps::unread("the claims"); continue; }
         uint32_t holder = safe_read<uint32_t>(tobj + ck3::title_obj::HOLDER_CHAR_ID) & 0xFFFFFF;
-        if (claim_holder_in_realm(holder, defender_id)) return tid;
+        if (claim_holder_in_realm(holder, defender_id)) out.push_back({tid, holder, pressed});
     }
-    return 0;
+    return out;
+}
+
+// target_state's two fields about them: `claims_on_target`, each with its own state and the title's holder, and
+// `pressed_claim_on_target`, true only where one of them is pressed. (It was true for any usable claim.)
+static void emit_claims_on_target(ResponseBuilder& r, const std::vector<OwnClaim>& claims) {
+    bool pressed = false;
+    r.key("claims_on_target"); r.begin_array();
+    for (const OwnClaim& c : claims) {
+        pressed = pressed || c.pressed;
+        r.begin_object();
+        r.key("title_id"); r.value_uint(c.title);
+        r.key("pressed"); r.value_bool(c.pressed);
+        r.key("holder_id"); r.value_uint(c.holder);
+        r.end_object();
+    }
+    r.end_array();
+    r.key("pressed_claim_on_target"); r.value_bool(pressed);
 }
 
 // AUTHORITATIVE bilateral alliance check. Returns true iff `attacker` and
@@ -221,8 +251,8 @@ static uint32_t resolve_pressed_claim_title(uintptr_t actor_addr, uint32_t defen
 // already enumerates (query_handlers.cpp ~7046).
 //
 // ROOT CAUSE FIXED: the prior probe searched MAYBE_GET_ALLIANCE_LIST's
-// +0x578 list (== diplomatic_data::WAR_LIST_PTR, the WAR-PARTICIPANT list) for
-// the defender pointer, so it reported the attacker's WAR opponents as "allied".
+// +0x578 list (his neighbouring realms) for
+// the defender pointer, so it reported the attacker's neighbours as "allied".
 // Core-dump validated (the 1097 dump): genuine allies live ONLY in the
 // relation array (+0x94), NEVER in +0x578/+0x7D0. See
 // re/findings/re_alliance_false_positive_119.md.
@@ -231,7 +261,7 @@ static uint32_t resolve_pressed_claim_title(uintptr_t actor_addr, uint32_t defen
 // adds no unpause requirement. Linear scan (counts are small, <500). Fails CLOSED
 // to "not allied" (false) on any unmapped chain so a garbage pointer never blocks
 // a legitimate war — same fail-open posture as before.
-static bool is_allied_via_relation(uintptr_t attacker_addr, uint32_t defender_id) {
+bool is_allied_via_relation(uintptr_t attacker_addr, uint32_t defender_id) {
     if (!attacker_addr || !is_mapped(attacker_addr)) return false;
     defender_id &= 0xFFFFFF;
     if (defender_id == 0) return false;
@@ -239,7 +269,7 @@ static bool is_allied_via_relation(uintptr_t attacker_addr, uint32_t defender_id
     if (!core_data || !is_mapped(core_data)) return false;
     uintptr_t rel_arr = safe_read<uintptr_t>(core_data + ck3::relation_container::ARRAY_PTR);
     int32_t rel_count = safe_read<int32_t>(core_data + ck3::relation_container::COUNT);
-    if (rel_count < 0 || rel_count > 5000) rel_count = 0;
+    rel_count = read_gaps::count(rel_count, 5000, "the alliances");
     if (!rel_arr || !is_mapped(rel_arr) || rel_count == 0) return false;
     for (int32_t i = 0; i < rel_count; i++) {
         uintptr_t entry = rel_arr + i * ck3::relation_container::ENTRY_STRIDE;
@@ -248,7 +278,7 @@ static bool is_allied_via_relation(uintptr_t attacker_addr, uint32_t defender_id
         uintptr_t rel = safe_read<uintptr_t>(entry + ck3::relation_container::ENTRY_PTR);
         if (!rel || !is_mapped(rel)) return false;
         int32_t reasons = safe_read<int32_t>(rel + ck3::alliance::REASON_COUNT);
-        if (reasons <= 0 || reasons > 20) return false;       // not allied / garbage
+        if (read_gaps::count(reasons, 20, "the alliances") <= 0) return false;       // not allied, or unread
         uint8_t broken = safe_read<uint8_t>(rel + ck3::alliance::BROKEN_FLAG);
         return broken == 0;                                    // allied iff not broken
     }
@@ -303,7 +333,7 @@ static TruceRead read_truce_slot(void* actor_char, uint32_t target_id) {
             out.expiry = s.expiry;
             out.result = s.result;
             const uint32_t lo = safe_read<uint32_t>(rel + dr::CHAR_ID_LOW) & 0xFFFFFF;
-            out.war = ad_read_std_string(rel + (lo == me ? dr::TRUCE_REASON_STR_A : dr::TRUCE_REASON_STR_B));
+            out.war = clean_engine_text(ad_read_std_string(rel + (lo == me ? dr::TRUCE_REASON_STR_A : dr::TRUCE_REASON_STR_B)));
         }
         return out;
     }
@@ -314,18 +344,21 @@ static TruceRead read_truce_slot(void* actor_char, uint32_t target_id) {
 bool truce_slot_active(void* actor_char, uint32_t target_id) {
     return read_truce_slot(actor_char, target_id).active;
 }
+TruceState truce_slot_state(void* actor_char, uint32_t target_id) {
+    const TruceRead t = read_truce_slot(actor_char, target_id);
+    return {t.read, t.active, t.expiry};
+}
 
 // Alliance/truce target-state probe (read-side honesty). Mirrors the steered-
 // write gates (intent_dispatch.cpp:1511-1572 target_in_alliance/target_in_truce)
 // and the strict surface's inline probe (do_query_cb_validity_strict 7410-7444).
 // attacker_char/defender_char are CCharacter* already resolved by the caller.
 //
-// The ALLIANCE half uses is_allied_via_relation (the authoritative
-// relation-array +0x94 check, == engine IsAlliedTo) instead of the misnamed
-// MAYBE_GET_ALLIANCE_LIST search that was matching WAR participants. The TRUCE
-// half is unchanged — GET_TRUCE_LIST (char+0x1C0+0x6A0) IS the genuine truce
-// list (HIGH, Ghidra-named "GetTruceList"), and the engine searches it the same
-// way. PURE safe_read + one list-getter (no engine evaluator, no WCC) — wrapped
+// Both halves read the pair's record in the attacker's relations: the alliance
+// (is_allied_via_relation) and his truce slot (read_truce_slot, truce_read.h). The two
+// arrays of the diplomatic record (+0x578, +0x6A0), once taken for an alliance list and a
+// truce list, are his neighbouring realms (the script's is_realm_neighbor searches them).
+// PURE safe_read (no engine evaluator, no WCC) — wrapped
 // in sigsetjmp + g_in_protected_region and FAILS OPEN (in_alliance=in_truce=false)
 // on any unmapped chain or longjmp so a freed/garbage pointer NEVER blocks a war.
 static void probe_alliance_truce(void* attacker_char, void* defender_char,
@@ -344,10 +377,10 @@ static void probe_alliance_truce(void* attacker_char, void* defender_char,
         // Authoritative relation-array alliance check (NOT the war list).
         in_alliance_v = is_allied_via_relation(
             reinterpret_cast<uintptr_t>(attacker_char), defender_id);
-        // The truce is the attacker's slot in the pair's relation (truce_read.h). The
-        // GET_TRUCE_LIST search this replaced read `false` in a seated game (1094-1096) while the
-        // game's has_truce held: that list is not the attacker's truces on others.
-        in_truce_v = read_truce_slot(attacker_char, defender_id).active;
+        // The truce is the attacker's slot in the pair's relation (truce_read.h).
+        const TruceRead t = read_truce_slot(attacker_char, defender_id);
+        if (!t.read) read_gaps::unread("a truce");
+        in_truce_v = t.active;
         g_in_protected_region = false;
     } else {
         g_in_protected_region = false;  // fail open
@@ -366,33 +399,11 @@ static bool probe_truce_expiry(void* actor_char, uint32_t target_id,
     out_end_date_raw = 0;
     if (out_end_date_str && str_sz) out_end_date_str[0] = '\0';
     const TruceRead t = read_truce_slot(actor_char, target_id);
+    if (!t.read) read_gaps::unread("a truce");
     if (!t.active) return false;
     out_end_date_raw = t.expiry;
     if (out_end_date_str && str_sz) ck3::game_date::format_raw(t.expiry, out_end_date_str, str_sz);
     return true;
-}
-
-// Static CB declaration-cost table (re_warplanner_enumeration.md §4). CB cost is
-// game DATA, not memory-resident (no CB_COST offset exists), so these are the
-// stock CK3 base costs keyed by CB family. MEDIUM confidence — tier-scaled and
-// rule-modifiable in the engine; the `affordable` flag derived from them is a
-// HINT (the engine's own gate is authoritative at declare time), good enough for
-// the agent to choose "declare now" vs "raid for prestige first".
-struct CBCost { int prestige; int piety; };
-static CBCost cb_cost_for(const char* cb_name) {
-    if (!cb_name) return { 0, 0 };
-    // Holy / religious wars cost piety.
-    if (strstr(cb_name, "holy_war") || strstr(cb_name, "religious_war"))
-        return { 0, 100 };
-    // Claim / subjugation are free to declare (claim is "spent" by pressing it;
-    // tribal_subjugation has no resource cost).
-    if (strstr(cb_name, "claim_cb") || strstr(cb_name, "subjugation"))
-        return { 0, 0 };
-    // Conquest / de-jure family cost prestige (stock base; tier-scaled in engine).
-    if (strstr(cb_name, "conquest") || strstr(cb_name, "de_jure"))
-        return { 100, 0 };
-    // Default: unknown win-line CB — assume modest prestige.
-    return { 50, 0 };
 }
 
 // Is `actor_addr` already in an ACTIVE war against `target_id` on OPPOSING
@@ -415,7 +426,7 @@ static bool actor_at_war_opposing(uintptr_t actor_addr, uint32_t target_id) {
     uintptr_t war_array_base = ruler_data + ck3::title_realm::WAR_REF_ARRAY;
     uintptr_t war_ref_data = safe_read<uintptr_t>(war_array_base + 0x00);
     int32_t count = safe_read<int32_t>(war_array_base + pdx_array::COUNT);
-    if (count < 0 || count > 50) count = 0;
+    count = read_gaps::count(count, 50, "the wars");
     if (!war_ref_data || !is_mapped(war_ref_data)) return false;
     uintptr_t war_db = safe_read<uintptr_t>(g_base_addr + ck3::globals::WAR_DB);
     if (!war_db || !is_mapped(war_db)) return false;
@@ -461,7 +472,8 @@ static void for_each_trait(uintptr_t c, Fn&& fn) {
     const uintptr_t arr = safe_read<uintptr_t>(c + ck3::character::TRAIT_ARRAY);
     const int32_t count = safe_read<int32_t>(c + ck3::character::TRAIT_COUNT);
     const uintptr_t tdb = safe_read_offset<uintptr_t>(ck3::globals::TRAIT_DB);
-    if (!arr || !is_mapped(arr) || count <= 0 || count >= 200 || !tdb || !is_mapped(tdb)) return;
+    const read_gaps::Part part("the traits");
+    if (read_gaps::list(is_mapped(arr) && is_mapped(tdb), count, 199, "the traits") <= 0) return;
     const int32_t max_trait_id = safe_read<int32_t>(tdb + ck3::trait_db::ARRAY_COUNT);
     const uintptr_t table = safe_read<uintptr_t>(tdb + ck3::trait_db::ARRAY_PTR);
     for (int32_t i = 0; i < count; i++) {
@@ -475,6 +487,22 @@ static void for_each_trait(uintptr_t c, Fn&& fn) {
     }
 }
 static uint32_t char_house_id(uintptr_t char_addr);
+// The heir a ruler has designated (the realm's own record, GetDesignatedHeirRef), 0 when none. The succession reads took a
+// field of the title for it, which is empty on the titles of rulers who have designated one.
+static uint32_t designated_heir_of(uintptr_t c) {
+    const uintptr_t realm = safe_read<uintptr_t>(c + ck3::character::TITLE_REALM_DATA);
+    const uint32_t dh = (realm && is_mapped(realm)) ? safe_read<uint32_t>(realm + ck3::title_realm::DESIGNATED_HEIR_REF) : 0xFFFFFFFFu;
+    return dh == 0xFFFFFFFFu ? 0 : dh & 0xFFFFFF;
+}
+// The first claim war of the game's own list for this casus belli that names a title, or null: a claim need not be the
+// ruler's own (the list holds his vassals' and his courtiers' too).
+static const bridge::offered_wars::Option* offered_claim(const CBQueryResult& cb) {
+    if (cb.offered_read)
+        for (const auto& o : cb.offered)
+            if (!o.titles.empty()) return &o;
+    return nullptr;
+}
+
 // The character's age in years: the engine's GET_AGE (sigsetjmp-guarded; 0 when it faults, logged).
 // One caller of the cast: the profile and the heir line both read it here.
 static int char_age_years(void* ch) {
@@ -597,13 +625,10 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
         // emitted as `monthly_income`; it is the merit stock (loc key TOTAL_MERIT), 0 for
         // every ruler without merit. The monthly gold income is income_breakdown.total_monthly.
         r.key("merit"); r.value_float(static_cast<double>(safe_read<int64_t>(realm_data + ck3::core_data::CORE_MERIT)) / 100000.0);
-        // Income breakdown (core_data+0x2B0..0x2D0, all int64 fixed-point / 100000)
+        // The monthly gold income (the script's monthly_character_income): before expenses, which
+        // the game works out when it is asked for them and keeps nowhere we read.
         r.key("income_breakdown"); r.begin_object();
         r.key("total_monthly");  r.value_float(static_cast<double>(safe_read<int64_t>(realm_data + ck3::core_data::MONTHLY_INCOME)) / 100000.0);
-        r.key("gross_domain");   r.value_float(static_cast<double>(safe_read<int64_t>(realm_data + ck3::core_data::GROSS_DOMAIN_INCOME)) / 100000.0);
-        r.key("net_domain");     r.value_float(static_cast<double>(safe_read<int64_t>(realm_data + ck3::core_data::NET_DOMAIN_INCOME)) / 100000.0);
-        r.key("total_expenses"); r.value_float(static_cast<double>(safe_read<int64_t>(realm_data + ck3::core_data::TOTAL_EXPENSES)) / 100000.0);
-        r.key("net_gold");       r.value_float(static_cast<double>(safe_read<int64_t>(realm_data + ck3::core_data::NET_GOLD_INCOME)) / 100000.0);
         r.end_object();
         // What the next monthly pass adds to prestige and piety, from the game's own
         // per-character cache (monthly_currency.h, re_monthly_prestige.md; observation.cpp has the
@@ -629,10 +654,6 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
         r.key("health");   r.value_float(0.0);
         r.key("income_breakdown"); r.begin_object();
         r.key("total_monthly");  r.value_float(0.0);
-        r.key("gross_domain");   r.value_float(0.0);
-        r.key("net_domain");     r.value_float(0.0);
-        r.key("total_expenses"); r.value_float(0.0);
-        r.key("net_gold");       r.value_float(0.0);
         r.end_object();
     }
     // Dread: int64 fixed-point at title_realm + 0x350 (HIGH confidence)
@@ -651,9 +672,18 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
         // The sex byte the engine orders a couple by (character::IS_FEMALE).
         r.key("is_female"); r.value_bool(safe_read<uint8_t>(c + ck3::character::IS_FEMALE) != 0);
 
-        // Birth date index (raw int16 at char+0x6C)
-        int16_t birth_date = safe_read<int16_t>(c + ck3::character::BIRTH_DATE_SHORT);
-        r.key("birth_date"); r.value_int(birth_date);
+        // His day of birth, of the living alone: a dead man's age is not the years to today
+        const int32_t born = safe_read<int32_t>(c + ck3::character::BIRTH_DATE);
+        const uintptr_t gs = safe_read_offset<uintptr_t>(ck3::globals::GAME_STATE_ROOT);
+        const int32_t today = gs ? safe_read<int32_t>(gs + ck3::game_state::GAME_DATE) : 0;
+        r.key("birth_date");
+        if (bridge::birth_date::agrees(born, today, age)) {
+            char day[16];
+            ck3::game_date::format_raw(born, day, sizeof(day));
+            r.value_string(day);
+        } else {
+            r.value_null();
+        }
     }
 
     // Imprisonment status.
@@ -687,13 +717,13 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
     // Culture ID and Faith ID (direct on CCharacter, HIGH confidence)
     {
         uint32_t culture_id_raw = safe_read<uint32_t>(c + ck3::character::CULTURE_ID_DIRECT);
-        if (culture_id_raw != 0 && culture_id_raw != 0xFFFFFFFF) {
+        if (bridge::is_culture_or_faith(culture_id_raw)) {
             r.key("culture_id"); r.value_uint(culture_id_raw & 0xFFFFFF);
         } else {
             r.key("culture_id"); r.value_null();
         }
         uint32_t faith_id_raw = safe_read<uint32_t>(c + ck3::character::FAITH_ID_DIRECT);
-        if (faith_id_raw != 0 && faith_id_raw != 0xFFFFFFFF) {
+        if (bridge::is_culture_or_faith(faith_id_raw)) {
             r.key("faith_id"); r.value_uint(faith_id_raw & 0xFFFFFF);
         } else {
             r.key("faith_id"); r.value_null();
@@ -706,9 +736,9 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
     {
         uint32_t this_house = char_house_id(c);
         uint32_t this_dyn   = char_dynasty_id(c);
-        if (this_house != 0) { r.key("house_id"); r.value_uint(this_house); }
+        if (bridge::is_house(this_house)) { r.key("house_id"); r.value_uint(this_house); }
         else                 { r.key("house_id"); r.value_null(); }
-        if (this_dyn != 0)   { r.key("dynasty_id"); r.value_uint(this_dyn); }
+        if (bridge::is_dynasty(this_dyn)) { r.key("dynasty_id"); r.value_uint(this_dyn); }
         else                 { r.key("dynasty_id"); r.value_null(); }
 
         void* ruler = get_controlled_character();
@@ -724,8 +754,8 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
             } else {
                 uint32_t ref_house = char_house_id(rc);
                 uint32_t ref_dyn   = char_dynasty_id(rc);
-                bool same_house   = (ref_house != 0 && this_house == ref_house);
-                bool same_dynasty = (ref_dyn != 0 && this_dyn == ref_dyn);
+                bool same_house   = (bridge::is_house(ref_house) && this_house == ref_house);
+                bool same_dynasty = (bridge::is_dynasty(ref_dyn) && this_dyn == ref_dyn);
                 // Close-family link via family sub-structs (both directions). Catches
                 // married-in kin (e.g. a father whose house is 0xFFFFFFFF).
                 uintptr_t r_fam = safe_read<uintptr_t>(rc + ck3::character::FAMILY_DATA);
@@ -803,7 +833,7 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
             if (inherit > 0) { r.key("inherit_chance"); r.value_int(inherit); }
 
             // Level tracks (commander traits)
-            uint32_t lt_count = safe_read<uint32_t>(trait_entry + ck3::trait_entry::LEVEL_TRACK_PACKED);
+            uint32_t lt_count = safe_read<uint32_t>(trait_entry + ck3::trait_entry::LEVEL_TRACK_COUNT);
             if (lt_count > 0 && lt_count < 100) {
                 r.key("level_track_count"); r.value_uint(lt_count);
             }
@@ -853,7 +883,8 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
     // Spouses via family sub-struct + SPOUSE_ARRAY (canonical path)
     // CK3 supports multiple spouses/concubines — iterate entire array
     {
-        uint32_t first_alive_spouse = 0;
+        uint32_t only_spouse = 0;
+        int living_spouses = 0;
         r.key("spouses");
         r.begin_array();
         if (family_ok) {
@@ -880,8 +911,9 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
                     }
                     r.end_object();
 
-                    if (alive && first_alive_spouse == 0) {
-                        first_alive_spouse = spouse_id;
+                    if (alive) {
+                        living_spouses++;
+                        only_spouse = spouse_id;
                     }
                 }
             }
@@ -904,13 +936,15 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
             }
         }
 
-        // Backward compatibility: first alive spouse (or null)
+        // The one living spouse. With several, which of them is the primary is a word of the game's own whose place is
+        // not known here, and the first of the list was another in a recorded game: `spouses` lists them, and it is said.
         r.key("spouse_id");
-        if (first_alive_spouse != 0) {
-            r.value_uint(first_alive_spouse);
+        if (living_spouses == 1) {
+            r.value_uint(only_spouse);
         } else {
             r.value_null();
         }
+        if (living_spouses > 1) { r.key("primary_spouse_unread"); r.value_bool(true); }
     }
 
     // Father/mother via family sub-struct (CONFIRMED, HIGH)
@@ -933,7 +967,8 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
         uintptr_t child_arr = family_ptr + ck3::family::CHILDREN_ARRAY;
         int32_t child_count = safe_read<int32_t>(child_arr + pdx_array::COUNT);
         uintptr_t child_data = safe_read<uintptr_t>(child_arr + 0x00);
-        if (child_count > 0 && child_data && is_mapped(child_data) && child_count < 50) {
+        child_count = read_gaps::list(is_mapped(child_data), child_count, 200, "the children");
+        if (child_count > 0) {
             for (int i = 0; i < child_count; i++) {
                 // Elements are uint32 char IDs, not pointers
                 uint32_t cid = safe_read<uint32_t>(child_data + i * sizeof(uint32_t)) & 0xFFFFFF;
@@ -949,13 +984,8 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
     r.key("liege_id");  r.value_uint(get_liege_id_from_addr(c));
     // The ruler's designated heir, where set_designated_heir keeps it
     // (GetDesignatedHeirRef FUN_0674a380: *(char+0x1B8)+0x1B4); null when none.
-    {
-        const uintptr_t realm = safe_read<uintptr_t>(c + ck3::character::TITLE_REALM_DATA);
-        const uint32_t dh = (realm && is_mapped(realm))
-            ? safe_read<uint32_t>(realm + ck3::title_realm::DESIGNATED_HEIR_REF) : 0xFFFFFFFFu;
-        r.key("designated_heir_id");
-        if (dh != 0xFFFFFFFFu && (dh & 0xFFFFFF)) r.value_uint(dh & 0xFFFFFF); else r.value_null();
-    }
+    r.key("designated_heir_id");
+    if (const uint32_t dh = designated_heir_of(c)) r.value_uint(dh); else r.value_null();
     // The INDEPENDENT ruler at the head of this character's liege
     // chain — an independent character walks to their OWN id, and 0 means the
     // walk could not be made (get_top_realm_ruler_id, liege_walk.h; an
@@ -972,12 +1002,13 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
     // (which carries is_mapped()). Downstream DB-traversal
     // pointers below pick up the same is_mapped() pattern.
     if (title_data) {
-        // domain_size = number of directly held counties (tier == 2 only)
+        // domain_size = number of directly held counties (county_rule.h)
         // Iterate held title array and filter by tier, same approach as do_query_realm().
         int32_t bp_title_count = safe_read<int32_t>(title_data + ck3::title_realm::TITLE_ARRAY_COUNT);
         uintptr_t bp_title_ptr = safe_read<uintptr_t>(title_data + ck3::title_realm::TITLE_ARRAY_PTR);
         int bp_domain_size = 0;
-        if (bp_title_ptr && is_mapped(bp_title_ptr) && bp_title_count > 0 && bp_title_count < 500) {
+        bp_title_count = read_gaps::list(is_mapped(bp_title_ptr), bp_title_count, 1000, "the held titles");
+        if (bp_title_count > 0) {
             uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::TITLE_DB);
             if (db && is_mapped(db)) {
                 uintptr_t table = safe_read<uintptr_t>(db + ck3::title_db::ARRAY_PTR);
@@ -993,7 +1024,7 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
                         uintptr_t type_ptr = safe_read<uintptr_t>(entry + ck3::title_obj::TITLE_TYPE_PTR);
                         if (!type_ptr || !is_mapped(type_ptr)) continue;
                         int tier = safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER);
-                        if (tier == 2) {
+                        if (bridge::county_rule::is_county(tier, safe_read<int32_t>(entry + ck3::title_obj::SUB_TITLE_COUNT))) {
                             bp_domain_size++;
                         }
                     }
@@ -1016,7 +1047,7 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
             // lookup_title_obj already carries is_mapped() guards.
             uintptr_t tobj = lookup_title_obj(primary_tid);
             if (tobj) {
-                auto display_name = ad_read_std_string(tobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+                auto display_name = title_display_name(tobj);
                 if (!display_name.empty()) {
                     r.key("primary_title_name"); r.value_string(display_name.c_str(), display_name.size());
                 }
@@ -1027,7 +1058,7 @@ static void build_char_profile(ResponseBuilder& r, void* character) {
                         r.key("primary_title_key"); r.value_string(title_key.c_str(), title_key.size());
                     }
                     int tier = safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER);
-                    if (tier >= 1 && tier <= 5) {
+                    if (bridge::is_tier(tier)) {
                         r.key("ruler_tier"); r.value_int(tier);
                     }
                 }
@@ -1084,7 +1115,7 @@ static void emit_played_line(ResponseBuilder& r, uint32_t start_id) {
 }
 
 bool do_query_character(const char* params_json, std::string* out) {
-    FaultScope fault_scope("query_character", out);   // (audit 3(iii)): nests; a caller's fault record survives this handler
+    FaultScope fault_scope("query_character", out);   // nests; a caller's fault record survives this handler
     void* character = resolve_character(params_json);
     if (!character || is_sentinel(character)) {
         if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] query_character: character not found\n");
@@ -1107,6 +1138,9 @@ bool do_query_character(const char* params_json, std::string* out) {
     if (out) *out = r.take();
     return true;
 }
+
+// Past this no sum of opinions stands (the game's own rows are held to +-10000): the call did not answer.
+static constexpr int kOpinionOutOfReach = 100000;
 
 // query_opinion: get opinion score between two characters
 // UNSAFE: calls GET_OPINION_OF game function (must go through on_tick dispatch)
@@ -1134,22 +1168,41 @@ bool do_query_opinion(const char* params_json, std::string* out) {
     static fn_opinion get_opinion = reinterpret_cast<fn_opinion>(
         bridge::game_fn(ck3::funcs::GET_OPINION_OF));
     int opinion = get_opinion(actor, target);
-    if (opinion < -200 || opinion > 200) opinion = 0;  // sanity clamp
 
     ResponseBuilder r;
     r.begin_object();
     r.key("actor_id");  r.value_uint(static_cast<uint32_t>(actor_id));
     r.key("target_id"); r.value_uint(static_cast<uint32_t>(target_id));
-    r.key("opinion");   r.value_int(opinion);
+    // No bound of the game's stands on this sum, so none is put here: a number no opinion reaches is unread, not 0.
+    auto emit_opinion = [&](int v) {
+        if (v < -kOpinionOutOfReach || v > kOpinionOutOfReach) { r.value_null(); read_gaps::unread("the opinion"); }
+        else r.value_int(v);
+    };
+    r.key("opinion"); emit_opinion(opinion);
 
     // Also get reverse opinion (target's opinion of actor)
     int reverse_opinion = get_opinion(target, actor);
-    if (reverse_opinion < -200 || reverse_opinion > 200) reverse_opinion = 0;
-    r.key("reverse_opinion"); r.value_int(reverse_opinion);
+    r.key("reverse_opinion"); emit_opinion(reverse_opinion);
     r.end_object();
 
     if (out) *out = r.take();
     return true;
+}
+
+// What a reason of an opinion is worth today (opinion_value.h); the object keeps what it was worth when it was made.
+static int32_t reason_today(uintptr_t reason, int32_t today) {
+    const uintptr_t def = safe_read<uintptr_t>(reason + active_opinion::MODIFIER_PTR);
+    bridge::opinion::Reason x;
+    x.value = safe_read<int32_t>(reason + active_opinion::VALUE_AT_START);
+    if (!def || !is_mapped(def) || today <= 0) return x.value;
+    x.modify = safe_read<int32_t>(reason + active_opinion::MODIFY);
+    x.days = safe_read<int32_t>(reason + active_opinion::DAYS);
+    x.start = safe_read<int32_t>(reason + active_opinion::START_DATE);
+    x.end = safe_read<int32_t>(reason + active_opinion::END_DATE);
+    x.monthly = safe_read<int64_t>(def + opinion_modifier::MONTHLY_CHANGE);
+    x.decaying = safe_read<uint8_t>(def + opinion_modifier::IS_DECAYING) != 0;
+    x.growing = safe_read<uint8_t>(def + opinion_modifier::IS_GROWING) != 0;
+    return bridge::opinion::value_today(x, today);
 }
 
 // query_opinion_breakdown: detailed opinion modifiers between two characters
@@ -1179,7 +1232,6 @@ bool do_query_opinion_breakdown(const char* params_json, std::string* out) {
     static fn_opinion get_opinion = reinterpret_cast<fn_opinion>(
         bridge::game_fn(ck3::funcs::GET_OPINION_OF));
     int total_opinion = get_opinion(actor, target);
-    if (total_opinion < -200 || total_opinion > 200) total_opinion = 0;
 
     // Get current game date for date formatting
     int32_t current_date_raw = 0;
@@ -1196,7 +1248,7 @@ bool do_query_opinion_breakdown(const char* params_json, std::string* out) {
     uintptr_t target_ptr = reinterpret_cast<uintptr_t>(target);
 
     // Get target's char ID from target_char+0x18 (used as binary search key)
-    uint32_t target_char_id = safe_read<uint32_t>(target_ptr + 0x18);
+    uint32_t target_char_id = safe_read<uint32_t>(target_ptr + ck3::character::ID);
 
     // Get actor's core_data (= *(actor + 0x1A8))
     uintptr_t core_data = safe_read<uintptr_t>(actor_ptr + ck3::character::REALM_DATA);
@@ -1206,7 +1258,10 @@ bool do_query_opinion_breakdown(const char* params_json, std::string* out) {
     r.key("action"); r.value_string("query_opinion_breakdown");
     r.key("actor_id");  r.value_uint(static_cast<uint32_t>(actor_id));
     r.key("target_id"); r.value_uint(static_cast<uint32_t>(target_id));
-    r.key("total_opinion"); r.value_int(total_opinion);
+    r.key("total_opinion");
+    if (total_opinion < -kOpinionOutOfReach || total_opinion > kOpinionOutOfReach) {
+        r.value_null(); read_gaps::unread("the total opinion");
+    } else r.value_int(total_opinion);
 
     r.key("active_modifiers"); r.begin_array();
     int modifier_count = 0;
@@ -1216,7 +1271,7 @@ bool do_query_opinion_breakdown(const char* params_json, std::string* out) {
         // Layout: ptr at +0x08, count at +0x14, each entry stride 0x10
         uintptr_t opinion_arr = safe_read<uintptr_t>(core_data + 0x08);
         int32_t opinion_entry_count = safe_read<int32_t>(core_data + 0x14);
-        if (opinion_entry_count < 0 || opinion_entry_count > 5000) opinion_entry_count = 0;
+        opinion_entry_count = read_gaps::list(is_mapped(opinion_arr), opinion_entry_count, 5000, "the reasons of the opinion");
 
         // Binary search for the target character's entry
         uintptr_t pair_container = 0;
@@ -1242,23 +1297,25 @@ bool do_query_opinion_breakdown(const char* params_json, std::string* out) {
             // CActiveOpinion* array at pair_container+0x08, count at +0x14
             uintptr_t ao_arr = safe_read<uintptr_t>(pair_container + 0x08);
             int32_t ao_count = safe_read<int32_t>(pair_container + 0x14);
-            if (ao_count < 0 || ao_count > 500) ao_count = 0;
+            ao_count = read_gaps::list(is_mapped(ao_arr), ao_count, 500, "the reasons of the opinion");
 
             if (ao_arr && (ao_arr && is_mapped(ao_arr)) && ao_count > 0) {
                 for (int32_t i = 0; i < ao_count; i++) {
                     uintptr_t ao_ptr = safe_read<uintptr_t>(ao_arr + i * 8);
-                    if (!ao_ptr || (!ao_ptr || !is_mapped(ao_ptr))) continue;
+                    if (!ao_ptr || (!ao_ptr || !is_mapped(ao_ptr))) { read_gaps::unread("the reasons of the opinion"); continue; }
 
                     // Read CActiveOpinion fields
                     uintptr_t modifier_def = safe_read<uintptr_t>(ao_ptr + active_opinion::MODIFIER_PTR);
-                    int32_t current_value = safe_read<int32_t>(ao_ptr + active_opinion::CURRENT_OPINION);
-                    int32_t base_value = safe_read<int32_t>(ao_ptr + active_opinion::BASE_OPINION);
+                    const int32_t current_value = reason_today(ao_ptr, current_date_raw);
+                    int32_t base_value = safe_read<int32_t>(ao_ptr + active_opinion::VALUE_AT_START);
                     int32_t start_date = safe_read<int32_t>(ao_ptr + active_opinion::START_DATE);
                     int32_t end_date = safe_read<int32_t>(ao_ptr + active_opinion::END_DATE);
 
                     // Sanity check values
-                    if (current_value < -500 || current_value > 500) continue;
-                    if (base_value < -500 || base_value > 500) continue;
+                    if (current_value < -10000 || current_value > 10000 || base_value < -10000 || base_value > 10000) {
+                        read_gaps::unread("the reasons of the opinion");
+                        continue;
+                    }
 
                     r.begin_object();
                     r.key("value"); r.value_int(current_value);
@@ -1278,7 +1335,8 @@ bool do_query_opinion_breakdown(const char* params_json, std::string* out) {
                         r.key("decaying"); r.value_bool(is_decaying != 0);
                     } else {
                         r.key("modifier"); r.value_string("unknown");
-                        r.key("decaying"); r.value_bool(false);
+                        r.key("decaying"); r.value_null();
+                        read_gaps::unread("the reasons of the opinion");
                     }
 
                     // Format dates
@@ -1289,7 +1347,7 @@ bool do_query_opinion_breakdown(const char* params_json, std::string* out) {
                     } else {
                         r.key("start_date"); r.value_null();
                     }
-                    if (end_date > 0) {
+                    if (end_date > 0 && ck3::game_date::raw_to_year(end_date) < 9999) {   // 9999: it lasts for ever
                         format_date(end_date, date_buf, sizeof(date_buf));
                         r.key("end_date"); r.value_string(date_buf);
                     } else {
@@ -1304,7 +1362,7 @@ bool do_query_opinion_breakdown(const char* params_json, std::string* out) {
             // Scripted relations at pair_container+0x20, count at +0x2c, stride 0x28
             uintptr_t sr_arr = safe_read<uintptr_t>(pair_container + 0x20);
             int32_t sr_count = safe_read<int32_t>(pair_container + 0x2c);
-            if (sr_count < 0 || sr_count > 200) sr_count = 0;
+            sr_count = read_gaps::list(is_mapped(sr_arr), sr_count, 200, "the reasons of the opinion");
 
             if (sr_arr && (sr_arr && is_mapped(sr_arr)) && sr_count > 0) {
                 for (int32_t i = 0; i < sr_count; i++) {
@@ -1313,14 +1371,15 @@ bool do_query_opinion_breakdown(const char* params_json, std::string* out) {
                     // Scripted relation entries contribute opinion via their modifier ref
                     // Entry layout: +0x00=type_ptr, +0x08=modifier_ptr or opinion value
                     uintptr_t sr_type_ptr = safe_read<uintptr_t>(sr_base);
-                    if (!sr_type_ptr || (!sr_type_ptr || !is_mapped(sr_type_ptr))) continue;
+                    if (!sr_type_ptr || (!sr_type_ptr || !is_mapped(sr_type_ptr))) { read_gaps::unread("the reasons of the opinion"); continue; }
 
                     // Try reading a name from the type object
                     std::string rel_name = ad_read_std_string(sr_type_ptr + ck3::db_object::NAME_KEY);
 
                     // Read opinion contribution — typically at +0x20 in the entry
                     int32_t sr_opinion = safe_read<int32_t>(sr_base + 0x20);
-                    if (sr_opinion < -500 || sr_opinion > 500 || sr_opinion == 0) continue;
+                    if (sr_opinion < -10000 || sr_opinion > 10000) { read_gaps::unread("the reasons of the opinion"); continue; }
+                    if (sr_opinion == 0) continue;
 
                     r.begin_object();
                     r.key("value"); r.value_int(sr_opinion);
@@ -1374,7 +1433,7 @@ bool do_query_imprisonment_reasons(const char* params_json, std::string* out) {
 
     uintptr_t actor_ptr = reinterpret_cast<uintptr_t>(actor);
     uintptr_t target_ptr = reinterpret_cast<uintptr_t>(target);
-    uint32_t target_char_id = safe_read<uint32_t>(target_ptr + 0x18);
+    uint32_t target_char_id = safe_read<uint32_t>(target_ptr + ck3::character::ID);
 
     // Get actor's core_data (= *(actor + 0x1A8))
     uintptr_t core_data = safe_read<uintptr_t>(actor_ptr + ck3::character::REALM_DATA);
@@ -1385,6 +1444,8 @@ bool do_query_imprisonment_reasons(const char* params_json, std::string* out) {
     r.key("actor_id");  r.value_uint(static_cast<uint32_t>(actor_id));
     r.key("target_id"); r.value_uint(static_cast<uint32_t>(target_id));
 
+    const uintptr_t gs = safe_read_offset<uintptr_t>(ck3::globals::GAME_STATE_ROOT);
+    const int32_t today = gs ? safe_read<int32_t>(gs + ck3::game_state::GAME_DATE) : 0;
     bool has_any_reason = false;
     int reason_count = 0;
 
@@ -1394,7 +1455,7 @@ bool do_query_imprisonment_reasons(const char* params_json, std::string* out) {
         // Per-target opinion entries at core_data+0x08 (sorted array)
         uintptr_t opinion_arr = safe_read<uintptr_t>(core_data + 0x08);
         int32_t opinion_entry_count = safe_read<int32_t>(core_data + 0x14);
-        if (opinion_entry_count < 0 || opinion_entry_count > 5000) opinion_entry_count = 0;
+        opinion_entry_count = read_gaps::list(is_mapped(opinion_arr), opinion_entry_count, 5000, "the reasons for an imprisonment");
 
         // Binary search for the target character's entry
         uintptr_t pair_container = 0;
@@ -1419,15 +1480,15 @@ bool do_query_imprisonment_reasons(const char* params_json, std::string* out) {
             // CActiveOpinion* array at pair_container+0x08, count at +0x14
             uintptr_t ao_arr = safe_read<uintptr_t>(pair_container + 0x08);
             int32_t ao_count = safe_read<int32_t>(pair_container + 0x14);
-            if (ao_count < 0 || ao_count > 500) ao_count = 0;
+            ao_count = read_gaps::list(is_mapped(ao_arr), ao_count, 500, "the reasons for an imprisonment");
 
             if (ao_arr && (ao_arr && is_mapped(ao_arr)) && ao_count > 0) {
                 for (int32_t i = 0; i < ao_count; i++) {
                     uintptr_t ao_ptr = safe_read<uintptr_t>(ao_arr + i * 8);
-                    if (!ao_ptr || (!ao_ptr || !is_mapped(ao_ptr))) continue;
+                    if (!ao_ptr || (!ao_ptr || !is_mapped(ao_ptr))) { read_gaps::unread("the reasons to imprison"); continue; }
 
                     uintptr_t modifier_def = safe_read<uintptr_t>(ao_ptr + active_opinion::MODIFIER_PTR);
-                    if (!modifier_def || (!modifier_def || !is_mapped(modifier_def))) continue;
+                    if (!modifier_def || (!modifier_def || !is_mapped(modifier_def))) { read_gaps::unread("the reasons to imprison"); continue; }
 
                     // Read reason flags at modifier_def+0x48 (uint16 bitmask)
                     uint16_t reason_flags = safe_read<uint16_t>(modifier_def + opinion_modifier::REASON_FLAGS);
@@ -1444,8 +1505,7 @@ bool do_query_imprisonment_reasons(const char* params_json, std::string* out) {
                         if (!mod_name.empty()) {
                             r.key("modifier"); r.value_string(mod_name.c_str(), mod_name.size());
                         }
-                        int32_t current_value = safe_read<int32_t>(ao_ptr + active_opinion::CURRENT_OPINION);
-                        r.key("opinion_value"); r.value_int(current_value);
+                        r.key("opinion_value"); r.value_int(reason_today(ao_ptr, today));
                         r.end_object();
                         has_any_reason = true;
                         reason_count++;
@@ -1505,22 +1565,16 @@ bool do_query_imprisonment_reasons(const char* params_json, std::string* out) {
     r.key("has_imprisonment_reason"); r.value_bool(has_any_reason);
     r.key("reason_count"); r.value_int(reason_count);
 
-    // Also check if actor is liege of target (required for imprisonment to work)
+    // His liege, or for a man without land the ruler whose court he is at: the two a ruler may imprison
     bool actor_is_liege = false;
     {
-        uintptr_t target_realm = safe_read<uintptr_t>(target_ptr + ck3::character::REALM_DATA);
-        if (target_realm) {
-            // Liege check: target's landed sub-struct at +0x1B8, then title_realm+0x1C0
-            uintptr_t title_realm = safe_read<uintptr_t>(target_ptr + 0x1B8);
-            if (title_realm && (title_realm && is_mapped(title_realm))) {
-                uintptr_t liege_ptr = safe_read<uintptr_t>(title_realm + 0x1C0);
-                if (liege_ptr && (liege_ptr && is_mapped(liege_ptr))) {
-                    uint32_t liege_id = safe_read<uint32_t>(liege_ptr + 0x18);
-                    uint32_t actor_char_id = safe_read<uint32_t>(actor_ptr + 0x18);
-                    actor_is_liege = (liege_id == actor_char_id);
-                }
-            }
+        const uint32_t actor_char_id = safe_read<uint32_t>(actor_ptr + ck3::character::ID) & 0xFFFFFF;
+        uint32_t over = get_liege_id_from_addr(target_ptr) & 0xFFFFFF;
+        if (!safe_read<uintptr_t>(target_ptr + ck3::character::TITLE_REALM_DATA)) {
+            const uintptr_t cd = safe_read<uintptr_t>(target_ptr + ck3::character::COURTIER_DATA);
+            over = cd && is_mapped(cd) ? safe_read<uint32_t>(cd + ck3::courtier_data::LIEGE_CHAR_REF) & 0xFFFFFF : 0;
         }
+        actor_is_liege = over != 0 && over != 0xFFFFFF && over == actor_char_id;
     }
     r.key("actor_is_liege"); r.value_bool(actor_is_liege);
 
@@ -1549,7 +1603,7 @@ bool do_query_realm(const char* params_json, std::string* out) {
     // resolve_title_realm/lookup_title_obj/lookup_character carry their own
     // is_mapped() guards; the body adds is_mapped() at every
     // intermediate hop (rd/core_data, title_data sub-arrays, vassal data).
-    FaultScope fault_scope("query_realm", out);   // (audit 3(iii)): nests; a caller's fault record survives this handler
+    FaultScope fault_scope("query_realm", out);   // nests; a caller's fault record survives this handler
     ResponseBuilder r;
     if (json_has_key(params_json, "character_ids")) {
         std::vector<uint32_t> ids;
@@ -1582,7 +1636,7 @@ static void realm_reply(ResponseBuilder& r, void* character, const realm_tally::
     uintptr_t c_ptr = reinterpret_cast<uintptr_t>(character);
     // char_get_realm uses unsafe safe_read<>; replace with safe_read + is_mapped.
     uintptr_t rd = safe_read<uintptr_t>(c_ptr + ck3::character::REALM_DATA);
-    if (rd && !is_mapped(rd)) rd = 0;  // treat unmapped same as missing
+    if (rd && !is_mapped(rd)) rd = 0;  // named by is_mapped; the income below is then null
     r.begin_object();
     r.key("character_id"); r.value_uint(char_get_id(character) & 0xFFFFFF);
 
@@ -1600,7 +1654,7 @@ static void realm_reply(ResponseBuilder& r, void* character, const realm_tally::
 
     r.key("has_realm");        r.value_bool(true);
 
-    // Domain size: count held titles with tier == 2 (counties only = demesne)
+    // Domain size: the counties among the held titles (county_rule.h)
     // Uses title_realm+0x1E0 (PDX array of held title IDs) with title DB lookup for tier filtering
     // NOTE: lookup_title_obj can fault if title DB pointers are stale. Since this runs
     // from the safe-query reader thread (no SIGSEGV recovery), we use a simple fallback:
@@ -1610,7 +1664,7 @@ static void realm_reply(ResponseBuilder& r, void* character, const realm_tally::
     if (title_data) {
         uintptr_t tdata = safe_read<uintptr_t>(title_data + ck3::title_realm::TITLE_ARRAY_PTR);
         int32_t tcnt = safe_read<int32_t>(title_data + ck3::title_realm::TITLE_ARRAY_COUNT);
-        held_title_count_raw = (tcnt > 0 && tcnt < 500) ? tcnt : 0;
+        held_title_count_raw = read_gaps::list(is_mapped(tdata), tcnt, 1000, "the held titles");
         if (tdata && is_mapped(tdata) && held_title_count_raw > 0) {
             uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::TITLE_DB);
             if (db && is_mapped(db)) {
@@ -1627,7 +1681,7 @@ static void realm_reply(ResponseBuilder& r, void* character, const realm_tally::
                         uintptr_t type_ptr = safe_read<uintptr_t>(entry + ck3::title_obj::TITLE_TYPE_PTR);
                         if (!type_ptr || !is_mapped(type_ptr)) continue;
                         int tier = safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER);
-                        if (tier == 2) {
+                        if (bridge::county_rule::is_county(tier, safe_read<int32_t>(entry + ck3::title_obj::SUB_TITLE_COUNT))) {
                             domain_size++;
                         }
                     }
@@ -1650,13 +1704,13 @@ static void realm_reply(ResponseBuilder& r, void* character, const realm_tally::
     // realm_total_counties: TRUE vassal-inclusive realm size — every county under
     // this ruler's authority (own demesne + every vassal's counties, recursively).
     // GROWS when ANY vassal grows. Use THIS as the realm-growth metric, not
-    // realm_size. Computed via a top-liege enumeration (count_realm_counties).
+    // realm_size. A vassal's counts his own vassals' too (realm_tally.h).
     {
         uint32_t ruler_id = char_get_id(character) & 0xFFFFFF;
         int unresolved = 0;
         r.key("realm_total_counties"); r.value_int(count_realm_counties(c_ptr, ruler_id, &unresolved, tally));
-        // County holders whose liege walk could not be made are in no
-        // realm's count; when there are any, the total is a lower bound.
+        // County holders whose liege walk could not be finished may be his; when there are any that did not
+        // reach him, the total is a lower bound.
         if (unresolved > 0) { r.key("realm_total_counties_unresolved"); r.value_int(unresolved); }
     }
     r.key("military_strength");r.value_int(title_data ? safe_read<int32_t>(title_data + ck3::title_realm::MIL_CURRENT) : 0);
@@ -1686,7 +1740,7 @@ static void realm_reply(ResponseBuilder& r, void* character, const realm_tally::
             uintptr_t title_obj = lookup_title_obj(primary_tid);
             if (title_obj) {
                 // Title display name — custom/localized name at title+0x58 (std::string, GCC SSO)
-                auto display_name = ad_read_std_string(title_obj + ck3::title_obj::TITLE_DISPLAY_NAME);
+                auto display_name = title_display_name(title_obj);
                 if (!display_name.empty()) {
                     r.key("primary_title_name"); r.value_string(display_name.c_str(), display_name.size());
                 }
@@ -1699,7 +1753,7 @@ static void realm_reply(ResponseBuilder& r, void* character, const realm_tally::
                         r.key("primary_title_key"); r.value_string(title_name.c_str(), title_name.size());
                     }
                     int tier = safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER);
-                    if (tier >= 1 && tier <= 5) {
+                    if (bridge::is_tier(tier)) {
                         r.key("title_tier"); r.value_int(tier);
                     }
                 }
@@ -1720,15 +1774,12 @@ static void realm_reply(ResponseBuilder& r, void* character, const realm_tally::
         for (uint32_t vid : direct_vassal_ids(title_data, char_get_id(character))) {
             {
                 void* vassal_char = lookup_character(vid);
-                if (!vassal_char || is_sentinel(vassal_char)) continue;
+                if (!vassal_char || is_sentinel(vassal_char)) { read_gaps::unread("the vassals"); continue; }
                 uintptr_t vc = reinterpret_cast<uintptr_t>(vassal_char);
                 r.begin_object();
                 r.key("id"); r.value_uint(vid & 0xFFFFFF);
                 // Read name from character
-                std::string vname = ad_read_char_name(vc);
-                if (!vname.empty()) {
-                    r.key("name"); r.value_string(vname.c_str(), vname.size());
-                }
+                emit_char_name(r, vc);
                 // Military strength for quick reference
                 uintptr_t their_title_data = safe_read<uintptr_t>(vc + ck3::character::TITLE_REALM_DATA);
                 if (their_title_data && is_mapped(their_title_data)) {
@@ -1755,7 +1806,9 @@ static void realm_reply(ResponseBuilder& r, void* character, const realm_tally::
     // Income from core_data. `accumulated` (core_data+0x2E8) is gone: that
     // field is BASE_HEALTH, not money (ck3_offsets.h).
     r.key("income"); r.begin_object();
-    r.key("monthly");     r.value_float(static_cast<float>(safe_read<int64_t>(rd + ck3::core_data::MONTHLY_INCOME)) / 100000.0f);
+    r.key("monthly");
+    if (rd) r.value_float(static_cast<float>(safe_read<int64_t>(rd + ck3::core_data::MONTHLY_INCOME)) / 100000.0f);
+    else    r.value_null();
     r.end_object();
 
     if (safe_read_had_fault()) emit_degraded(r, "query_realm");
@@ -1822,7 +1875,7 @@ static void query_realm_batch(ResponseBuilder& r, const std::vector<uint32_t>& i
 // heir list at *(*(char+0x1a8)+0x1b8), count at +0x1c4
 // These are TITLE IDs, not character IDs. FUN_0674ae20
 // (GetLineOfSuccession) looks up each title_id in the landed title DB.
-// Max heirs capped by DAT_0c3a86c8.
+// Max heirs capped by the int at 0x0c2a86c8 (base-relative).
 // ─────────────────────────────────────────────────────────────────────────────
 // Effective per-title succession rule (order/division/rank), resolved the CORRECT
 // way per re_per_title_succession.md §0/§2/§3. The superseded code read raw bytes at
@@ -1846,6 +1899,8 @@ struct EffSuccRule {
     uint8_t order; uint8_t division; uint8_t rank;
     // query_succession's other axes (not title+0x381.. raw: those are the vector's pointer bytes)
     uint8_t traversal = 3; uint8_t gender = 5; uint8_t faith = 3;
+    bool creates = false;         // titles of the primary title's rank are created for younger heirs (confederate)
+    int64_t minimum_share = 0;    // the player heir's share of the titles at least, fixed point (50000: a half)
 };
 
 static void merge_rule_value(EffSuccRule& acc, uintptr_t rule_base) {
@@ -1862,6 +1917,25 @@ static void merge_rule_value(EffSuccRule& acc, uintptr_t rule_base) {
     if (t != 3) acc.traversal = t;    // 3 = unset traversal
     if (g != 5) acc.gender = g;       // 5 = unset gender
     if (f != 3) acc.faith = f;        // 3 = unset faith requirement
+    // the engine's own merge joins these two: any law that creates, and the largest share
+    if (safe_read<uint8_t>(rule_base + ck3::title_obj::SUCC_RULE_CREATE_TITLES)) acc.creates = true;
+    acc.minimum_share = std::max(acc.minimum_share, safe_read<int64_t>(rule_base + ck3::title_obj::SUCC_RULE_MINIMUM_SHARE));
+}
+
+// The rule a ruler's realm laws make together.
+static EffSuccRule realm_succ_rule(uintptr_t title_realm) {
+    EffSuccRule acc = { 9 /*unset order*/, 2 /*unset div*/, 2 /*unset rank*/ };
+    if (!title_realm || !is_mapped(title_realm)) return acc;
+    uintptr_t active_arr = safe_read<uintptr_t>(title_realm + ck3::title_realm_laws::ACTIVE_LAW_ARRAY);
+    int32_t active_cnt   = safe_read<int32_t>(title_realm + ck3::title_realm_laws::ACTIVE_LAW_COUNT);
+    active_cnt = read_gaps::count(active_cnt, 512, "the succession laws");
+    if (!active_arr || !is_mapped(active_arr)) return acc;
+    for (int32_t i = 0; i < active_cnt; i++) {
+        uintptr_t claw = safe_read<uintptr_t>(active_arr + i * sizeof(uintptr_t));
+        if (!claw || claw < 0x10000 || !is_mapped(claw)) continue;
+        merge_rule_value(acc, claw + ck3::realm_law_entry::SUCCESSION_RULES);
+    }
+    return acc;
 }
 
 // holder_title_realm: the *(char+0x1B8) title_realm of the title's holder, used
@@ -1872,7 +1946,7 @@ static EffSuccRule resolve_effective_succ_rule(uintptr_t tptr, uintptr_t holder_
 
     int32_t law_count = safe_read<int32_t>(tptr + ck3::title_obj::SUCC_LAW_VECTOR_COUNT);
     uintptr_t law_arr = safe_read<uintptr_t>(tptr + ck3::title_obj::SUCC_LAW_VECTOR_DATA);
-    if (law_count < 0 || law_count > 64) law_count = 0;  // sanity clamp
+    law_count = read_gaps::count(law_count, 64, "the succession laws");
     if (law_arr && !is_mapped(law_arr)) { law_arr = 0; law_count = 0; }
 
     if (law_count > 0 && law_arr) {
@@ -1886,19 +1960,7 @@ static EffSuccRule resolve_effective_succ_rule(uintptr_t tptr, uintptr_t holder_
     }
 
     // 0-custom title: effective rule = holder's REALM succession law.
-    if (holder_title_realm && is_mapped(holder_title_realm)) {
-        uintptr_t active_arr = safe_read<uintptr_t>(holder_title_realm + ck3::title_realm_laws::ACTIVE_LAW_ARRAY);
-        int32_t active_cnt   = safe_read<int32_t>(holder_title_realm + ck3::title_realm_laws::ACTIVE_LAW_COUNT);
-        if (active_cnt < 0 || active_cnt > 512) active_cnt = 0;
-        if (active_arr && is_mapped(active_arr)) {
-            for (int32_t i = 0; i < active_cnt; i++) {
-                uintptr_t claw = safe_read<uintptr_t>(active_arr + i * sizeof(uintptr_t));
-                if (!claw || claw < 0x10000 || !is_mapped(claw)) continue;
-                merge_rule_value(acc, claw + ck3::realm_law_entry::SUCCESSION_RULES);
-            }
-        }
-    }
-    return acc;
+    return realm_succ_rule(holder_title_realm);
 }
 
 // The effective rule of a title, its realm-law fallback taken from the title's own
@@ -1922,20 +1984,22 @@ static EffSuccRule title_succ_rule(uintptr_t tptr) {
 // never the raw cache. Pure reads plus the profile's own GET_AGE call (sigsetjmp-guarded, as there).
 // ─────────────────────────────────────────────────────────────────────────────
 
-// The cache as stored: valid characters only, at most 50, position 1 first.
+// The cache as stored: living characters only (it keeps those who died since its last rebuild, and the first of them went
+// out as the heir), at most 50, position 1 first.
 static std::vector<uint32_t> cached_heir_line(uintptr_t tptr) {
     std::vector<uint32_t> out;
     if (!tptr || !is_mapped(tptr)) return out;
     uintptr_t arr = safe_read<uintptr_t>(tptr + ck3::title_obj::SUCCESSION_HEIRS);
     int32_t n = safe_read<int32_t>(tptr + ck3::title_obj::SUCCESSION_HEIR_COUNT);
     if (n <= 0 || !arr || arr < 0x10000 || !is_mapped(arr)) return out;
-    if (n > 50) n = 50;
+    if (n > 50) { read_gaps::cut("the line of succession", 50, n); n = 50; }
     for (int32_t i = 0; i < n; i++) {
         uint32_t ref = safe_read<uint32_t>(arr + static_cast<uintptr_t>(i) * 4);
         uint32_t id = ref & 0xFFFFFF;
         if (id == 0 || id == 0xFFFFFF) continue;
         void* ch = lookup_character(ref);
         if (!ch || is_sentinel(ch)) continue;
+        if (safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(ch) + ck3::character::DEATH_DATE) != 0) continue;
         out.push_back(id);
     }
     return out;
@@ -1954,6 +2018,51 @@ static bool char_barred_from_inheriting(uintptr_t c) {
             if (strlen(b) == len && memcmp(b, nm, len) == 0) { barred = true; return; }
     });
     return barred;
+}
+
+// The realm priest of his liege or host: clergy take no inheritance, nor does anyone through them.
+static bool char_is_realm_priest(uintptr_t c) {
+    uint32_t host_id = get_liege_id_from_addr(c);   // landed: his liege
+    if (!resolve_title_realm(c)) {
+        const uintptr_t cd = safe_read<uintptr_t>(c + ck3::character::COURTIER_DATA);
+        host_id = cd && is_mapped(cd) ? safe_read<uint32_t>(cd + ck3::courtier_data::LIEGE_CHAR_REF) : 0;
+    }
+    if (!host_id || host_id == 0xFFFFFFFF) return false;
+    void* host = lookup_character(host_id & 0xFFFFFF);
+    if (!host || is_sentinel(host)) return false;
+    const uintptr_t tr = resolve_title_realm(reinterpret_cast<uintptr_t>(host));
+    if (!tr || !is_mapped(tr)) return false;
+    const uint32_t ref = safe_read<uint32_t>(tr + ck3::title_realm::REALM_PRIEST_REF);
+    return ref != 0xFFFFFFFF && ref != 0 && ref == safe_read<uint32_t>(c + ck3::character::ID);
+}
+
+// A character's children, living and dead, by id.
+static std::vector<uint32_t> char_children(uintptr_t c) {
+    std::vector<uint32_t> out;
+    const uintptr_t fam = safe_read<uintptr_t>(c + ck3::character::FAMILY_DATA);
+    if (!fam || !is_mapped(fam)) return out;
+    const uintptr_t arr = fam + ck3::family::CHILDREN_ARRAY;
+    const uintptr_t data = safe_read<uintptr_t>(arr);
+    const int32_t n = read_gaps::list(is_mapped(data), safe_read<int32_t>(arr + pdx_array::COUNT), 200, "the children");
+    if (n <= 0) return out;
+    for (int32_t i = 0; i < n; i++) {
+        const uint32_t id = safe_read<uint32_t>(data + static_cast<uintptr_t>(i) * 4) & 0xFFFFFF;
+        if (id != 0 && id != 0xFFFFFF) out.push_back(id);
+    }
+    return out;
+}
+
+static int nb_title_tier(uint32_t tid);
+
+static bool outside_nomads(uintptr_t c, const std::string& his_government) {
+    const uintptr_t cd = safe_read<uintptr_t>(c + ck3::character::COURTIER_DATA);
+    uint32_t lord = 0xFFFFFFFF, host = 0xFFFFFFFF;
+    if (cd && is_mapped(cd)) {
+        lord = safe_read<uint32_t>(cd + ck3::courtier_data::LIEGE_CHAR_REF);
+        host = safe_read<uint32_t>(cd + ck3::courtier_data::HOST_CHAR_REF);
+    }
+    void* l = lord != 0xFFFFFFFF ? lookup_character(lord) : nullptr;
+    return bridge::heir_line::out_of_a_nomads_county(his_government, host != 0xFFFFFFFF, l && !is_sentinel(l) ? read_government_key(l) : "");
 }
 
 struct TitleLine {
@@ -1976,43 +2085,34 @@ static TitleLine title_line(uintptr_t tptr) {
     EffSuccRule eff = resolve_effective_succ_rule(tptr, resolve_title_realm(hc));
     if (eff.gender == 5) {
         // a title law that leaves gender unset: the holder's realm law decides it
-        EffSuccRule realm = resolve_effective_succ_rule(0, 0);
-        uintptr_t tr = resolve_title_realm(hc);
-        if (tr && is_mapped(tr)) {
-            uintptr_t arr = safe_read<uintptr_t>(tr + ck3::title_realm_laws::ACTIVE_LAW_ARRAY);
-            int32_t cnt = safe_read<int32_t>(tr + ck3::title_realm_laws::ACTIVE_LAW_COUNT);
-            if (cnt < 0 || cnt > 512) cnt = 0;
-            for (int32_t i = 0; arr && is_mapped(arr) && i < cnt; i++) {
-                uintptr_t claw = safe_read<uintptr_t>(arr + i * sizeof(uintptr_t));
-                if (claw && claw >= 0x10000 && is_mapped(claw))
-                    merge_rule_value(realm, claw + ck3::realm_law_entry::SUCCESSION_RULES);
-            }
-        }
-        eff.gender = realm.gender;
+        eff.gender = realm_succ_rule(resolve_title_realm(hc)).gender;
     }
     if (eff.order != 0) return t;   // inheritance only: elective / appointment lines are the game's own
+    const std::string rule = read_government_key(holder);
+    const bool camp = rule == "landless_adventurer_government";
+    const bool nomads_county = rule == "nomad_government" && nb_title_tier(safe_read<uint32_t>(tptr + ck3::hash_map::ENTRY_KEY_REF)) == 2;
     std::vector<bridge::heir_line::Child> kids;
-    uintptr_t fam = safe_read<uintptr_t>(hc + ck3::character::FAMILY_DATA);
-    if (fam && is_mapped(fam)) {
-        uintptr_t carr = fam + ck3::family::CHILDREN_ARRAY;
-        int32_t cn = safe_read<int32_t>(carr + pdx_array::COUNT);
-        uintptr_t cd = safe_read<uintptr_t>(carr + 0x00);
-        if (cn > 0 && cn < 50 && cd && is_mapped(cd)) {
-            for (int32_t i = 0; i < cn; i++) {
-                uint32_t cid = safe_read<uint32_t>(cd + static_cast<uintptr_t>(i) * 4) & 0xFFFFFF;
-                if (cid == 0 || cid == 0xFFFFFF) continue;
-                void* ch = lookup_character(cid);
-                if (!ch || is_sentinel(ch)) continue;
-                const uintptr_t cc = reinterpret_cast<uintptr_t>(ch);
-                bridge::heir_line::Child k;
-                k.id = cid;
-                k.alive = g_char_is_alive ? g_char_is_alive(ch) : false;
-                k.female = safe_read<uint8_t>(cc + ck3::character::IS_FEMALE) != 0;
-                k.age = k.alive ? char_age_years(ch) : 0;
-                k.barred = k.alive && char_barred_from_inheriting(cc);
-                kids.push_back(k);
-            }
+    for (uint32_t cid : char_children(hc)) {
+        void* ch = lookup_character(cid);
+        if (!ch || is_sentinel(ch)) { read_gaps::unread("the children"); continue; }
+        const uintptr_t cc = reinterpret_cast<uintptr_t>(ch);
+        bridge::heir_line::Child k;
+        k.id = cid;
+        k.alive = g_char_is_alive ? g_char_is_alive(ch) : false;
+        k.female = safe_read<uint8_t>(cc + ck3::character::IS_FEMALE) != 0;
+        k.age = k.alive ? char_age_years(ch) : 0;
+        if (k.alive) {
+            bridge::heir_line::Bars b;
+            b.trait = char_barred_from_inheriting(cc);
+            b.realm_priest = char_is_realm_priest(cc);
+            b.no_house = !bridge::is_house(char_house_id(cc));
+            const std::string gov = read_government_key(ch);
+            b.company = gov == "mercenary_government";
+            b.outside_nomads = nomads_county && std::find(t.line.begin(), t.line.end(), cid) == t.line.end() && outside_nomads(cc, gov);
+            b.landed = !gov.empty() && gov != "landless_adventurer_government";
+            k.barred = bridge::heir_line::does_not_inherit(b, camp);
         }
+        kids.push_back(k);
     }
     uint32_t f0 = 0, m0 = 0;
     if (t.cache_primary) {
@@ -2064,7 +2164,7 @@ bool do_query_succession(const char* params_json, std::string* out) {
         r.key("succession_order"); r.value_string("none");
         r.key("gender_law"); r.value_string("none");
         r.key("title_division"); r.value_string("none");
-        r.key("designated_heir_id"); r.value_int(-1);
+        r.key("designated_heir_id"); r.value_null();
         r.key("titles"); r.begin_array(); r.end_array();
         r.key("note"); r.value_string("Character is unlanded (no title_realm data)");
         r.end_object();
@@ -2075,7 +2175,7 @@ bool do_query_succession(const char* params_json, std::string* out) {
     // Get held title array from title_realm+0x1E0 (same pattern as query_realm)
     uintptr_t title_arr_ptr = safe_read<uintptr_t>(title_data + ck3::title_realm::TITLE_ARRAY_PTR);
     int32_t title_arr_count = safe_read<int32_t>(title_data + ck3::title_realm::TITLE_ARRAY_COUNT);
-    if (title_arr_count < 0 || title_arr_count > 200) title_arr_count = 0;
+    title_arr_count = read_gaps::list(is_mapped(title_arr_ptr), title_arr_count, 200, "the held titles");
 
     // Helper: decode succession order byte to string
     auto decode_succ_order = [](uint8_t v) -> const char* {
@@ -2131,9 +2231,9 @@ bool do_query_succession(const char* params_json, std::string* out) {
     for (int32_t i = 0; i < title_arr_count && title_arr_ptr; i++) {
         uint32_t tid = safe_read<uint32_t>(title_arr_ptr + i * sizeof(uint32_t));
         uintptr_t tptr = ad_db_lookup(ck3::globals::LANDED_TITLE_DB, tid);
-        if (!tptr) continue;
+        if (!tptr) { read_gaps::unread("the held titles"); continue; }
         uintptr_t type_ptr = safe_read<uintptr_t>(tptr + ck3::title_obj::TITLE_TYPE_PTR);
-        if (!type_ptr) continue;
+        if (!type_ptr) { read_gaps::unread("the held titles"); continue; }
         int tier = safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER);
         if (tier > best_tier) {
             best_tier = tier;
@@ -2179,19 +2279,11 @@ bool do_query_succession(const char* params_json, std::string* out) {
         r.value_int(rank); r.value_int(division); r.value_int(faith_req);
         r.end_array();
 
-        // Designated heir on primary title
-        int32_t designated = safe_read<int32_t>(best_title_ptr + ck3::title_obj::DESIGNATED_HEIR_ID);
-        r.key("designated_heir_id"); r.value_int(designated == -1 ? -1 : (designated & 0xFFFFFF));
-        if (designated != -1 && designated != 0) {
-            uintptr_t heir_ptr = reinterpret_cast<uintptr_t>(
-                lookup_character(static_cast<uint32_t>(designated)));
-            if (heir_ptr && !is_sentinel(reinterpret_cast<void*>(heir_ptr))) {
-                std::string hname = ad_read_char_name(heir_ptr);
-                if (!hname.empty()) {
-                    r.key("designated_heir_name"); r.value_string(hname.c_str(), hname.size());
-                }
-            }
-        }
+        // The heir he has designated: his, not a title's
+        const uint32_t designated = designated_heir_of(c);
+        r.key("designated_heir_id"); if (designated) r.value_uint(designated); else r.value_null();
+        if (void* dh = designated ? lookup_character(designated) : nullptr; dh && !is_sentinel(dh))
+            emit_char_name_as(r, "designated_heir_name", "designated_heir_name_key", reinterpret_cast<uintptr_t>(dh));
 
         // Top-level primary heir: index 0 of the primary title's cached heir list.
         // Mirrors the per-title heir loop below (same offsets, same lookup_character +
@@ -2205,13 +2297,9 @@ bool do_query_succession(const char* params_json, std::string* out) {
                 void* heir_char = lookup_character(heir_cid);
                 if (heir_char && !is_sentinel(heir_char)) {
                     r.key("primary_heir_id"); r.value_uint(heir_cid);
-                    std::string primary_heir_name = ad_read_char_name(reinterpret_cast<uintptr_t>(heir_char));
-                    if (!primary_heir_name.empty()) {
-                        r.key("primary_heir_name");
-                        r.value_string(primary_heir_name.c_str(), primary_heir_name.size());
-                    }
+                    emit_char_name_as(r, "primary_heir_name", "primary_heir_name_key", reinterpret_cast<uintptr_t>(heir_char));
                     const uint32_t hd = char_dynasty_id(reinterpret_cast<uintptr_t>(heir_char));
-                    if (hd) { r.key("primary_heir_dynasty_id"); r.value_uint(hd); }
+                    if (bridge::is_dynasty(hd)) { r.key("primary_heir_dynasty_id"); r.value_uint(hd); }
                 }
             }
             emit_line_diag(r, pline);
@@ -2251,7 +2339,7 @@ bool do_query_succession(const char* params_json, std::string* out) {
         r.key("succession_order"); r.value_string("none");
         r.key("gender_law"); r.value_string("none");
         r.key("title_division"); r.value_string("none");
-        r.key("designated_heir_id"); r.value_int(-1);
+        r.key("designated_heir_id"); r.value_null();
     }
 
     // Per-title succession info for all held titles (with cached heir lists)
@@ -2259,7 +2347,7 @@ bool do_query_succession(const char* params_json, std::string* out) {
     for (int32_t i = 0; i < title_arr_count && title_arr_ptr; i++) {
         uint32_t tid = safe_read<uint32_t>(title_arr_ptr + i * sizeof(uint32_t));
         uintptr_t tptr = ad_db_lookup(ck3::globals::LANDED_TITLE_DB, tid);
-        if (!tptr) continue;
+        if (!tptr) { read_gaps::unread("the held titles"); continue; }
 
         uintptr_t type_ptr = safe_read<uintptr_t>(tptr + ck3::title_obj::TITLE_TYPE_PTR);
         int tier = type_ptr ? safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER) : 0;
@@ -2278,7 +2366,7 @@ bool do_query_succession(const char* params_json, std::string* out) {
             }
         }
         // Display name from title object
-        std::string display_name = ad_read_std_string(tptr + ck3::title_obj::TITLE_DISPLAY_NAME);
+        std::string display_name = title_display_name(tptr);
         if (!display_name.empty()) {
             r.key("title_name"); r.value_string(display_name.c_str(), display_name.size());
         }
@@ -2292,11 +2380,6 @@ bool do_query_succession(const char* params_json, std::string* out) {
         r.key("gender_law"); r.value_string(decode_gender_law(gender));
         r.key("title_division"); r.value_string(decode_division(division));
 
-        int32_t designated = safe_read<int32_t>(tptr + ck3::title_obj::DESIGNATED_HEIR_ID);
-        if (designated != -1 && designated != 0) {
-            r.key("designated_heir_id"); r.value_int(designated & 0xFFFFFF);
-        }
-
         // The line with the holder's children first (title_line; the cache at title+0x290 is
         // the line as of its last rebuild)
         const TitleLine tl = title_line(tptr);
@@ -2306,24 +2389,21 @@ bool do_query_succession(const char* params_json, std::string* out) {
         r.key("heirs"); r.begin_array();
 
         int max_heirs = (heir_count > 10) ? 10 : heir_count;
+        if (heir_count > max_heirs) read_gaps::cut("the heirs of a title", max_heirs);
         for (int hi = 0; hi < max_heirs; ++hi) {
             uint32_t heir_cid = tl.line[static_cast<size_t>(hi)];
 
             // Resolve heir character for name
             void* heir_char = lookup_character(heir_cid);
-            if (!heir_char || is_sentinel(heir_char)) continue;
+            if (!heir_char || is_sentinel(heir_char)) { read_gaps::unread("the held titles"); continue; }
 
             uintptr_t hc = reinterpret_cast<uintptr_t>(heir_char);
-            std::string heir_name = ad_read_char_name(hc);
-
             r.begin_object();
             r.key("position"); r.value_int(hi + 1);
             r.key("character_id"); r.value_uint(heir_cid);
-            if (!heir_name.empty()) {
-                r.key("name"); r.value_string(heir_name.c_str(), heir_name.size());
-            }
+            emit_char_name(r, hc);
             const uint32_t hdyn = char_dynasty_id(hc);   // Each heir's dynasty
-            if (hdyn) { r.key("dynasty_id"); r.value_uint(hdyn); }
+            if (bridge::is_dynasty(hdyn)) { r.key("dynasty_id"); r.value_uint(hdyn); }
             r.end_object();
         }
 
@@ -2388,7 +2468,7 @@ bool do_query_title_succession_map(const char* params_json, std::string* out) {
 
     uintptr_t title_arr_ptr = safe_read<uintptr_t>(title_data + ck3::title_realm::TITLE_ARRAY_PTR);
     int32_t title_arr_count = safe_read<int32_t>(title_data + ck3::title_realm::TITLE_ARRAY_COUNT);
-    if (title_arr_count < 0 || title_arr_count > 200) title_arr_count = 0;
+    title_arr_count = read_gaps::list(is_mapped(title_arr_ptr), title_arr_count, 200, "the held titles");
     if (title_arr_ptr && !is_mapped(title_arr_ptr)) { title_arr_ptr = 0; title_arr_count = 0; }
 
     auto decode_law = [](uint8_t order, uint8_t division) -> const char* {
@@ -2428,9 +2508,9 @@ bool do_query_title_succession_map(const char* params_json, std::string* out) {
     for (int32_t i = 0; i < title_arr_count && title_arr_ptr; i++) {
         uint32_t tid = safe_read<uint32_t>(title_arr_ptr + i * sizeof(uint32_t));
         uintptr_t tptr = ad_db_lookup(ck3::globals::LANDED_TITLE_DB, tid);
-        if (!tptr || !is_mapped(tptr)) continue;
+        if (!tptr || !is_mapped(tptr)) { read_gaps::unread("the held titles"); continue; }
         uintptr_t type_ptr = safe_read<uintptr_t>(tptr + ck3::title_obj::TITLE_TYPE_PTR);
-        if (!type_ptr || !is_mapped(type_ptr)) continue;
+        if (!type_ptr || !is_mapped(type_ptr)) { read_gaps::unread("the held titles"); continue; }
         int tier = safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER);
         if (tier > best_tier) {
             best_tier = tier;
@@ -2446,10 +2526,9 @@ bool do_query_title_succession_map(const char* params_json, std::string* out) {
         r.key("primary_heir_id"); r.value_uint(primary_heir_id & 0xFFFFFF);
         void* ph = lookup_character(primary_heir_id);
         if (ph && !is_sentinel(ph)) {
-            std::string n = ad_read_char_name(reinterpret_cast<uintptr_t>(ph));
-            if (!n.empty()) { r.key("primary_heir_name"); r.value_string(n.c_str(), n.size()); }
+            emit_char_name_as(r, "primary_heir_name", "primary_heir_name_key", reinterpret_cast<uintptr_t>(ph));
             const uint32_t pd = char_dynasty_id(reinterpret_cast<uintptr_t>(ph));
-            if (pd) { r.key("primary_heir_dynasty_id"); r.value_uint(pd); }
+            if (bridge::is_dynasty(pd)) { r.key("primary_heir_dynasty_id"); r.value_uint(pd); }
         }
     } else {
         r.key("primary_heir_id"); r.value_int(-1);
@@ -2457,12 +2536,12 @@ bool do_query_title_succession_map(const char* params_json, std::string* out) {
     if (best_title_ptr) emit_line_diag(r, title_line(best_title_ptr));   // The primary title's cache
 
     // Pass 2: emit the partition map, one entry per held title (tier > 1).
-    bool any_splits = false;
+    bool any_splits = false, any_unread = false;
     r.key("titles"); r.begin_array();
     for (int32_t i = 0; i < title_arr_count && title_arr_ptr; i++) {
         uint32_t tid = safe_read<uint32_t>(title_arr_ptr + i * sizeof(uint32_t));
         uintptr_t tptr = ad_db_lookup(ck3::globals::LANDED_TITLE_DB, tid);
-        if (!tptr || !is_mapped(tptr)) continue;
+        if (!tptr || !is_mapped(tptr)) { read_gaps::unread("the held titles"); continue; }
 
         uintptr_t type_ptr = safe_read<uintptr_t>(tptr + ck3::title_obj::TITLE_TYPE_PTR);
         int tier = (type_ptr && is_mapped(type_ptr))
@@ -2475,7 +2554,7 @@ bool do_query_title_succession_map(const char* params_json, std::string* out) {
             std::string tkey = ad_read_std_string(type_ptr + ck3::db_object::NAME_KEY);
             if (!tkey.empty()) { r.key("title_key"); r.value_string(tkey.c_str(), tkey.size()); }
         }
-        std::string display_name = ad_read_std_string(tptr + ck3::title_obj::TITLE_DISPLAY_NAME);
+        std::string display_name = title_display_name(tptr);
         if (!display_name.empty()) { r.key("title_name"); r.value_string(display_name.c_str(), display_name.size()); }
         r.key("tier"); r.value_int(tier);
 
@@ -2497,11 +2576,11 @@ bool do_query_title_succession_map(const char* params_json, std::string* out) {
             order >= 2 ? "n/a"   // non-inheritance order (elective/appointment/etc.): division not meaningful
                        : (division == 0 ? "single_heir" : (division == 1 ? "partition"
                                           : (division == 2 ? "unset" : "unknown"))));
-        // rank distinguishes confederate (0) vs regular (1) partition.
+        // which partition: what the laws do sets them apart, not the rank byte (oldest or youngest first)
         if (order < 2 && division == 1) {
             r.key("partition_rank"); r.value_string(
-                eff.rank == 0 ? "confederate_partition"
-                              : (eff.rank == 1 ? "regular_partition" : "unset"));
+                eff.creates ? "confederate_partition"
+                            : eff.minimum_share > 0 ? "minimum_share_partition" : "regular_partition");
         }
 
         uint32_t heir_ref = projected_heir(tptr);
@@ -2510,10 +2589,9 @@ bool do_query_title_succession_map(const char* params_json, std::string* out) {
             r.key("projected_heir_id"); r.value_uint(heir_cid);
             void* hc = lookup_character(heir_ref);
             if (hc && !is_sentinel(hc)) {
-                std::string hn = ad_read_char_name(reinterpret_cast<uintptr_t>(hc));
-                if (!hn.empty()) { r.key("projected_heir_name"); r.value_string(hn.c_str(), hn.size()); }
+                emit_char_name_as(r, "projected_heir_name", "projected_heir_name_key", reinterpret_cast<uintptr_t>(hc));
                 const uint32_t hd = char_dynasty_id(reinterpret_cast<uintptr_t>(hc));
-                if (hd) { r.key("projected_heir_dynasty_id"); r.value_uint(hd); }
+                if (bridge::is_dynasty(hd)) { r.key("projected_heir_dynasty_id"); r.value_uint(hd); }
             }
         } else {
             r.key("projected_heir_id"); r.value_int(-1);
@@ -2521,16 +2599,19 @@ bool do_query_title_succession_map(const char* params_json, std::string* out) {
 
         // splits_away: this title goes to a DIFFERENT heir than the primary title.
         // Only meaningful when both heirs are known and we have a primary to compare
-        // against; an empty/unknown title heir or no-primary case is reported false.
+        // against; a title without an heir that reads, or no primary heir, is null.
         bool splits = (primary_heir_id != 0 && heir_cid != 0 && heir_cid != (primary_heir_id & 0xFFFFFF));
         if (splits) any_splits = true;
-        r.key("splits_away"); r.value_bool(splits);
+        r.key("splits_away");
+        if (primary_heir_id != 0 && heir_cid != 0) r.value_bool(splits);
+        else { r.value_null(); any_unread = true; }
 
         r.end_object();
     }
     r.end_array();
 
-    r.key("any_splits"); r.value_bool(any_splits);
+    r.key("any_splits");
+    if (any_splits || !any_unread) r.value_bool(any_splits); else r.value_null();
     if (any_stale) { r.key("heir_cache_stale"); r.value_bool(true); }   // A title's cached line was stale
     r.key("status"); r.value_string("ok");
     r.end_object();
@@ -2540,18 +2621,8 @@ bool do_query_title_succession_map(const char* params_json, std::string* out) {
 
 // Helper: walk liege chain to find top-level INDEPENDENT ruler.
 //
-// The walk does not dereference the raw
-// title_realm+0x448 LIEGE_PTR each hop (reading +0x18 as the next liege id): that
-// pointer is UNRELIABLE in this build (documented at get_liege_id_from_addr): for
-// an INDEPENDENT ruler it is a non-null *mapped sentinel/economy* object whose id
-// field reads 0xFFFFFF (and for a sub-vassal the walk silently stalls), so the old
-// code returned 0xFFFFFF for independents and the holder's OWN id for sub-vassals —
-// it NEVER reached the true independent top-liege. Core-dump validated against the
-// 1097 save: 82/93 British county holders got the wrong top_liege (independent
-// kings returned 16777215; sub-vassals of an independent king returned themselves).
-//
-// The fix iterates get_liege_id_from_addr() (PATH1 0x448-sentinel-reject + PATH2
-// realm-hierarchy 0x1C0→0x28, the authoritative liege signal) hop by hop until a
+// It goes from liege to liege by get_liege_id_from_addr() (the realm record, 0x1C0→0x28;
+// title_realm+0x448 is a ruler's royal court, not his liege) hop by hop until a
 // ruler with no liege is reached — that ruler IS the independent top-liege. A
 // holder who is already independent returns its own id (get_liege_id_from_addr→0).
 //
@@ -2560,16 +2631,11 @@ bool do_query_title_succession_map(const char* params_json, std::string* out) {
 // does not return the id reached so far: the character's OWN id when its first
 // liege did not resolve, so a vassal read as independent. Every caller below
 // treats 0 as unmeasured.
+static uint32_t liege_of_addr(uintptr_t a) { return get_liege_id_from_addr(a); }
 static uint32_t get_top_realm_ruler_id(uintptr_t char_addr) {
     if (!char_addr || !is_mapped(char_addr)) return 0;
     uint32_t self_id = safe_read<uint32_t>(char_addr + ck3::character::ID) & 0xFFFFFF;
-    return liege_walk::top_liege(
-        self_id, char_addr,
-        [](uintptr_t a) { return get_liege_id_from_addr(a); },
-        [](uint32_t id) -> uintptr_t {
-            void* next = lookup_character(id);
-            return (!next || is_sentinel(next)) ? 0 : reinterpret_cast<uintptr_t>(next);
-        });
+    return liege_walk::top_liege(self_id, char_addr, liege_of_addr, char_addr_of);
 }
 
 // The top liege of a character by id (0: does not look up, or the walk could
@@ -2581,18 +2647,18 @@ uint32_t top_liege_id_of(uint32_t cid) {
     return get_top_realm_ruler_id(reinterpret_cast<uintptr_t>(c));
 }
 
-// Helper: count a single character's DIRECTLY-held tier-2 (county) titles.
+// Helper: count a single character's DIRECTLY-held counties (county_rule.h).
 // This is the "demesne county count" — pure safe_read walk of the held-title
 // array (title_realm+0x1E0/+0x1EC) with a title-DB tier lookup, mirroring the
-// domain_size loop in do_query_realm. Returns 0 on any unmapped chain.
+// domain_size loop in do_query_realm. Returns 0 for a list that did not read, which read_gaps then names.
 static int count_demesne_counties(uintptr_t char_addr) {
     if (!char_addr || !is_mapped(char_addr)) return 0;
     uintptr_t td = safe_read<uintptr_t>(char_addr + ck3::character::TITLE_REALM_DATA);
     if (!td || !is_mapped(td)) return 0;
     uintptr_t tdata = safe_read<uintptr_t>(td + ck3::title_realm::TITLE_ARRAY_PTR);
     int32_t tcnt = safe_read<int32_t>(td + ck3::title_realm::TITLE_ARRAY_COUNT);
-    if (tcnt <= 0 || tcnt >= 500) return 0;
-    if (!tdata || !is_mapped(tdata)) return 0;
+    tcnt = read_gaps::list(tdata && is_mapped(tdata), tcnt, 499, "the titles of a realm");
+    if (tcnt <= 0) return 0;
     uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::TITLE_DB);
     if (!db || !is_mapped(db)) return 0;
     uintptr_t table = safe_read<uintptr_t>(db + ck3::title_db::ARRAY_PTR);
@@ -2608,48 +2674,45 @@ static int count_demesne_counties(uintptr_t char_addr) {
         if (!entry || !is_mapped(entry)) continue;
         uintptr_t type_ptr = safe_read<uintptr_t>(entry + ck3::title_obj::TITLE_TYPE_PTR);
         if (!type_ptr || !is_mapped(type_ptr)) continue;
-        if (safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER) == 2)
+        if (bridge::county_rule::is_county(safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER),
+                                           safe_read<int32_t>(entry + ck3::title_obj::SUB_TITLE_COUNT)))
             counties++;
     }
     return counties;
 }
 
-// Helper: TRUE total realm size = every county under a ruler's authority,
-// recursively (own demesne + every direct/indirect vassal's held counties).
+// Every county under a ruler's authority, his own and those of everybody below him, by one walk of the character table
+// (realm_tally.h, the one definition).
 //
-// ROOT CAUSE this fixes: `realm_size` had been emitted as
-// title_realm+0x1EC (TITLE_ARRAY_COUNT) — the count of titles the ruler holds
-// DIRECTLY (all tiers, incl. duchies/baronies). That number is flat when a
-// vassal conquers more land (the vassal's titles never enter the ruler's own
-// held-title array), so it is useless as a realm-growth proxy. Core-dump
-// validated against the 867 start dump: Ivar's TITLE_ARRAY_COUNT=11
-// but his realm is 5 counties (4 demesne + 1 vassal county).
+// `realm_size` (title_realm+0x1EC, TITLE_ARRAY_COUNT) is not it: that is the count of titles the ruler holds
+// DIRECTLY (all tiers, incl. duchies/baronies), flat when a vassal conquers land. In an 867 start dump
+// Ivar's TITLE_ARRAY_COUNT=11 but his realm is 5 counties (4 demesne + 1 vassal county).
 //
 // The engine's own recursive collector is COLLECT_REALM_TITLES (0x06779780),
 // but it allocates + recurses through vassal-contract DB lookups and is not
-// safe to call from the lock-free reader thread. Instead we replicate the
-// "counties under authority" definition with a pure safe_read enumeration:
-// for every landed AI character whose top-liege resolves to `ruler_id`, sum
-// their directly-held county count; add the ruler's own demesne. top-liege is
-// computed via get_top_realm_ruler_id (the authoritative PATH2 liege walk).
-//
-// Linear over the AI-character set (counts are bounded; each top-liege walk is
-// depth-capped at 30). Fails toward the demesne-only count on any bad chain —
-// never crashes, never blocks the query.
-// The walk (realm_tally.h, the one definition of what it counts): every living
-// AI character that holds a realm and a county, its demesne count and its
-// independent top liege. ~0.9 s on the game thread for ~63,000 entries
-// (a recorded game's trace), so it is taken once per read or once per batch.
+// safe to call from the lock-free reader thread. Pure safe_read here; an unreadable chain leaves the count short and is
+// told as unresolved.
 static realm_tally::Tally build_realm_tally() {
     return realm_tally::build(
         [](auto cb) {
-            enumerate_ai_characters([&](const CharacterInfo& info) -> bool {
-                cb(info.id & 0xFFFFFF, info.alive, info.has_realm, reinterpret_cast<uintptr_t>(info.raw_ptr));
-                return true;
-            });
+            uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::CHARACTER_DB);
+            if (!db) return;
+            uintptr_t tbl = safe_read<uintptr_t>(db + ck3::hash_map::TABLE_PTR);
+            uint32_t capacity = safe_read<uint32_t>(db + ck3::hash_map::CAPACITY);
+            if (!tbl || capacity == 0 || capacity > 500000) return;
+            uintptr_t sentinel = safe_read_offset<uintptr_t>(ck3::globals::CHAR_DB_SENTINEL);
+            for (uint32_t i = 0; i < capacity; i++) {
+                uintptr_t c = safe_read<uintptr_t>(tbl + ck3::hash_map::ENTRY_HEADER_SIZE
+                                                   + static_cast<uintptr_t>(i) * ck3::hash_map::ENTRY_STRIDE);
+                if (!c || c < 0x10000 || c > 0x7FFFFFFFFFFF || c == sentinel) continue;
+                if (safe_read<uint8_t>(c + ck3::character::DEAD_FLAG) != 0) continue;
+                cb(c);
+            }
         },
-        [](uintptr_t a) { return count_demesne_counties(a); },
-        [](uintptr_t a) { return get_top_realm_ruler_id(a); });
+        [](uintptr_t c) { return count_demesne_counties(c); },
+        [](uintptr_t c, std::vector<uint32_t>* up) {
+            return liege_walk::chain(safe_read<uint32_t>(c + ck3::character::ID), c, liege_of_addr, char_addr_of, up);
+        });
 }
 
 static int count_realm_counties(uintptr_t ruler_addr, uint32_t ruler_id, int* unresolved,
@@ -2662,58 +2725,6 @@ static int count_realm_counties(uintptr_t ruler_addr, uint32_t ruler_id, int* un
     }
     if (unresolved) *unresolved = tally->unresolved_for(ruler_id);
     return tally->total(ruler_id, count_demesne_counties(ruler_addr));   // own demesne + the holders under him
-}
-
-// Realm county counts for MANY rulers in one pass, for the
-// `characters` listing. count_realm_counties (above) is right for one ruler but
-// walks every character per call, so a 25-500 row listing would be quadratic;
-// it also enumerates only AI-ENABLED characters (enumerate_ai_characters), so a
-// vassal whose AI is off drops out of its liege's count.
-//
-// This walk reads CHARACTER_DB once (the same safe_read loop search_characters
-// uses), takes every living landed character's DIRECTLY-held county count
-// (count_demesne_counties) and credits it to that character AND to every liege
-// above it (get_liege_id_from_addr, depth-capped, cycle-guarded). So for any
-// ruler R, index[R] = counties held by R or by anyone in R's vassal tree:
-//   * independent ruler: the same set count_realm_counties(R) counts
-//     (= query(realm).realm_total_counties), plus any AI-disabled vassals;
-//   * vassal: its own sub-realm (count_realm_counties gives demesne only).
-// Pure reads, no engine calls. An unreadable chain just stops crediting upward.
-static void build_realm_county_index(std::unordered_map<uint32_t, int>& index) {
-    index.clear();
-    uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::CHARACTER_DB);
-    if (!db) return;
-    uintptr_t tbl = safe_read<uintptr_t>(db + ck3::hash_map::TABLE_PTR);
-    uint32_t capacity = safe_read<uint32_t>(db + ck3::hash_map::CAPACITY);
-    if (!tbl || capacity == 0 || capacity > 500000) return;
-    uintptr_t sentinel = safe_read_offset<uintptr_t>(ck3::globals::CHAR_DB_SENTINEL);
-    for (uint32_t i = 0; i < capacity; i++) {
-        uintptr_t c = safe_read<uintptr_t>(tbl + ck3::hash_map::ENTRY_HEADER_SIZE
-                                           + static_cast<uintptr_t>(i) * ck3::hash_map::ENTRY_STRIDE);
-        if (!c || c < 0x10000 || c > 0x7FFFFFFFFFFF || c == sentinel) continue;
-        if (safe_read<uint8_t>(c + ck3::character::DEAD_FLAG) != 0) continue;
-        uintptr_t tr = safe_read<uintptr_t>(c + ck3::character::TITLE_REALM_DATA);
-        if (!tr || !is_mapped(tr)) continue;
-        int vc = count_demesne_counties(c);
-        if (vc <= 0) continue;
-        uint32_t cur_id = safe_read<uint32_t>(c + ck3::character::ID) & 0xFFFFFF;
-        uintptr_t cur = c;
-        uint32_t seen[32];
-        int nseen = 0;
-        for (int depth = 0; depth < 30 && cur_id != 0 && cur_id != 0xFFFFFF; depth++) {
-            bool cycle = false;
-            for (int k = 0; k < nseen; k++) if (seen[k] == cur_id) { cycle = true; break; }
-            if (cycle) break;
-            seen[nseen++] = cur_id;
-            index[cur_id] += vc;
-            uint32_t liege = get_liege_id_from_addr(cur) & 0xFFFFFF;
-            if (liege == 0 || liege == 0xFFFFFF || liege == cur_id) break;
-            void* next = lookup_character(liege);
-            if (!next || is_sentinel(next)) break;
-            cur = reinterpret_cast<uintptr_t>(next);
-            cur_id = liege;
-        }
-    }
 }
 
 // =============================================================================
@@ -2938,7 +2949,7 @@ void emit_monthly_telemetry(int32_t raw_date) {
 
     std::string faith;
     uint32_t faith_id = safe_read<uint32_t>(c + ck3::character::FAITH_ID_DIRECT);
-    if (faith_id != 0 && faith_id != 0xFFFFFFFF) {
+    if (bridge::is_culture_or_faith(faith_id)) {
         faith = faith_names(faith_id).key;   // the scripted key (faith_lookup: FAITH_DB keyed at +0x08)
     }
 
@@ -3011,11 +3022,7 @@ bool do_query_claims(const char* params_json, std::string* out) {
         claim_count = safe_read<int32_t>(claims_pdx + pdx_array::COUNT);         // count
     }
 
-    // Sanity check: cap at 100 claims to avoid reading garbage
-    if (claim_count < 0 || claim_count > 100) {
-        if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] query_claims: claim_count=%d out of range, clamping to 0\n", claim_count);
-        claim_count = 0;
-    }
+    claim_count = read_gaps::list(is_mapped(claim_array_ptr), claim_count, 2000, "the claims");
 
     r.key("claim_count"); r.value_int(claim_count);
     r.key("claims"); r.begin_array();
@@ -3042,17 +3049,15 @@ bool do_query_claims(const char* params_json, std::string* out) {
             // Resolve title name via landed title database
             uintptr_t tobj = lookup_title_obj(title_id);
             if (tobj) {
-                auto display_name = ad_read_std_string(tobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+                auto display_name = title_display_name(tobj);
                 if (!display_name.empty()) {
                     r.key("title_name"); r.value_string(display_name.c_str(), display_name.size());
                 }
                 int tier = get_title_tier(tobj);
                 if (tier > 0) {
                     r.key("tier"); r.value_int(tier);
-                    // Human-readable tier name
-                    const char* tier_names[] = {"", "barony", "county", "duchy", "kingdom", "empire"};
-                    if (tier >= 1 && tier <= 5) {
-                        r.key("tier_name"); r.value_string(tier_names[tier]);
+                    if (bridge::is_tier(tier)) {
+                        r.key("tier_name"); r.value_string(bridge::tier_word(tier));
                     }
                 }
                 // Current holder of the claimed title
@@ -3129,14 +3134,13 @@ bool do_query_claims(const char* params_json, std::string* out) {
                 r.key("already_at_war_opposing"); r.value_bool(opp);
                 // Per claim_rule.h: these are the character's OWN claims
                 const bool usable = claim_rule::claim_usable(true, pressed != 0, /*claimant_is_actor=*/true);
-                bool declarable = usable && !is_self && ds.independent
-                                  && !ds.imprisoned && !in_alliance && !in_truce && !opp;
+                const bool in_reach = claim_target_open(c, def_id, ds);
+                bool declarable = usable && !is_self && in_reach && !in_alliance && !in_truce && !opp;
                 r.key("declarable"); r.value_bool(declarable);
                 if (!declarable) {
                     const char* reason = (!usable) ? "claim_not_pressed"
                                        : (is_self) ? "target_is_self"
-                                       : (!ds.independent) ? "target_not_independent"
-                                       : (ds.imprisoned) ? "target_imprisoned"
+                                       : (!in_reach) ? "target_not_independent"
                                        : (in_alliance) ? "target_in_alliance"
                                        : (in_truce) ? "target_in_truce"
                                        : "already_at_war_opposing";
@@ -3158,7 +3162,7 @@ bool do_query_claims(const char* params_json, std::string* out) {
     if ((tr && is_mapped(tr))) {
         uintptr_t title_arr = safe_read<uintptr_t>(tr + ck3::title_realm::TITLE_ARRAY_PTR);
         int32_t title_cnt = safe_read<int32_t>(tr + ck3::title_realm::TITLE_ARRAY_COUNT);
-        if (title_cnt < 0 || title_cnt > 500) title_cnt = 0;
+        title_cnt = read_gaps::list(is_mapped(title_arr), title_cnt, 1000, "the held titles");
 
         // Collect duchies we hold
         std::set<uint32_t> our_duchies;
@@ -3169,7 +3173,7 @@ bool do_query_claims(const char* params_json, std::string* out) {
                 if (tid == 0 || tid == 0xFFFFFFFF) continue;
                 our_held.insert(tid);
                 uintptr_t tobj = lookup_title_obj(tid);
-                if (!tobj) continue;
+                if (!tobj) { read_gaps::unread("the titles"); continue; }
                 int tier = get_title_tier(tobj);
                 if (tier == 3) our_duchies.insert(tid);  // duchy
                 if (tier == 2) {  // county → get parent duchy
@@ -3184,17 +3188,18 @@ bool do_query_claims(const char* params_json, std::string* out) {
         // For each duchy, find counties held by others
         for (uint32_t duchy_id : our_duchies) {
             uintptr_t duchy_obj = lookup_title_obj(duchy_id);
-            if (!duchy_obj) continue;
+            if (!duchy_obj) { read_gaps::unread("the titles"); continue; }
             uintptr_t sub_arr = safe_read<uintptr_t>(duchy_obj + ck3::title_obj::SUB_TITLE_ARRAY);
             int32_t sub_cnt = safe_read<int32_t>(duchy_obj + ck3::title_obj::SUB_TITLE_COUNT);
-            if (sub_cnt < 0 || sub_cnt > 200) sub_cnt = 0;
+            sub_cnt = read_gaps::list(is_mapped(sub_arr), sub_cnt, 500, "the counties of your duchies");
             if (!sub_arr || sub_cnt == 0) continue;
 
-            for (int32_t j = 0; j < sub_cnt && dejure_count < 50; j++) {
+            for (int32_t j = 0; j < sub_cnt; j++) {
+                if (dejure_count >= 50) { read_gaps::cut("the counties of your duchies in other hands", 50); break; }
                 uint32_t county_id = safe_read<uint32_t>(sub_arr + j * 4);
                 if (county_id == 0 || county_id == 0xFFFFFFFF) continue;
                 uintptr_t county_obj = lookup_title_obj(county_id);
-                if (!county_obj) continue;
+                if (!county_obj) { read_gaps::unread("the titles"); continue; }
                 if (get_title_tier(county_obj) != 2) continue;
 
                 uint32_t holder_raw = safe_read<uint32_t>(county_obj + ck3::title_obj::HOLDER_CHAR_ID);
@@ -3207,7 +3212,7 @@ bool do_query_claims(const char* params_json, std::string* out) {
 
                 // County name (a game std::string: read through the build's string ABI)
                 {
-                    std::string cname = ad_read_std_string(county_obj + ck3::title_obj::TITLE_DISPLAY_NAME);
+                    std::string cname = title_display_name(county_obj);
                     if (!cname.empty()) { r.key("name"); r.value_string(cname.c_str(), cname.size()); }
                 }
 
@@ -3217,22 +3222,27 @@ bool do_query_claims(const char* params_json, std::string* out) {
                 void* holder = lookup_character(holder_raw);
                 if (holder && !is_sentinel(holder)) {
                     uintptr_t h_addr = reinterpret_cast<uintptr_t>(holder);
-                    std::string hname = ad_read_std_string(h_addr + ck3::character::FIRST_NAME);
+                    std::string hname = ad_read_char_name(h_addr);   // the raw key ("RO_gnvaldr") is not a name
                     if (!hname.empty()) { r.key("holder_name"); r.value_string(hname.c_str(), hname.size()); }
                 }
 
                 r.key("duchy_id"); r.value_uint(duchy_id);
                 r.key("type"); r.value_string("de_jure");
+                // Held by one of his own vassals (or theirs), it is in his realm: nothing to claim or fight for
+                r.key("in_own_realm"); r.value_bool(claim_holder_in_realm(holder_id, player_id));
 
                 // De-jure honesty: a de jure relationship is NOT a claim_entry
                 // and presses NO claim_cb. Emit declarable=false unless the
-                // querying char ALSO holds a pressed claim_entry on this title;
+                // querying char ALSO holds a claim_entry of his own on THIS title
+                // (one on another title of the same holder says nothing of it);
                 // otherwise the write path yields claim_not_pressed and the
-                // engine culls the war (war_count 0). Mirror the pressed-claims
-                // path's target-state gates when a real pressed claim exists.
-                bool dj_pressed = attacker_has_pressed_claim_on(c, holder_id);
-                r.key("pressed"); r.value_bool(dj_pressed);
-                if (!dj_pressed) {
+                // engine culls the war (war_count 0). Mirror the claims
+                // path's target-state gates when a real claim exists.
+                const std::vector<OwnClaim> dj_claims = own_claims_in_realm(c, holder_id);
+                const auto dj_own = std::find_if(dj_claims.begin(), dj_claims.end(),
+                                                 [&](const OwnClaim& x) { return x.title == (county_id & 0xFFFFFF); });
+                r.key("pressed"); r.value_bool(dj_own != dj_claims.end() && dj_own->pressed);
+                if (dj_own == dj_claims.end()) {
                     r.key("declarable"); r.value_bool(false);
                     r.key("block_reason"); r.value_string("no_pressed_claim_de_jure_only");
                 } else {
@@ -3240,18 +3250,27 @@ bool do_query_claims(const char* params_json, std::string* out) {
                     DefenderState dds = (dj_holder && !is_sentinel(dj_holder))
                         ? probe_defender_state(reinterpret_cast<uintptr_t>(dj_holder))
                         : DefenderState{};
+                    r.key("holder_independent"); r.value_bool(dds.independent);
+                    r.key("holder_imprisoned"); r.value_bool(dds.imprisoned);
+                    // The war is declared on the holder's top liege, as for the claims above: the gates are his
+                    const uint32_t dj_def = claim_war_defender_for(c, holder_id);
+                    if (dj_def && dj_def != holder_id) {
+                        void* def = lookup_character(dj_def);
+                        if (def && !is_sentinel(def)) {
+                            dj_holder = def;
+                            dds = probe_defender_state(reinterpret_cast<uintptr_t>(def));
+                        }
+                    }
                     bool dj_in_alliance = false, dj_in_truce = false;
                     if (dj_holder && !is_sentinel(dj_holder))
                         probe_alliance_truce(character, dj_holder, dj_in_alliance, dj_in_truce);
-                    bool dj_opp = actor_at_war_opposing(c, holder_id);
-                    r.key("holder_independent"); r.value_bool(dds.independent);
-                    r.key("holder_imprisoned"); r.value_bool(dds.imprisoned);
-                    bool dj_decl = dds.independent && !dds.imprisoned
+                    bool dj_opp = actor_at_war_opposing(c, dj_def ? dj_def : holder_id);
+                    const bool dj_reach = claim_target_open(c, dj_def ? dj_def : holder_id, dds);
+                    bool dj_decl = dj_reach
                                    && !dj_in_alliance && !dj_in_truce && !dj_opp;
                     r.key("declarable"); r.value_bool(dj_decl);
                     if (!dj_decl) {
-                        const char* reason = (!dds.independent) ? "target_not_independent"
-                                           : (dds.imprisoned) ? "target_imprisoned"
+                        const char* reason = (!dj_reach) ? "target_not_independent"
                                            : (dj_in_alliance) ? "target_in_alliance"
                                            : (dj_in_truce) ? "target_in_truce"
                                            : "already_at_war_opposing";
@@ -3298,7 +3317,7 @@ static void emit_title_info(ResponseBuilder& r, uintptr_t tobj) {
     r.key("title_id"); r.value_uint(tid & 0xFFFFFF);
 
     // Display name (custom/localized at title+0x58)
-    auto display_name = ad_read_std_string(tobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+    auto display_name = title_display_name(tobj);
     if (!display_name.empty()) {
         r.key("name"); r.value_string(display_name.c_str(), display_name.size());
     }
@@ -3317,8 +3336,8 @@ static void emit_title_info(ResponseBuilder& r, uintptr_t tobj) {
 
     // Tier fallbacks for barony stubs (type_ptr=0): PROVINCE_PTR is set
     // only on barony-tier titles (offsets/3253 HIGH); key prefix is the
-    // canonical CK3 naming convention (b_/c_/d_/k_/e_).
-    if (tier < 1 || tier > 5) {
+    // canonical CK3 naming convention (b_/c_/d_/k_/e_/h_).
+    if (!bridge::is_tier(tier)) {
         uintptr_t province_ptr = safe_read<uintptr_t>(tobj + ck3::title_obj::PROVINCE_PTR);
         if (province_ptr && is_mapped(province_ptr)) {
             tier = 1;
@@ -3329,6 +3348,7 @@ static void emit_title_info(ResponseBuilder& r, uintptr_t tobj) {
                 case 'd': tier = 3; break;
                 case 'k': tier = 4; break;
                 case 'e': tier = 5; break;
+                case 'h': tier = 6; break;
                 default: break;
             }
         } else if (!type_ptr) {
@@ -3336,10 +3356,9 @@ static void emit_title_info(ResponseBuilder& r, uintptr_t tobj) {
             tier = 1;
         }
     }
-    if (tier >= 1 && tier <= 5) {
+    if (bridge::is_tier(tier)) {
         r.key("tier"); r.value_int(tier);
-        const char* tier_names[] = {"", "barony", "county", "duchy", "kingdom", "empire"};
-        r.key("tier_name"); r.value_string(tier_names[tier]);
+        r.key("tier_name"); r.value_string(bridge::tier_word(tier));
     }
 
     // Holder character ID
@@ -3349,10 +3368,7 @@ static void emit_title_info(ResponseBuilder& r, uintptr_t tobj) {
         // Try to get holder name
         void* holder = lookup_character(holder_id);
         if (holder && !is_sentinel(holder)) {
-            std::string hname = ad_read_char_name(reinterpret_cast<uintptr_t>(holder));
-            if (!hname.empty()) {
-                r.key("holder_name"); r.value_string(hname.c_str(), hname.size());
-            }
+            emit_char_name_as(r, "holder_name", "holder_name_key", reinterpret_cast<uintptr_t>(holder));
         }
     }
 
@@ -3425,7 +3441,7 @@ bool do_query_title_hierarchy(const char* params_json, std::string* out) {
                 uint32_t sub_id = safe_read<uint32_t>(sub_arr + i * 4);
                 if (sub_id == 0 || sub_id == 0xFFFFFFFF) continue;
                 uintptr_t sub_obj = lookup_title_obj(sub_id);
-                if (!sub_obj) continue;
+                if (!sub_obj) { read_gaps::unread("the titles under it"); continue; }
                 r.begin_object();
                 emit_title_info(r, sub_obj);
                 r.end_object();
@@ -3523,7 +3539,7 @@ bool do_query_title_hierarchy(const char* params_json, std::string* out) {
                         uint32_t sub_id = safe_read<uint32_t>(sub_arr + j * 4);
                         if (sub_id == 0 || sub_id == 0xFFFFFFFF) continue;
                         uintptr_t sub_obj = lookup_title_obj(sub_id);
-                        if (!sub_obj) continue;
+                        if (!sub_obj) { read_gaps::unread("the titles under it"); continue; }
                         r.begin_object();
                         emit_title_info(r, sub_obj);
                         r.end_object();
@@ -3643,7 +3659,7 @@ bool do_query_de_jure(const char* params_json, std::string* out) {
     // De jure children (sub-titles)
     uintptr_t sub_arr = safe_read<uintptr_t>(tobj + ck3::title_obj::SUB_TITLE_ARRAY);
     int32_t sub_cnt = safe_read<int32_t>(tobj + ck3::title_obj::SUB_TITLE_COUNT);
-    if (sub_cnt < 0 || sub_cnt > 500) sub_cnt = 0;
+    sub_cnt = read_gaps::count(sub_cnt, 500, "the titles under it");
 
     // De-jure formation shortfall. Title formation (forming
     // k_england etc.) is de-jure-gated — the engine requires controlling a
@@ -3665,13 +3681,14 @@ bool do_query_de_jure(const char* params_json, std::string* out) {
     uint32_t want_holder = (claimant > 0) ? (static_cast<uint32_t>(claimant) & 0xFFFFFF) : 0;
 
     int held = 0, total = 0;
+    if (sub_cnt > 0 && !sub_arr) read_gaps::unread("the titles under it");
     r.key("de_jure_children"); r.begin_array();
     if (sub_arr && sub_cnt > 0) {
         for (int32_t i = 0; i < sub_cnt; i++) {
             uint32_t sub_id = safe_read<uint32_t>(sub_arr + i * 4);
             if (sub_id == 0 || sub_id == 0xFFFFFFFF) continue;
             uintptr_t sub_obj = lookup_title_obj(sub_id);
-            if (!sub_obj) continue;
+            if (!sub_obj) { read_gaps::unread("the titles under it"); continue; }
             total++;
             r.begin_object();
             emit_title_info(r, sub_obj);
@@ -3706,6 +3723,64 @@ bool do_query_de_jure(const char* params_json, std::string* out) {
     return true;
 }
 
+#ifdef CK3_TARGET_1_21_2
+// A holding's districts and the buildings in them, and its two constructions (holding_districts.h). The keys the server reads
+// from the pinned build stay where they say the same thing: `buildings` is every standing building, `slot` its district's place.
+static void emit_districts(ResponseBuilder& r, uint64_t holding) {
+    namespace dd = bridge::districts;
+    const dd::GameReader rd;
+    auto name = [](uint64_t o) { return ad_read_std_string(o + ck3::db_object::NAME_KEY); };
+    auto put = [&](const char* k, const std::string& v) { r.key(k); r.value_string(v.c_str(), v.size()); };
+    const std::vector<dd::District> all = dd::of_holding(rd, dd::table(dd::DISTRICT_DB), dd::table(dd::BUILDING_DB), holding);
+    int places = 0, taken = 0;
+    for (const dd::District& d : all) if (d.kind == 0) { places++; if (d.obj) taken++; }
+    r.key("district_places"); r.value_int(places);
+    r.key("district_places_taken"); r.value_int(taken);
+    r.key("districts"); r.begin_array();
+    for (const dd::District& d : all) {
+        if (!d.obj) continue;
+        r.begin_object();
+        r.key("slot"); r.value_int(d.place);
+        put("type", name(d.type));
+        r.key("kind"); r.value_int(static_cast<int>(d.kind));
+        int used = 0;
+        for (uint64_t b : d.buildings) if (b) used++;
+        r.key("building_places"); r.value_int(static_cast<int>(d.buildings.size()));
+        r.key("building_places_taken"); r.value_int(used);
+        r.end_object();
+    }
+    r.end_array();
+    r.key("buildings"); r.begin_array();
+    for (const dd::District& d : all) for (size_t i = 0; i < d.buildings.size(); i++) {
+        if (!d.buildings[i]) continue;
+        r.begin_object();
+        r.key("slot"); r.value_int(d.place);
+        r.key("place"); r.value_int(static_cast<int>(i));
+        const std::string dname = name(d.type);
+        r.key("district"); r.value_string(dname.c_str(), dname.size());
+        put("type", name(d.buildings[i]));
+        r.key("level"); r.value_int(dd::level_of(rd, d.buildings[i]));
+        r.end_object();
+    }
+    r.end_array();
+    for (uint32_t track = 0; track < 2; track++) {
+        const dd::Construction c = dd::construction(rd, holding, track);
+        if (!c.building) continue;
+        r.key(track ? "holding_construction" : "construction"); r.begin_object();
+        put("building", name(c.building));
+        r.key("slot"); r.value_int(c.place);
+        r.key("place"); r.value_int(c.inner);
+        char started[16];
+        ck3::game_date::format_raw(safe_read<int32_t>(c.at + dd::C_START), started, sizeof(started));
+        put("started", started);
+        r.key("construction_days"); r.value_int(safe_read<int32_t>(c.building + ck3::building_type::CONSTRUCTION_DAYS));
+        r.key("ordered_by"); r.value_uint(safe_read<uint32_t>(c.at + dd::C_BY) & 0xFFFFFF);
+        emit_construction_progress(r, c.at);
+        r.end_object();
+    }
+}
+#endif
+
 // query_county_details: county buildings, development, terrain
 bool do_query_county_details(const char* params_json, std::string* out) {
     FaultScope fault_scope("query_county_details", out);
@@ -3730,13 +3805,13 @@ bool do_query_county_details(const char* params_json, std::string* out) {
     ResponseBuilder r;
     r.begin_object();
     r.key("character_id"); r.value_uint(my_id);
-    if (ruler_culture_id != 0 && ruler_culture_id != 0xFFFFFFFF) {
+    if (bridge::is_culture_or_faith(ruler_culture_id)) {
         // FIX #culture_name: was reading db_object::NAME_KEY (+0x10 = the uint32 culture ID)
         // as a std::string. Route through emit_culture_fields (NAME +0x260 / SCRIPT_KEY +0x1C8).
         uintptr_t rco = ad_db_lookup(ck3::globals::CULTURE_INDEXED_DB, ruler_culture_id);
         emit_culture_fields(r, rco, ruler_culture_id, "ruler_culture_id", "ruler_culture", "ruler_culture_key");
     }
-    if (ruler_faith_id != 0 && ruler_faith_id != 0xFFFFFFFF) {
+    if (bridge::is_culture_or_faith(ruler_faith_id)) {
         r.key("ruler_faith_id"); r.value_uint(ruler_faith_id & 0xFFFFFF);
         emit_faith_fields(r, ruler_faith_id, "ruler_faith", "ruler_faith_key");
     }
@@ -3759,7 +3834,9 @@ bool do_query_county_details(const char* params_json, std::string* out) {
     // Legitimacy from diplomatic sub-struct (char+0x1c0)
     uintptr_t diplo = safe_read<uintptr_t>(c + ck3::character::DIPLOMATIC_DATA);
     if (diplo && is_mapped(diplo)) {
-        r.key("legitimacy"); r.value_float(static_cast<double>(safe_read<int64_t>(diplo + ck3::diplomatic_data::LEGITIMACY)) / 100000.0);
+        // -1 is the game's mark of a government without legitimacy, not an amount
+        const int64_t legitimacy = safe_read<int64_t>(diplo + ck3::diplomatic_data::LEGITIMACY);
+        r.key("legitimacy"); if (legitimacy >= 0) r.value_float(static_cast<double>(legitimacy) / 100000.0); else r.value_null();
     }
 
     // Barter goods from title_realm sub-struct (char+0x1b8). tr is gated once
@@ -3777,29 +3854,30 @@ bool do_query_county_details(const char* params_json, std::string* out) {
     if (tr_ok) {
         uintptr_t tdata = safe_read<uintptr_t>(tr + ck3::title_realm::TITLE_ARRAY_PTR);
         int32_t tcnt = safe_read<int32_t>(tr + ck3::title_realm::TITLE_ARRAY_COUNT);
-        if (tcnt < 0 || tcnt > 500) tcnt = 0;
+        tcnt = read_gaps::count(tcnt, 500, "the held titles");
 
         uintptr_t db = safe_read<uintptr_t>(g_base_addr + ck3::globals::TITLE_DB);
         uintptr_t table = (db && is_mapped(db)) ? safe_read<uintptr_t>(db + ck3::title_db::ARRAY_PTR) : 0;
         uint32_t capacity = (db && is_mapped(db)) ? safe_read<uint32_t>(db + ck3::title_db::ARRAY_COUNT) : 0;
 
         if (tdata && is_mapped(tdata) && table && is_mapped(table) && capacity > 0) {
-            for (int32_t i = 0; i < tcnt && county_count < 64; i++) {
+            for (int32_t i = 0; i < tcnt; i++) {
+                if (county_count >= 64) { read_gaps::cut("the counties held", 64); break; }
                 uint32_t tid = safe_read<uint32_t>(tdata + i * 4);
                 uint32_t masked = tid & 0xFFFFFF;
-                if (masked >= capacity) continue;
+                if (masked >= capacity) { read_gaps::unread("the held titles"); continue; }
 
                 uintptr_t entry = safe_read<uintptr_t>(table + ck3::title_db::ELEMENT_PTR_OFFSET
                                                    + static_cast<uintptr_t>(masked) * ck3::title_db::ELEMENT_STRIDE);
-                if (!entry || !is_mapped(entry)) continue;
+                if (!entry || !is_mapped(entry)) { read_gaps::unread("the held titles"); continue; }
                 // Verify ID (masked 24-bit comparison)
                 if ((safe_read<uint32_t>(entry + ck3::title_obj::TITLE_ID) & 0xFFFFFF) != masked) continue;
 
                 // Check tier == 2 (county)
                 uintptr_t type_ptr = safe_read<uintptr_t>(entry + ck3::title_obj::TITLE_TYPE_PTR);
-                if (!type_ptr || !is_mapped(type_ptr)) continue;
+                if (!type_ptr || !is_mapped(type_ptr)) { read_gaps::unread("the held titles"); continue; }
                 int tier = safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER);
-                if (tier != 2) continue;
+                if (!bridge::county_rule::is_county(tier, safe_read<int32_t>(entry + ck3::title_obj::SUB_TITLE_COUNT))) continue;
 
                 r.begin_object();
                 r.key("title_id"); r.value_uint(masked);
@@ -3811,7 +3889,7 @@ bool do_query_county_details(const char* params_json, std::string* out) {
                 }
 
                 // Display name
-                auto display_name = ad_read_std_string(entry + ck3::title_obj::TITLE_DISPLAY_NAME);
+                auto display_name = title_display_name(entry);
                 if (!display_name.empty()) {
                     r.key("name"); r.value_string(display_name.c_str(), display_name.size());
                 }
@@ -3845,7 +3923,7 @@ bool do_query_county_details(const char* params_json, std::string* out) {
                                         // Terrain (playbook: MaA-doomstack terrain matching). Chain:
                                         // province +0x008 → CJominiProvinceTemplate +0xB8 → CTerrainType* +0x10 key.
                                         // (re_cheap_read_offsets_terrain_stationing_truce.md, HIGH, core-dump validated.)
-                                        uintptr_t tmpl = safe_read<uintptr_t>(province + 0x008);
+                                        uintptr_t tmpl = safe_read<uintptr_t>(province + ck3::province::TEMPLATE_PTR);
                                         if (tmpl && is_mapped(tmpl)) {
                                             uintptr_t terr = safe_read<uintptr_t>(tmpl + ck3::province_template::TERRAIN_TYPE_PTR);
                                             if (terr && is_mapped(terr)) {
@@ -3861,7 +3939,9 @@ bool do_query_county_details(const char* params_json, std::string* out) {
                 }
 
                 if (!county_data || !is_mapped(county_data)) {
-                    r.key("holdings"); r.begin_array(); r.end_array();
+                    // Its numbers and holdings did not read: null, not a county with nothing built
+                    r.key("holdings"); r.value_null();
+                    read_gaps::unread("a county's numbers and holdings");
                     r.end_object();
                     county_count++;
                     continue;
@@ -3888,13 +3968,13 @@ bool do_query_county_details(const char* params_json, std::string* out) {
                 // "catholic", culture 229/231 vary per county). Pure safe_read, pause-safe.
                 uint32_t cf = safe_read<uint32_t>(county_data + ck3::county::FAITH_ID);
                 uint32_t cc = safe_read<uint32_t>(county_data + ck3::county::CULTURE_ID);
-                bool faith_known = (cf != 0 && cf != 0xFFFFFFFF);
-                bool cult_known  = (cc != 0 && cc != 0xFFFFFFFF);
+                bool faith_known = (bridge::is_culture_or_faith(cf));
+                bool cult_known  = (bridge::is_culture_or_faith(cc));
                 bool matches_faith = false, matches_culture = false;
                 if (faith_known) {
                     r.key("faith_id"); r.value_uint(cf & 0xFFFFFF);
                     emit_faith_fields(r, cf);
-                    if (ruler_faith_id != 0 && ruler_faith_id != 0xFFFFFFFF) {
+                    if (bridge::is_culture_or_faith(ruler_faith_id)) {
                         matches_faith = ((cf & 0xFFFFFF) == (ruler_faith_id & 0xFFFFFF));
                         r.key("matches_ruler_faith"); r.value_bool(matches_faith);
                     }
@@ -3904,7 +3984,7 @@ bool do_query_county_details(const char* params_json, std::string* out) {
                     // was reading +0x10 (the uint32 culture ID) as a std::string.
                     uintptr_t co = ad_db_lookup(ck3::globals::CULTURE_INDEXED_DB, cc);
                     emit_culture_fields(r, co, cc);
-                    if (ruler_culture_id != 0 && ruler_culture_id != 0xFFFFFFFF) {
+                    if (bridge::is_culture_or_faith(ruler_culture_id)) {
                         matches_culture = ((cc & 0xFFFFFF) == (ruler_culture_id & 0xFFFFFF));
                         r.key("matches_ruler_culture"); r.value_bool(matches_culture);
                     }
@@ -3913,8 +3993,8 @@ bool do_query_county_details(const char* params_json, std::string* out) {
                 // Only emitted when both ids are known AND the ruler has both — otherwise
                 // a missing read would make a wrong-faith county look matching.
                 if (faith_known && cult_known
-                    && ruler_faith_id != 0 && ruler_faith_id != 0xFFFFFFFF
-                    && ruler_culture_id != 0 && ruler_culture_id != 0xFFFFFFFF) {
+                    && bridge::is_culture_or_faith(ruler_faith_id)
+                    && bridge::is_culture_or_faith(ruler_culture_id)) {
                     r.key("matches_ruler"); r.value_bool(matches_faith && matches_culture);
                 }
 
@@ -3928,7 +4008,7 @@ bool do_query_county_details(const char* params_json, std::string* out) {
                 // Average neighbor development level
                 uintptr_t nbr_arr = safe_read<uintptr_t>(county_data + ck3::county::NEIGHBOR_ARRAY);
                 int32_t nbr_cnt = safe_read<int32_t>(county_data + ck3::county::NEIGHBOR_COUNT);
-                if (nbr_cnt < 0 || nbr_cnt > 100) nbr_cnt = 0;
+                nbr_cnt = read_gaps::count(nbr_cnt, 100, "the neighbouring counties");
                 if (nbr_arr && is_mapped(nbr_arr) && nbr_cnt > 0) {
                     int64_t nbr_dev_sum = 0;
                     int32_t nbr_valid = 0;
@@ -3950,7 +4030,7 @@ bool do_query_county_details(const char* params_json, std::string* out) {
                 // Province array: baronies/holdings within this county
                 uintptr_t prov_arr = safe_read<uintptr_t>(county_data + ck3::county::PROVINCE_ARRAY);
                 int32_t prov_cnt = safe_read<int32_t>(county_data + ck3::county::PROVINCE_COUNT);
-                if (prov_cnt < 0 || prov_cnt > 16) prov_cnt = 0;
+                prov_cnt = read_gaps::count(prov_cnt, 16, "the holdings of a county");
 
                 r.key("holdings"); r.begin_array();
                 if (prov_arr && is_mapped(prov_arr) && prov_cnt > 0) {
@@ -3977,8 +4057,9 @@ bool do_query_county_details(const char* params_json, std::string* out) {
                             }
                         }
 
-                        // Holder character ID
-                        uint32_t holder = safe_read<uint32_t>(prov + ck3::province::HOLDER_CHAR_ID);
+                        // Who holds it: the holder of its barony title
+                        const uintptr_t barony = barony_tid != 0xFFFFFFFF ? lookup_title_obj(barony_tid) : 0;
+                        uint32_t holder = barony ? safe_read<uint32_t>(barony + ck3::title_obj::HOLDER_CHAR_ID) : 0;
                         if (holder != 0 && holder != 0xFFFFFFFF) {
                             r.key("holder_id"); r.value_uint(holder & 0xFFFFFF);
                         }
@@ -3987,6 +4068,9 @@ bool do_query_county_details(const char* params_json, std::string* out) {
                         // slot_container is an inline sub-struct, not a pointer — it's at
                         // a fixed offset within the province object, so it's valid if prov is.
                         uintptr_t slot_container = prov + ck3::province::BUILDING_SLOT_DATA;
+#ifdef CK3_TARGET_1_21_2
+                        emit_districts(r, slot_container);
+#else
                         int32_t total_slots = safe_read<int32_t>(slot_container + ck3::building_slots::SLOT_COUNT);
                         if (total_slots >= 0 && total_slots <= 20) {
                             r.key("building_slots_total"); r.value_int(total_slots);
@@ -3998,36 +4082,15 @@ bool do_query_county_details(const char* params_json, std::string* out) {
                                 r.key("buildings"); r.begin_array();
                                 for (int32_t s = 0; s < total_slots; s++) {
                                     uintptr_t btype = safe_read<uintptr_t>(slot_arr + s * ck3::building_slots::SLOT_STRIDE);
-                                    if (!btype || !is_mapped(btype)) continue;
+                                    if (!btype || !is_mapped(btype)) { read_gaps::unread("the buildings of a holding"); continue; }
+                                    // An empty slot holds the null building, which has no name: it is no building and not used
+                                    const std::string bname = ad_read_std_string(btype + ck3::building_type::NAME_PTR);
+                                    if (bname.empty()) continue;
                                     used++;
 
                                     r.begin_object();
                                     r.key("slot"); r.value_int(s);
-
-                                    // CBuildingType+0x10 — may be a std::string or a
-                                    // char*. Try reading as std::string first (safer with
-                                    // our char-by-char ad_read_std_string), fall back to
-                                    // direct char* if that yields nothing.
-                                    auto bname_str = ad_read_std_string(btype + ck3::building_type::NAME_PTR);
-                                    if (!bname_str.empty()) {
-                                        r.key("type"); r.value_string(bname_str.c_str(), bname_str.size());
-                                    } else {
-                                        // Fallback: treat NAME_PTR as char* (original assumption)
-                                        uintptr_t name_ptr = safe_read<uintptr_t>(btype + ck3::building_type::NAME_PTR);
-                                        if (name_ptr && is_mapped(name_ptr)) {
-                                            char bname[64];
-                                            bool name_ok = true;
-                                            for (int n = 0; n < 63; n++) {
-                                                bname[n] = safe_read<char>(name_ptr + n);
-                                                if (bname[n] == '\0') break;
-                                                if (bname[n] < 0x20 || bname[n] > 0x7e) { name_ok = false; break; }
-                                            }
-                                            bname[63] = '\0';
-                                            if (name_ok && bname[0] != '\0') {
-                                                r.key("type"); r.value_string(bname, strlen(bname));
-                                            }
-                                        }
-                                    }
+                                    r.key("type"); r.value_string(bname.c_str(), bname.size());
 
                                     // CBuildingType+0x30 = int32 level
                                     int32_t level = safe_read<int32_t>(btype + ck3::building_type::LEVEL);
@@ -4061,6 +4124,7 @@ bool do_query_county_details(const char* params_json, std::string* out) {
                                 r.end_object();
                             }
                         }
+#endif
 
                         r.end_object();
                     }
@@ -4078,6 +4142,13 @@ bool do_query_county_details(const char* params_json, std::string* out) {
     r.end_object();
     if (out) *out = r.take();
     return true;
+}
+
+// The de jure liege of a title, 0 when it has none: a title off the map (a nomad's, a company's, a noble family's) stands
+// under no other, and that is no read that failed.
+static uint32_t dejure_up(uintptr_t title) {
+    const uint32_t up = safe_read<uint32_t>(title + ck3::title_obj::DE_JURE_PARENT);
+    return up == 0xFFFFFFFF ? 0 : up & 0xFFFFFF;
 }
 
 // Helper: navigate county title_id → CCountyData pointer
@@ -4150,7 +4221,7 @@ bool do_query_development_growth(const char* params_json, std::string* out) {
         // Neighbor spread estimation
         uintptr_t nbr_arr = safe_read<uintptr_t>(county_data + ck3::county::NEIGHBOR_ARRAY);
         int32_t nbr_cnt = safe_read<int32_t>(county_data + ck3::county::NEIGHBOR_COUNT);
-        if (nbr_cnt < 0 || nbr_cnt > 100) nbr_cnt = 0;
+        nbr_cnt = read_gaps::count(nbr_cnt, 100, "the neighbouring counties");
         r.key("neighbor_count"); r.value_int(nbr_cnt);
 
         double nbr_avg = 0.0;
@@ -4194,7 +4265,7 @@ bool do_query_development_growth(const char* params_json, std::string* out) {
 
     uintptr_t tdata = safe_read<uintptr_t>(tr + ck3::title_realm::TITLE_ARRAY_PTR);
     int32_t tcnt = safe_read<int32_t>(tr + ck3::title_realm::TITLE_ARRAY_COUNT);
-    if (tcnt < 0 || tcnt > 500) tcnt = 0;
+    tcnt = read_gaps::count(tcnt, 500, "the held titles");
 
     uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::TITLE_DB);
     uintptr_t table = (db && is_mapped(db)) ? safe_read<uintptr_t>(db + ck3::title_db::ARRAY_PTR) : 0;
@@ -4207,22 +4278,24 @@ bool do_query_development_growth(const char* params_json, std::string* out) {
 
     int county_count = 0;
     if ((tdata && is_mapped(tdata)) && (table && is_mapped(table)) && capacity > 0) {
-        for (int32_t i = 0; i < tcnt && county_count < 64; i++) {
+        for (int32_t i = 0; i < tcnt; i++) {
+                if (county_count >= 64) { read_gaps::cut("the counties held", 64); break; }
             uint32_t tid = safe_read<uint32_t>(tdata + i * 4);
             uint32_t masked = tid & 0xFFFFFF;
-            if (masked >= capacity) continue;
+            if (masked >= capacity) { read_gaps::unread("the held titles"); continue; }
 
             uintptr_t entry = safe_read<uintptr_t>(table + ck3::title_db::ELEMENT_PTR_OFFSET
                                                + static_cast<uintptr_t>(masked) * ck3::title_db::ELEMENT_STRIDE);
-            if ((!entry || !is_mapped(entry))) continue;
+            if ((!entry || !is_mapped(entry))) { read_gaps::unread("the held titles"); continue; }
             if ((safe_read<uint32_t>(entry + ck3::title_obj::TITLE_ID) & 0xFFFFFF) != masked) continue;
 
             uintptr_t type_ptr = safe_read<uintptr_t>(entry + ck3::title_obj::TITLE_TYPE_PTR);
-            if ((!type_ptr || !is_mapped(type_ptr))) continue;
-            if (safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER) != 2) continue;
+            if ((!type_ptr || !is_mapped(type_ptr))) { read_gaps::unread("the held titles"); continue; }
+            if (!bridge::county_rule::is_county(safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER),
+                                                safe_read<int32_t>(entry + ck3::title_obj::SUB_TITLE_COUNT))) continue;
 
             uintptr_t county_data = resolve_county_data(tid);
-            if ((!county_data || !is_mapped(county_data))) continue;
+            if ((!county_data || !is_mapped(county_data))) { read_gaps::unread("a county's numbers"); continue; }
 
             r.begin_object();
             r.key("title_id"); r.value_uint(masked);
@@ -4240,7 +4313,7 @@ bool do_query_development_growth(const char* params_json, std::string* out) {
 
             uintptr_t nbr_arr = safe_read<uintptr_t>(county_data + ck3::county::NEIGHBOR_ARRAY);
             int32_t nbr_cnt = safe_read<int32_t>(county_data + ck3::county::NEIGHBOR_COUNT);
-            if (nbr_cnt < 0 || nbr_cnt > 100) nbr_cnt = 0;
+            nbr_cnt = read_gaps::count(nbr_cnt, 100, "the neighbouring counties");
             r.key("neighbor_count"); r.value_int(nbr_cnt);
 
             double nbr_avg = 0.0;
@@ -4362,7 +4435,7 @@ bool do_query_province_adjacency(const char* params_json, std::string* out) {
     r.key("title_id"); r.value_uint(masked_id);
 
     // County display name
-    auto display_name = ad_read_std_string(county_entry + ck3::title_obj::TITLE_DISPLAY_NAME);
+    auto display_name = title_display_name(county_entry);
     if (!display_name.empty()) {
         r.key("name"); r.value_string(display_name.c_str(), display_name.size());
     }
@@ -4389,7 +4462,7 @@ bool do_query_province_adjacency(const char* params_json, std::string* out) {
         int32_t my_prov_id = safe_read<int32_t>(tmpl + ck3::province_template::PROVINCE_ID);
         uintptr_t adj_ptr = safe_read<uintptr_t>(tmpl + ck3::province_template::ADJACENCY_ARRAY_PTR);
         int32_t adj_count = safe_read<int32_t>(tmpl + ck3::province_template::ADJACENCY_COUNT);
-        if ((!adj_ptr || !is_mapped(adj_ptr)) || adj_count <= 0 || adj_count > 50) continue;
+        if ((!adj_ptr || !is_mapped(adj_ptr)) || read_gaps::count(adj_count, 50, "the neighbouring provinces") <= 0) continue;
 
         for (int32_t ai = 0; ai < adj_count; ai++) {
             uintptr_t entry = adj_ptr + static_cast<uintptr_t>(ai) * ck3::adjacency::STRIDE;
@@ -4486,7 +4559,7 @@ bool do_query_province_adjacency(const char* params_json, std::string* out) {
             uintptr_t nbr_entry = safe_read<uintptr_t>(table + ck3::title_db::ELEMENT_PTR_OFFSET
                                                     + static_cast<uintptr_t>(ni.county_title_id) * ck3::title_db::ELEMENT_STRIDE);
             if ((nbr_entry && is_mapped(nbr_entry))) {
-                auto nbr_name = ad_read_std_string(nbr_entry + ck3::title_obj::TITLE_DISPLAY_NAME);
+                auto nbr_name = title_display_name(nbr_entry);
                 if (!nbr_name.empty()) {
                     r.key("name"); r.value_string(nbr_name.c_str(), nbr_name.size());
                 }
@@ -4505,14 +4578,14 @@ bool do_query_province_adjacency(const char* params_json, std::string* out) {
 
 // Helpers for query_county_neighbors.
 //
-// Tier of a title id (1 barony .. 5 empire), 0 when unreadable.
+// Tier of a title id (1 barony .. 6 hegemony), 0 when unreadable.
 static int nb_title_tier(uint32_t tid) {
     uintptr_t t = lookup_title_obj(tid & 0xFFFFFF);
     if (!t) return 0;
     uintptr_t tp = safe_read<uintptr_t>(t + ck3::title_obj::TITLE_TYPE_PTR);
     if (!tp || !is_mapped(tp)) return 0;
     int tier = safe_read<int32_t>(tp + ck3::title_obj::TITLE_TYPE_TIER);
-    return (tier >= 1 && tier <= 5) ? tier : 0;
+    return (bridge::is_tier(tier)) ? tier : 0;
 }
 
 // A ruler's capital COUNTY: the capital barony's de-jure parent
@@ -4609,8 +4682,9 @@ bool do_query_county_neighbors(const char* params_json, std::string* out) {
         title_id_param = static_cast<int>(cap);
     }
 
-    uintptr_t county_data = resolve_county_data(static_cast<uint32_t>(title_id_param));
-    if ((!county_data || !is_mapped(county_data))) {
+    const uintptr_t county = lookup_title_obj(static_cast<uint32_t>(title_id_param));
+    uintptr_t county_data = county && get_title_tier(county) == 2 ? resolve_county_data(static_cast<uint32_t>(title_id_param)) : 0;
+    if ((!county_data || !is_mapped(county_data))) {   // of a kingdom it answered development 0 and no neighbours
         if (out) *out = "{\"error\":\"county not found or navigation failed\"}";
         return false;
     }
@@ -4619,7 +4693,7 @@ bool do_query_county_neighbors(const char* params_json, std::string* out) {
 
     uintptr_t nbr_arr = safe_read<uintptr_t>(county_data + ck3::county::NEIGHBOR_ARRAY);
     int32_t nbr_cnt = safe_read<int32_t>(county_data + ck3::county::NEIGHBOR_COUNT);
-    if (nbr_cnt < 0 || nbr_cnt > 100) nbr_cnt = 0;
+    nbr_cnt = read_gaps::count(nbr_cnt, 100, "the neighbouring counties");
 
     ResponseBuilder r;
     r.begin_object();
@@ -4662,12 +4736,12 @@ bool do_query_county_neighbors(const char* params_json, std::string* out) {
             }
 
             uint32_t faith = safe_read<uint32_t>(nbr + ck3::county::FAITH_ID);
-            if (faith != 0 && faith != 0xFFFFFFFF) {
+            if (bridge::is_culture_or_faith(faith)) {
                 r.key("faith_id"); r.value_uint(faith);
             }
 
             uint32_t culture = safe_read<uint32_t>(nbr + ck3::county::CULTURE_ID);
-            if (culture != 0 && culture != 0xFFFFFFFF) {
+            if (bridge::is_culture_or_faith(culture)) {
                 // FIX #culture_name: add culture + culture_key alongside culture_id.
                 emit_culture_fields_by_id(r, culture);
             }
@@ -4703,7 +4777,8 @@ bool do_query_county_neighbors(const char* params_json, std::string* out) {
                 if (!nb_in_realm_of(c, root_id)) continue;
                 uintptr_t arr = safe_read<uintptr_t>(tr + ck3::title_realm::TITLE_ARRAY_PTR);
                 int32_t n = safe_read<int32_t>(tr + ck3::title_realm::TITLE_ARRAY_COUNT);
-                if (!arr || !is_mapped(arr) || n <= 0 || n >= 500) continue;
+                n = read_gaps::list(is_mapped(arr), n, 1000, "the realm's titles");
+                if (n <= 0) continue;
                 for (int32_t j = 0; j < n; j++) {
                     uint32_t tid = safe_read<uint32_t>(arr + j * 4) & 0xFFFFFF;
                     if (nb_title_tier(tid) == 2 && realm_county_set.insert(tid).second)
@@ -4717,10 +4792,10 @@ bool do_query_county_neighbors(const char* params_json, std::string* out) {
         int unheld = 0, ruler_unresolved = 0;
         for (uint32_t ctid : realm_counties) {
             uintptr_t cd = resolve_county_data(ctid);
-            if (!cd || !is_mapped(cd)) continue;
+            if (!cd || !is_mapped(cd)) { read_gaps::unread("the realm's counties"); continue; }
             uintptr_t na = safe_read<uintptr_t>(cd + ck3::county::NEIGHBOR_ARRAY);
             int32_t nc = safe_read<int32_t>(cd + ck3::county::NEIGHBOR_COUNT);
-            if (!na || !is_mapped(na) || nc <= 0 || nc > 100) continue;
+            if (read_gaps::list(is_mapped(na), nc, 100, "the neighbouring counties") <= 0) continue;
             for (int32_t k = 0; k < nc; k++) {
                 uintptr_t nbr = safe_read<uintptr_t>(na + k * 8);
                 if (!nbr || !is_mapped(nbr)) continue;
@@ -4751,8 +4826,7 @@ bool do_query_county_neighbors(const char* params_json, std::string* out) {
             r.key("ruler_id"); r.value_uint(row.first);
             void* rc = lookup_character(row.first);
             if (rc && !is_sentinel(rc)) {
-                std::string nm = ad_read_char_name(reinterpret_cast<uintptr_t>(rc));
-                if (!nm.empty()) { r.key("name"); r.value_string(nm.c_str(), nm.size()); }
+                emit_char_name(r, reinterpret_cast<uintptr_t>(rc));
             }
             r.key("border_counties"); r.value_int(row.second);
             r.end_object();
@@ -4770,15 +4844,12 @@ bool do_query_county_neighbors(const char* params_json, std::string* out) {
 }
 
 // Resolve a siege's besieger (attacking) character id from the CSiege object:
-//   CSiege+0xA0 attacker sub-object (gated, non-null = has besieger)
-//   CSiege+0xA8 besieger army id → ARMY_DB[id]+0xEC owner-link id
+//   CSiege+0xA8 besieger army id (0 / none = no besieger) → ARMY_DB[id]+0xEC owner-link id
 //   → OWNER_LINK_DB[id]+0x16C owner character id
 // Returns 0 if the chain breaks anywhere (all reads via safe_read/is_mapped).
 // Mirrors FUN_06438260 (re_siege_mechanics.md / re_siege_progress_struct.md §4).
 static uint32_t resolve_siege_besieger(uintptr_t siege_ptr, uint32_t* army_id_out) {
     if (army_id_out) *army_id_out = 0;
-    uintptr_t atk_sub = safe_read<uintptr_t>(siege_ptr + ck3::siege_obj::ATTACKER_PTR);
-    if (!atk_sub) return 0;  // no besieger
     uint32_t army_id = safe_read<uint32_t>(siege_ptr + ck3::siege_obj::ATTACKER_ARMY_ID);
     if (army_id == 0 || army_id == 0xFFFFFFFF) return 0;
     if (army_id_out) *army_id_out = army_id & 0xFFFFFF;
@@ -4869,21 +4940,21 @@ static void emit_war_sieges(ResponseBuilder& r, uintptr_t war_ptr) {
     uint32_t atk_ids[100], def_ids[100];
     int atk_n = war_side::ids(war_ptr, ck3::war_obj::ATK_PARTICIPANT, atk_ids, 100);
     int def_n = war_side::ids(war_ptr, ck3::war_obj::DEF_PARTICIPANT, def_ids, 100);
-    if (atk_n == 0 || def_n == 0) { r.end_array(); return; }
+    if (atk_n == 0 || def_n == 0) { read_gaps::unread("the sieges of a war"); r.end_array(); return; }   // no war has a side with nobody
 
     // Enumerate SIEGE_DB (same layout as the char/army DBs: entries@+0x20,
     // capacity@+0x2C, entry stride 0x10, CSiege* at entry+0x08, id at obj+0x08).
     uintptr_t siege_db = safe_read<uintptr_t>(g_base_addr + ck3::globals::SIEGE_DB);
     uintptr_t siege_null = safe_read<uintptr_t>(g_base_addr + ck3::globals::SIEGE_NULL);
-    if (!siege_db) { r.end_array(); return; }
+    if (!siege_db) { read_gaps::unread("the sieges of a war"); r.end_array(); return; }
     uintptr_t entries = safe_read<uintptr_t>(siege_db + ck3::hash_map::TABLE_PTR);
     uint32_t capacity = safe_read<uint32_t>(siege_db + ck3::hash_map::CAPACITY);
-    if (!entries || capacity == 0) { r.end_array(); return; }
-    if (capacity > kMaxSiegeScan) capacity = kMaxSiegeScan;  // bound the walk
+    if (!entries || capacity == 0) { read_gaps::unread("the sieges of a war"); r.end_array(); return; }
+    if (capacity > kMaxSiegeScan) { capacity = kMaxSiegeScan; read_gaps::unread("the sieges of a war"); }  // bound the walk
 
     const auto& holdings = siege_holdings();
     int emitted = 0;
-    for (uint32_t idx = 0; idx < capacity && emitted < kMaxEmit; idx++) {
+    for (uint32_t idx = 0; idx < capacity; idx++) {
         uintptr_t obj = safe_read<uintptr_t>(entries + ck3::hash_map::ENTRY_HEADER_SIZE
                                              + static_cast<uintptr_t>(idx) * ck3::hash_map::ENTRY_STRIDE);
         if (!obj || obj == siege_null || !is_mapped(obj)) continue;
@@ -4893,14 +4964,15 @@ static void emit_war_sieges(ResponseBuilder& r, uintptr_t war_ptr) {
 
         uint32_t army_id = 0;
         uint32_t besieger = resolve_siege_besieger(obj, &army_id);
-        if (!besieger) continue;
+        if (!besieger) { read_gaps::unread("the sieges of a war"); continue; }
         auto h = holdings.find(sid);
-        if (h == holdings.end()) continue;           // besieged holding not read: no war
+        if (h == holdings.end()) { read_gaps::unread("the sieges of a war"); continue; }   // besieged holding not read
         uint32_t chain[32];
         int chain_n = liege_chain(h->second.holder_id, chain, 32);
         siege_attr::Side side = siege_attr::war_side_of_siege(besieger, chain, chain_n,
                                                               atk_ids, atk_n, def_ids, def_n);
         if (side == siege_attr::Side::None) continue;
+        if (emitted >= kMaxEmit) { read_gaps::cut("the sieges of a war", kMaxEmit); break; }
 
         r.begin_object();
         // the full id (slot + generation byte): a slot reused by a later siege
@@ -4965,8 +5037,10 @@ static void emit_war_entry(ResponseBuilder& r, uintptr_t war_ptr,
     r.key("primary_defender"); r.value_uint(primary_def_ref);
 
     {
-        uint32_t tt[20];
-        const int tn = read_war_target_titles(war_ptr, tt, 20);
+        uint32_t tt[100];
+        const int tn = read_war_target_titles(war_ptr, tt, 100);
+        if (tn == 100) read_gaps::cut("the titles a war is fought for", 100);
+        else if (tn == 0 && safe_read<int32_t>(war_ptr + ck3::war_obj::CB_TITLE_COUNT) != 0) read_gaps::unread("the titles a war is fought for");
         r.key("target_titles"); r.begin_array();
         for (int t = 0; t < tn; t++) r.value_uint(tt[t]);
         r.end_array();
@@ -5003,15 +5077,15 @@ static void emit_war_entry(ResponseBuilder& r, uintptr_t war_ptr,
     int ts = compute_ticking_score(war_ptr);
     r.key("ticking_score"); r.value_int(ts);
 
-    // Attacker-relative score (positive = attacker advantage) used both for the
-    // clamped fallback and for favored_side. bs/ts are computed attacker-minus-
-    // defender (see compute_battle_score / compute_ticking_score in bridge.h).
-    int attacker_advantage = static_cast<int>(bs) + ts;
+    // The score told, positive when the attacker is ahead: the game's total, or battle + ticking clamped where that is
+    // not read. favored_side below is this number's sign.
+    int war_score = 0;
 
     WarScoreBreakdown wbd{};
     WarScoreRejectReason wrej = WarScoreRejectReason::None;
     if (query_war_score_breakdown_fresh(war_id, &wbd, &wrej)) {
-        r.key("war_score"); r.value_int(wbd.total);
+        war_score = wbd.total;
+        r.key("war_score"); r.value_int(war_score);
         r.key("war_score_source"); r.value_string("computed", 8);
         // The score_breakdown sub-object is not consumed by any agent path;
         // verbose-only.
@@ -5030,10 +5104,8 @@ static void emit_war_entry(ResponseBuilder& r, uintptr_t war_ptr,
         // rather than emitting the fossil 0.
         WarScoreBreakdown stale_probe{};
         bool had_stale = query_war_score_breakdown(war_id, &stale_probe);
-        int fallback = attacker_advantage;
-        if (fallback > 100) fallback = 100;
-        if (fallback < -100) fallback = -100;
-        r.key("war_score"); r.value_int(fallback);
+        war_score = war_score_estimate(static_cast<int>(bs), ts);
+        r.key("war_score"); r.value_int(war_score);
         if (had_stale) {
             r.key("war_score_source"); r.value_string("computed_stale", 14);
             const char* rn = war_score_reject_name(wrej);
@@ -5045,9 +5117,7 @@ static void emit_war_entry(ResponseBuilder& r, uintptr_t war_ptr,
     }
 
     // Who is winning, and which side the scope character is on (TASK C).
-    const char* favored_side = (attacker_advantage > 0) ? "attacker"
-                             : (attacker_advantage < 0) ? "defender" : "even";
-    r.key("favored_side"); r.value_string(favored_side);
+    r.key("favored_side"); r.value_string(war_favored_side(war_score));
 
     r.key("my_side"); r.value_string(war_side::name(side, scope_char_id));
 
@@ -5080,7 +5150,7 @@ static bool query_wars_all_active(std::string* out, bool verbose = false) {
     r.key("wars"); r.begin_array();
 
     int war_count = 0;
-    for (uint32_t idx = 0; idx < capacity && idx < 10000; idx++) {
+    for (uint32_t idx = 0; idx < capacity; idx++) {
         uintptr_t entry = table + ck3::hash_map::ENTRY_HEADER_SIZE
                           + static_cast<uintptr_t>(idx) * ck3::hash_map::ENTRY_STRIDE;
         uintptr_t war_ptr = safe_read<uintptr_t>(entry);
@@ -5151,7 +5221,7 @@ bool do_get_active_wars(const char* params_json, std::string* out) {
         uintptr_t war_array_base = ruler_data + ck3::title_realm::WAR_REF_ARRAY;
         uintptr_t war_ref_data = safe_read<uintptr_t>(war_array_base + 0x00);
         int32_t count = safe_read<int32_t>(war_array_base + pdx_array::COUNT);
-        if (count < 0 || count > 50) count = 0;
+        count = read_gaps::count(count, 50, "the wars");
 
         uintptr_t war_db = safe_read<uintptr_t>(g_base_addr + ck3::globals::WAR_DB);
 
@@ -5179,7 +5249,7 @@ bool do_get_active_wars(const char* params_json, std::string* out) {
                     }
                 }
             }
-            if (!war_ptr || !is_mapped(war_ptr)) continue;
+            if (!war_ptr || !is_mapped(war_ptr)) { read_gaps::unread("a war of his"); continue; }
 
             uint8_t is_ended = safe_read<uint8_t>(war_ptr + ck3::war_obj::IS_ENDED);
             if (is_ended != 0) continue;
@@ -5325,12 +5395,13 @@ bool do_query_wars(const char* params_json, std::string* out) {
     r.key("wars"); r.begin_array();
     int war_count = 0;
 
+    if (ruler_data && !is_mapped(ruler_data)) { ruler_data = 0; read_gaps::unread("the wars"); }
     if (ruler_data) {
         // CPdxArray<uint32> at ruler_data + 0x318: data_ptr at +0x00, count at +0x0C
         uintptr_t war_array_base = ruler_data + ck3::title_realm::WAR_REF_ARRAY;
         uintptr_t war_ref_data = safe_read<uintptr_t>(war_array_base + 0x00);
         int32_t count = safe_read<int32_t>(war_array_base + pdx_array::COUNT);
-        if (count < 0 || count > 50) count = 0;
+        count = read_gaps::list(is_mapped(war_ref_data), count, 200, "the wars");
 
         // War DB for resolving refs (TPdxRefDatabase<CWar,8>)
         uintptr_t war_db = safe_read<uintptr_t>(g_base_addr + ck3::globals::WAR_DB);
@@ -5357,13 +5428,13 @@ bool do_query_wars(const char* params_json, std::string* out) {
                         war_ptr = safe_read<uintptr_t>(entry);
                         // Verify war ref (masked 24-bit comparison)
                         if (war_ptr) {
-                            uint32_t stored_ref = safe_read<uint32_t>(war_ptr + 0x08);
+                            uint32_t stored_ref = safe_read<uint32_t>(war_ptr + ck3::war_obj::WAR_ID);
                             if ((stored_ref & 0xFFFFFF) != idx) war_ptr = 0;
                         }
                     }
                 }
             }
-            if (!war_ptr) continue;
+            if (!war_ptr) { read_gaps::unread("the wars"); continue; }
 
             // Filter: skip ended wars (war+0x2F8 == 0 means active)
             uint8_t is_ended = safe_read<uint8_t>(war_ptr + ck3::war_obj::IS_ENDED);
@@ -5432,7 +5503,7 @@ bool do_query_war_db_scan(const char* params_json, std::string* out) {
     int ended_count = 0;
     int empty_count = 0;
 
-    for (uint32_t idx = 0; idx < capacity && idx < 10000; idx++) {
+    for (uint32_t idx = 0; idx < capacity; idx++) {
         uintptr_t entry = table + ck3::hash_map::ENTRY_HEADER_SIZE
                           + static_cast<uintptr_t>(idx) * ck3::hash_map::ENTRY_STRIDE;
         uintptr_t war_ptr = safe_read<uintptr_t>(entry);
@@ -5636,8 +5707,7 @@ bool do_query_war_score_breakdown(const char* params_json, std::string* out) {
                 total = bd.total;
                 total_source = "engine_cached";
             } else {
-                total = battle + ticking;
-                if (total > 100) total = 100; else if (total < -100) total = -100;
+                total = war_score_estimate(battle, ticking);
                 total_source = "live_estimate";
             }
 
@@ -5656,19 +5726,15 @@ bool do_query_war_score_breakdown(const char* params_json, std::string* out) {
             }
 
             // Components (attacker perspective). occupation/imprisonment/
-            // landless are 0 (and cache_status=live_only) until the post-hook
-            // runs; battle/ticking are always live.
+            // landless are the game's own sums, null while not read today (cache_status); battle/ticking are always live.
             r.key("battle_score"); r.value_int(battle);
             r.key("battle_count"); r.value_int(live_battle_count);
             r.key("ticking_warscore"); r.value_int(ticking);
-            r.key("occupation_score"); r.value_int(occupation);
-            r.key("imprisonment_score"); r.value_int(imprisonment);
-            r.key("landless_score"); r.value_int(landless);
+            r.key("occupation_score"); if (cached) r.value_int(occupation); else r.value_null();
+            r.key("imprisonment_score"); if (cached) r.value_int(imprisonment); else r.value_null();
+            r.key("landless_score"); if (cached) r.value_int(landless); else r.value_null();
 
-            // favored_side from the best available net score.
-            int net = cached ? bd.total : (battle + ticking);
-            const char* fav = (net > 0) ? "attacker" : (net < 0) ? "defender" : "even";
-            r.key("favored_side"); r.value_string(fav, strlen(fav));
+            r.key("favored_side"); r.value_string(war_favored_side(total));   // the sign of the total above
 
             // Full cached per-side breakdown sub-object when available (keeps
             // the prior consumers of `breakdown.*` working; stale entries are
@@ -5874,7 +5940,7 @@ bool do_query_war_stance(const char* params_json, std::string* out) {
     r.key("wars"); r.begin_array();
     int war_count = 0;
     if (table && capacity > 0 && capacity < 100000) {
-        for (uint32_t idx = 0; idx < capacity && idx < 10000; idx++) {
+        for (uint32_t idx = 0; idx < capacity; idx++) {
             uintptr_t entry = table + ck3::hash_map::ENTRY_HEADER_SIZE
                               + (uintptr_t)idx * ck3::hash_map::ENTRY_STRIDE;
             uintptr_t war_ptr = safe_read<uintptr_t>(entry);
@@ -5894,7 +5960,7 @@ bool do_query_war_stance(const char* params_json, std::string* out) {
             WarScoreBreakdown bd{};
             bool cached = query_war_score_breakdown(stored, &bd);
             int occupation = cached ? war_score_occupation_net(bd) : 0;
-            int ticking    = cached ? war_score_ticking_net(bd) : 0;
+            int ticking    = compute_ticking_score(war_ptr);   // from the war itself, as query_wars: the cache can be a month old
 
             // The side from the war record (war_side.h, the one definition); the
             // stance from the record of THAT side, else unavailable.
@@ -5976,184 +6042,7 @@ bool do_query_war_stance(const char* params_json, std::string* out) {
 
 // query_council: council positions for a ruler
 //
-// PRIMARY PATH (v4 FIX): Direct DB scan of COUNCIL_DB (DAT_0bfcef08 / globals::COUNCIL_TYPE_DB).
-// The DB is keyed by RULER CHARACTER ID at entry+0x08.
-// Each council_type_obj has COUNCILLOR_IDS at +0x520 (sorted uint32[] of char IDs)
-// and COUNCILLOR_COUNT at +0x52C.
-//
-// ROOT CAUSE OF PREVIOUS FAILURES:
-// 1. RULER_CHAR_ID was at +0x3A0 — WRONG, that's an allocator/sentinel ptr (0xbf9efc0 in ctor).
-//    The actual ruler char ID is at +0x08. Fixed in ck3_offsets.h.
-// 2. council_instance at *(alive_data+0x4E8) is often NULL (lazy init), returning static default
-//    with type_id=0xFFFFFFFF. The DB scan bypasses this entirely.
-// 3. GetCouncilConfig (alive_data+0x4F0) config+0x40/+0x4C is also lazily populated and empty.
-//
-// FALLBACK: council_instance probe, then GET_COUNCIL_CONFIG, then inline struct.
-//
-// POSITION NAME PATH: If we find the council_type_obj, also try the position
-// tracker at +0x1B8 for position assignment entries with names.
-
-// Helper: emit a single councillor entry into the response. Returns true if emitted.
-static bool emit_councillor(ResponseBuilder& r, uint32_t char_id, const char* position_name) {
-    void* holder = lookup_character(char_id);
-    if (!holder || is_sentinel(holder)) return false;
-    uintptr_t h = reinterpret_cast<uintptr_t>(holder);
-
-    r.begin_object();
-    r.key("position"); r.value_string(position_name);
-    r.key("holder_id"); r.value_uint(char_id & 0xFFFFFF);
-    emit_char_names(r, h);
-
-    r.key("skills"); r.begin_object();
-    r.key("diplomacy");   r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_DIPLOMACY));
-    r.key("martial");     r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_MARTIAL));
-    r.key("stewardship"); r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_STEWARDSHIP));
-    r.key("intrigue");    r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_INTRIGUE));
-    r.key("learning");    r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_LEARNING));
-    r.key("prowess");     r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_PROWESS));
-    r.end_object();
-
-    r.end_object();
-    return true;
-}
-
-// Helper: try to find the council_type_obj by probing pointers on the council instance.
-// council_type_obj is validated by checking RULER_CHAR_ID at +0x08 matches expected ruler.
-// Also tries reading the instance itself as the council_type_obj (it might BE the type obj).
-// NOTE: RULER_CHAR_ID was moved from +0x3A0 (WRONG: was allocator ptr) to +0x08 (CORRECT).
-static uintptr_t find_council_type_obj(uintptr_t council_instance, uint32_t ruler_id) {
-    if ((!council_instance || !is_mapped(council_instance))) return 0;
-
-    // Probe: the instance itself might be the council_type_obj
-    // Check if RULER_CHAR_ID at +0x08 matches and COUNCILLOR_COUNT at +0x52C is sane
-    {
-        uint32_t ruler_at = safe_read<uint32_t>(council_instance + ck3::council_type_obj::RULER_CHAR_ID);
-        int32_t count_at = safe_read<int32_t>(council_instance + ck3::council_type_obj::COUNCILLOR_COUNT);
-        if ((ruler_at & 0xFFFFFF) == ruler_id && count_at >= 0 && count_at <= 20) {
-            return council_instance;
-        }
-    }
-
-    // Probe pointer fields on the instance for a council_type_obj pointer
-    static const size_t probe_offsets[] = { 0x00, 0x08, 0x10, 0x18, 0x20, 0x28, 0x30 };
-    for (size_t off : probe_offsets) {
-        uintptr_t candidate = safe_read<uintptr_t>(council_instance + off);
-        if ((!candidate || !is_mapped(candidate)) || candidate == council_instance) continue;
-        uint32_t ruler_at = safe_read<uint32_t>(candidate + ck3::council_type_obj::RULER_CHAR_ID);
-        int32_t count_at = safe_read<int32_t>(candidate + ck3::council_type_obj::COUNCILLOR_COUNT);
-        if ((ruler_at & 0xFFFFFF) == ruler_id && count_at >= 0 && count_at <= 20) {
-            return candidate;
-        }
-    }
-
-    return 0;
-}
-
-// Helper: scan COUNCIL_DB for an entry whose RULER_CHAR_ID (+0x08) matches ruler_id.
-// This bypasses the broken council_instance path entirely.
-// CRITICAL FIX: The DB key IS the ruler char ID at entry+0x08 (NOT +0x3A0 which is an allocator ptr).
-// DB format: TPdxRefDatabase hash table. Global ptr at db_global -> db.
-//   db+0x20 = table base ptr, db+0x2C = capacity (uint32).
-//   Each slot is 0x10 bytes; entry ptr at slot+0x08.
-//   Entry match key at entry+0x08 = ruler char ID.
-// Validation: entry+0x08 = ruler char ID, entry+0x52C = councillor count (0..20).
-static uintptr_t scan_council_type_db_for_ruler(uint32_t ruler_id) {
-    uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::COUNCIL_TYPE_DB);
-    if (!db) {
-        if (g_logfile) { fprintf(g_logfile, "[CK3-Bridge] council_scan: DB ptr is null (global=0x%lx)\n", (unsigned long)ck3::globals::COUNCIL_TYPE_DB); fflush(g_logfile); }
-        return 0;
-    }
-    uintptr_t table = safe_read<uintptr_t>(db + ck3::hash_map::TABLE_PTR);
-    if ((!table || !is_mapped(table))) {
-        if (g_logfile) { fprintf(g_logfile, "[CK3-Bridge] council_scan: table ptr invalid (db=%p, table=%p)\n", (void*)db, (void*)table); fflush(g_logfile); }
-        return 0;
-    }
-    uint32_t capacity = safe_read<uint32_t>(db + ck3::hash_map::CAPACITY);
-    if (capacity == 0 || capacity > 100000) {
-        if (g_logfile) { fprintf(g_logfile, "[CK3-Bridge] council_scan: bad capacity=%u\n", capacity); fflush(g_logfile); }
-        return 0;
-    }
-
-    if (g_logfile) { fprintf(g_logfile, "[CK3-Bridge] council_scan: db=%p, table=%p, capacity=%u, looking for ruler=%u\n", (void*)db, (void*)table, capacity, ruler_id); fflush(g_logfile); }
-
-    uint32_t masked = ruler_id & 0xFFFFFF;
-
-    // Fast path 1: direct index lookup (works if capacity > masked, i.e. DB indexed by raw char ID)
-    if (masked < capacity) {
-        uintptr_t entry = safe_read<uintptr_t>(table + ck3::hash_map::ENTRY_HEADER_SIZE
-                                               + static_cast<uintptr_t>(masked) * ck3::hash_map::ENTRY_STRIDE);
-        if ((entry && is_mapped(entry))) {
-            uint32_t entry_ruler = safe_read<uint32_t>(entry + ck3::council_type_obj::RULER_CHAR_ID);
-            if (g_logfile) { fprintf(g_logfile, "[CK3-Bridge] council_scan: fast1 slot=%u entry=%p ruler=0x%x\n", masked, (void*)entry, entry_ruler); fflush(g_logfile); }
-            if ((entry_ruler & 0xFFFFFF) == masked) {
-                return entry;
-            }
-        }
-    }
-
-    // Fast path 2: hash slot lookup (capacity is power-of-2, slot = masked % capacity)
-    // This handles cases where masked >= capacity (e.g. Matilda=36010, capacity=2048)
-    if (capacity > 0 && (capacity & (capacity - 1)) == 0) {
-        // Power of 2: use bitmask
-        uint32_t slot = masked & (capacity - 1);
-        uintptr_t entry = safe_read<uintptr_t>(table + ck3::hash_map::ENTRY_HEADER_SIZE
-                                               + static_cast<uintptr_t>(slot) * ck3::hash_map::ENTRY_STRIDE);
-        if ((entry && is_mapped(entry))) {
-            uint32_t entry_ruler = safe_read<uint32_t>(entry + ck3::council_type_obj::RULER_CHAR_ID);
-            if (g_logfile) { fprintf(g_logfile, "[CK3-Bridge] council_scan: fast2 hash_slot=%u entry=%p ruler=0x%x\n", slot, (void*)entry, entry_ruler); fflush(g_logfile); }
-            if ((entry_ruler & 0xFFFFFF) == masked) {
-                return entry;
-            }
-        }
-        // Try a few neighboring slots for collision resolution (linear probing)
-        for (uint32_t probe = 1; probe <= 8; probe++) {
-            uint32_t pslot = (slot + probe) & (capacity - 1);
-            entry = safe_read<uintptr_t>(table + ck3::hash_map::ENTRY_HEADER_SIZE
-                                         + static_cast<uintptr_t>(pslot) * ck3::hash_map::ENTRY_STRIDE);
-            if ((!entry || !is_mapped(entry))) break; // empty slot = end of chain
-            uint32_t entry_ruler = safe_read<uint32_t>(entry + ck3::council_type_obj::RULER_CHAR_ID);
-            if ((entry_ruler & 0xFFFFFF) == masked) {
-                if (g_logfile) { fprintf(g_logfile, "[CK3-Bridge] council_scan: fast2 probe=%u slot=%u found\n", probe, pslot); fflush(g_logfile); }
-                return entry;
-            }
-        }
-    } else if (capacity > 0) {
-        // Non-power-of-2: use modulo
-        uint32_t slot = masked % capacity;
-        uintptr_t entry = safe_read<uintptr_t>(table + ck3::hash_map::ENTRY_HEADER_SIZE
-                                               + static_cast<uintptr_t>(slot) * ck3::hash_map::ENTRY_STRIDE);
-        if ((entry && is_mapped(entry))) {
-            uint32_t entry_ruler = safe_read<uint32_t>(entry + ck3::council_type_obj::RULER_CHAR_ID);
-            if (g_logfile) { fprintf(g_logfile, "[CK3-Bridge] council_scan: fast2 mod_slot=%u entry=%p ruler=0x%x\n", slot, (void*)entry, entry_ruler); fflush(g_logfile); }
-            if ((entry_ruler & 0xFFFFFF) == masked) {
-                return entry;
-            }
-        }
-    }
-
-    // Also try with the full char ref (including generation byte) for hash computation
-    // The full ref is at char+0x18, which char_get_id() returns without masking
-    // We receive the already-masked ID, so we can't recover the generation byte here.
-    // The linear scan below handles this case.
-
-    // Slow path: linear scan all slots
-    int logged = 0;
-    for (uint32_t i = 0; i < capacity; i++) {
-        uintptr_t entry = safe_read<uintptr_t>(table + ck3::hash_map::ENTRY_HEADER_SIZE
-                                               + static_cast<uintptr_t>(i) * ck3::hash_map::ENTRY_STRIDE);
-        if ((!entry || !is_mapped(entry))) continue;
-        uint32_t entry_ruler = safe_read<uint32_t>(entry + ck3::council_type_obj::RULER_CHAR_ID);
-        if (logged < 5 && g_logfile) {
-            fprintf(g_logfile, "[CK3-Bridge] council_scan: slot[%u] entry=%p ruler=0x%x\n", i, (void*)entry, entry_ruler);
-            fflush(g_logfile);
-            logged++;
-        }
-        if ((entry_ruler & 0xFFFFFF) == masked) {
-            return entry;
-        }
-    }
-    return 0;
-}
+// The council is walked from the ruler himself: his realm record's list of seats.
 
 bool do_query_council(const char* params_json, std::string* out) {
     FaultScope fault_scope("query_council", out);
@@ -6186,12 +6075,11 @@ bool do_query_council(const char* params_json, std::string* out) {
 
     // =========================================================================
     // PRIMARY PATH: walk the council INSTANCE directly.
-    // The DB-scan paths below regressed to method="none" for every ruler. This
-    // mirrors do_set_council_task's proven walk and additionally reads each
+    // This mirrors do_set_council_task's proven walk and additionally reads each
     // position's HOLDER and CURRENT TASK:
     //   council = *(char + 0x1b8); ids @ council+0x230, count @ council+0x23c;
     //   each pid resolved via COUNCIL_POSITION_DB (deref, +0x20 = bucket array,
-    //   entry = *(arr + 8 + (pid&0xffffff)*0x10)); pos_obj+0x30 = holder char id
+    //   entry = *(arr + 8 + (pid&0xffffff)*0x10)); pos_obj+0x38 = holder char id
     //   (0xFFFFFF = vacant), pos_obj+0x18 = current task obj, task name @ +0x10.
     // =========================================================================
     {
@@ -6210,33 +6098,26 @@ bool do_query_council(const char* params_json, std::string* out) {
                     uintptr_t pos_obj = safe_read<uintptr_t>(
                         pdb_arr + ck3::hash_map::ENTRY_HEADER_SIZE
                         + static_cast<uintptr_t>(idx) * ck3::hash_map::ENTRY_STRIDE);
-                    if (!pos_obj || !is_mapped(pos_obj)) continue;
-                    if ((safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_KEY) & 0xFFFFFF) != idx)
+                    if (!pos_obj || !is_mapped(pos_obj)
+                            || (safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_KEY) & 0xFFFFFF) != idx) {
+                        read_gaps::unread("a council seat");
                         continue;
+                    }
 
                     std::string task_name;
                     uintptr_t cur_task = safe_read<uintptr_t>(pos_obj + ck3::globals::COUNCIL_POS_CURRENT_TASK);
                     if (cur_task && is_mapped(cur_task))
                         task_name = ad_read_std_string(cur_task + ck3::db_object::NAME_KEY);
-                    // Holder resolution (fixed 20260619): +0x30 is a DISPLAY field that
-                    // reads 0xFFFFFF even for FILLED seats — always blank for the
-                    // chaplain/consort seats, and for some AI realms blank on EVERY seat.
-                    // +0x38 is the AUTHORITATIVE seated councillor (matches
-                    // do_set_council_task ctx_a; +0x3c carries the ruler id). Prefer +0x30
-                    // when populated (== +0x38 for great officers), else fall back to +0x38.
-                    // Was: ALL chaplain seats false-reported "vacant" — the seat IS filled.
                     // The one holder read (include/council_holder.h), shared with appoint_councillor.
-                    council_holder::Source holder_src = council_holder::Source::None;
                     uint32_t holder = council_holder::resolve(
-                        safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_HOLDER_ID),
-                        safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_COUNCILLOR_ID), &holder_src);
+                        safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_COUNCILLOR_ID));
 
                     // Position key/name — D6 FIX (probe P3, 2026-08-01).
                     // pos_obj is a council-position INSTANCE, NOT a named
                     // db_object: its +0x10 is the uint32 packed position id
                     // (validated via COUNCIL_POS_KEY just above), so the old
                     // read_db_obj_name(pos_obj) call could NEVER resolve —
-                    // born-broken on every seat (probes-round3.md P3.1). The
+                    // born-broken on every seat (seen in a running game). The
                     // canonical `councillor_*` key lives on the position TYPE
                     // definition, reached through the assignment intermediate
                     // the walk already reads:
@@ -6264,16 +6145,10 @@ bool do_query_council(const char* params_json, std::string* out) {
                         r.key("position_name"); r.value_string(pos_key.c_str(), pos_key.size());
                     }
                     r.key("current_task"); r.value_string(task_name.c_str(), task_name.size());
-                    // A seat is filled only if the resolved holder is a real, live
-                    // character. If neither +0x30 nor +0x38 resolves, it is genuinely
-                    // vacant (guards against a stale +0x38 on a vacated seat).
+                    // A seat is filled only if its holder is a real, live character.
                     void* hc = (holder && holder != 0xFFFFFF) ? lookup_character(holder) : nullptr;
                     bool filled = hc && !is_sentinel(hc);
                     r.key("holder_id"); r.value_uint(filled ? holder : 0xFFFFFF);
-                    if (filled) {
-                        r.key("holder_source");
-                        r.value_string(council_holder::source_name(holder_src));
-                    }
                     if (!filled) {
                         r.key("vacant"); r.value_bool(true);
                         if (!pos_key.empty()) vacant_positions.push_back(pos_key);
@@ -6282,20 +6157,15 @@ bool do_query_council(const char* params_json, std::string* out) {
                         {
                             uintptr_t h = reinterpret_cast<uintptr_t>(hc);
                             emit_char_names(r, h);
-                            if (verbose) {
-                                r.key("skills"); r.begin_object();
-                                r.key("diplomacy");   r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_DIPLOMACY));
-                                r.key("martial");     r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_MARTIAL));
-                                r.key("stewardship"); r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_STEWARDSHIP));
-                                r.key("intrigue");    r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_INTRIGUE));
-                                r.key("learning");    r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_LEARNING));
-                                r.key("prowess");     r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_PROWESS));
-                                r.end_object();
-                            } else {
-                                // Single representative skill scalar (martial) —
-                                // digestor.py reads one aggregate skill value.
-                                r.key("skill"); r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_MARTIAL));
-                            }
+                            // All six, named: the skill of his own seat is the seat's to pick (a chancellor's is diplomacy)
+                            r.key("skills"); r.begin_object();
+                            r.key("diplomacy");   r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_DIPLOMACY));
+                            r.key("martial");     r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_MARTIAL));
+                            r.key("stewardship"); r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_STEWARDSHIP));
+                            r.key("intrigue");    r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_INTRIGUE));
+                            r.key("learning");    r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_LEARNING));
+                            r.key("prowess");     r.value_int(safe_read<int32_t>(h + ck3::character::SKILL_PROWESS));
+                            r.end_object();
                         }
                     }
                     r.end_object();
@@ -6305,141 +6175,6 @@ bool do_query_council(const char* params_json, std::string* out) {
             }
         }
     }
-
-    // =========================================================================
-    // FALLBACK A: Hash map at council_type_obj+0x370 (legacy; only if the
-    // instance walk above produced nothing). Regressed to none — kept as a net.
-    // CCouncilMember::ValidateAssignment uses this FNV-1a hash map as its
-    // primary councillor lookup. 8-byte entries: present_flag(1B) + pad(3B) + char_id(4B).
-    // =========================================================================
-    uintptr_t council_type_obj_addr = (emitted == 0) ? scan_council_type_db_for_ruler(my_id) : 0;
-    if (do_log) {
-        fprintf(g_logfile, "[CK3-Bridge] query_council: char_id=%u, DB scan result=%p\n",
-                my_id, (void*)council_type_obj_addr);
-        fflush(g_logfile);
-    }
-
-    if ((council_type_obj_addr && is_mapped(council_type_obj_addr))) {
-        // Read hash map
-        uintptr_t hash_table = safe_read<uintptr_t>(council_type_obj_addr + ck3::council_type_obj::COUNCILLOR_HASHMAP);
-        int32_t mask = safe_read<int32_t>(council_type_obj_addr + ck3::council_type_obj::COUNCILLOR_HASHMAP_MASK);
-        int32_t capacity = mask + 1;
-
-        if (do_log) {
-            fprintf(g_logfile, "[CK3-Bridge] query_council: hashmap=%p, mask=0x%x, capacity=%d\n",
-                    (void*)hash_table, mask, capacity);
-            fflush(g_logfile);
-        }
-
-        // Build position name map from position entry array at +0x3C0 for enrichment
-        struct PosEntry { uint32_t char_id; std::string name; };
-        std::vector<PosEntry> pos_names;
-
-        uintptr_t pos_array = safe_read<uintptr_t>(council_type_obj_addr + ck3::council_type_obj::POSITION_ARRAY_PTR);
-        int32_t pos_count = safe_read<int32_t>(council_type_obj_addr + ck3::council_type_obj::POSITION_ARRAY_COUNT);
-        if ((pos_array && is_mapped(pos_array)) && pos_count > 0 && pos_count <= 20) {
-            for (int32_t i = 0; i < pos_count; i++) {
-                uintptr_t entry = pos_array + i * ck3::council_type_obj::POS_ENTRY_STRIDE;
-                uintptr_t pos_data = safe_read<uintptr_t>(entry + ck3::council_type_obj::POS_ENTRY_DATA_PTR);
-                uintptr_t cid_arr = safe_read<uintptr_t>(entry + ck3::council_type_obj::POS_ENTRY_CHAR_ARRAY);
-                int32_t cid_count = safe_read<int32_t>(entry + ck3::council_type_obj::POS_ENTRY_CHAR_COUNT);
-
-                // Try to read position name from position data object
-                std::string pname = "unknown";
-                if ((pos_data && is_mapped(pos_data))) {
-                    // Position data is a db_object; name key at standard offset
-                    const char* name_ptr = nullptr;
-                    size_t name_len = 0;
-                    if (read_db_obj_name(pos_data, name_ptr, name_len) && name_len > 0) {
-                        pname.assign(name_ptr, std::min(name_len, (size_t)127));
-                    }
-                }
-
-                if ((cid_arr && is_mapped(cid_arr)) && cid_count > 0 && cid_count <= 5) {
-                    for (int32_t j = 0; j < cid_count; j++) {
-                        uint32_t cid = safe_read<uint32_t>(cid_arr + j * 4);
-                        if (cid != 0 && cid != 0xFFFFFFFF)
-                            pos_names.push_back({cid & 0xFFFFFF, pname});
-                    }
-                }
-            }
-        }
-
-        // If position array gave us councillors with names, use those
-        if (!pos_names.empty()) {
-            for (const auto& pe : pos_names) {
-                if (emit_councillor(r, pe.char_id, pe.name.c_str()))
-                    emitted++;
-            }
-            method = "position_array";
-        }
-        // Otherwise iterate hash map for char IDs (no position names)
-        else if ((hash_table && is_mapped(hash_table)) && capacity > 0 && capacity <= 64) {
-            for (int32_t i = 0; i < capacity; i++) {
-                uintptr_t entry_base = hash_table + i * ck3::council_type_obj::COUNCILLOR_HASHMAP_ENTRY;
-                uint8_t present = safe_read<uint8_t>(entry_base);
-                if (present != 0) {
-                    uint32_t cid = safe_read<uint32_t>(entry_base + 4);
-                    if (cid != 0 && cid != 0xFFFFFFFF) {
-                        if (emit_councillor(r, cid & 0xFFFFFF, "unknown"))
-                            emitted++;
-                    }
-                }
-            }
-            method = "councillor_hashmap";
-        }
-
-        // Last resort: legacy flat array at +0x520/+0x52C (may be nil)
-        if (emitted == 0) {
-            uintptr_t flat_arr = safe_read<uintptr_t>(council_type_obj_addr + ck3::council_type_obj::COUNCILLOR_IDS);
-            int32_t flat_count = safe_read<int32_t>(council_type_obj_addr + ck3::council_type_obj::COUNCILLOR_COUNT);
-            if ((flat_arr && is_mapped(flat_arr)) && flat_count > 0 && flat_count <= 20) {
-                for (int32_t i = 0; i < flat_count; i++) {
-                    uint32_t cid = safe_read<uint32_t>(flat_arr + i * 4);
-                    if (cid == 0 || cid == 0xFFFFFFFF) continue;
-                    if (emit_councillor(r, cid & 0xFFFFFF, "unknown"))
-                        emitted++;
-                }
-                method = "councillor_ids_legacy";
-            }
-        }
-    }
-
-    // =========================================================================
-    // FALLBACK 1: GetCouncilConfig inline path (alive_data + 0x4F0)
-    // The g_CouncilDB may not contain entries for the player character (only AI
-    // rulers). The IsCouncillor() function uses alive_data+0x4F0 which has a
-    // sorted councillor ID array at +0x40 and count at +0x4C.
-    // =========================================================================
-    if (emitted == 0) {
-        uintptr_t c = reinterpret_cast<uintptr_t>(character);
-        uintptr_t alive_data = safe_read<uintptr_t>(c + 0x1A8);
-        if ((alive_data && is_mapped(alive_data))) {
-            uintptr_t config_base = alive_data + ck3::core_data::COUNCIL_OWNER_INLINE;
-            uintptr_t config_arr = safe_read<uintptr_t>(config_base + ck3::council_member::COUNCILLOR_ARRAY);
-            int32_t config_count = safe_read<int32_t>(config_base + ck3::council_member::COUNCILLOR_COUNT);
-
-            if (do_log) {
-                fprintf(g_logfile, "[CK3-Bridge] query_council: fallback1 config: config_base=%p arr=%p count=%d\n",
-                        (void*)config_base, (void*)config_arr, config_count);
-                fflush(g_logfile);
-            }
-
-            if ((config_arr && is_mapped(config_arr)) && config_count > 0 && config_count <= 20) {
-                for (int32_t i = 0; i < config_count; i++) {
-                    uint32_t cid = safe_read<uint32_t>(config_arr + i * 4);
-                    if (cid == 0 || cid == 0xFFFFFFFF) continue;
-                    if (emit_councillor(r, cid & 0xFFFFFF, "unknown"))
-                        emitted++;
-                }
-                method = "council_config_inline";
-            }
-        }
-    }
-
-    // FALLBACK 2/3/4 REMOVED: Native function calls (GET_COUNCIL_INSTANCE, GET_COUNCIL_CONFIG,
-    // IS_COUNCILLOR) and COUNCIL_POSITION_DB scan all caused game crashes when called from the
-    // IPC thread. The config+0xe8/0xf4 path (runtime-validated via wide probe) works reliably.
 
     if (do_log) {
         diag_log_count++;
@@ -6504,6 +6239,15 @@ static bool merc_county_xy(uint32_t county_tid, int32_t& x, int32_t& y) {
     return true;
 }
 
+// Who leads a company: the holder of its title (merc_company::TITLE_ID). 0: the title is gone or nobody holds it, the
+// company is disbanded: its object stays in the database for a while, and the game's own save leaves it out.
+static uint32_t merc_captain(uintptr_t company) {
+    const uintptr_t t = lookup_title_obj(safe_read<uint32_t>(company + ::merc_company::TITLE_ID) & 0xFFFFFF);
+    if (!t) return 0;
+    const uint32_t holder = safe_read<uint32_t>(t + ck3::title_obj::HOLDER_CHAR_ID);
+    return holder == 0xFFFFFFFF ? 0 : holder & 0xFFFFFF;
+}
+
 static int32_t merc_regiment_men(uintptr_t reg_ptr) {
     int32_t alive = 0;
     for (int ch = 0; ch < static_cast<int>(::regiment::CHUNK_COUNT); ++ch) {
@@ -6542,7 +6286,7 @@ bool do_query_hireable_mercenaries(const char* params_json, std::string* out) {
     uintptr_t table = db ? safe_read<uintptr_t>(db + ck3::hash_map::TABLE_PTR) : 0;
     uint32_t capacity = db ? safe_read<uint32_t>(db + ck3::hash_map::CAPACITY) : 0;
 
-    struct Row { uintptr_t e; uint32_t id; int32_t men; int64_t dist2; bool has_dist; uint32_t hired_by; };
+    struct Row { uintptr_t e; uint32_t id; int32_t men; int64_t dist2; bool has_dist; uint32_t hired_by; uint32_t captain; };
     std::vector<Row> rows;
     uint32_t total = 0, hired = 0;
     if (table && is_mapped(table) && capacity > 0 && capacity <= 100000) {
@@ -6552,12 +6296,14 @@ bool do_query_hireable_mercenaries(const char* params_json, std::string* out) {
             if (!e || !is_mapped(e)) continue;
             uint32_t key = safe_read<uint32_t>(e + ck3::hash_map::ENTRY_KEY_REF);
             if ((key & 0xFFFFFF) != i) continue;
+            const uint32_t captain = merc_captain(e);
+            if (!captain) continue;                          // disbanded
             ++total;
             uint32_t hb = safe_read<uint32_t>(e + ::merc_company::HIRED_BY);
             bool is_hired = (hb != 0xFFFFFFFF);
             if (is_hired) ++hired;
             if (is_hired && !include_hired) continue;
-            Row row{e, key & 0xFFFFFF, 0, 0, false, hb};
+            Row row{e, key & 0xFFFFFF, 0, 0, false, hb, captain};
             uint32_t n = safe_read<uint32_t>(e + ::merc_company::REGIMENT_COUNT);
             uintptr_t arr = safe_read<uintptr_t>(e + ::merc_company::REGIMENT_IDS);
             if (arr && is_mapped(arr) && n > 0 && n <= 64) {
@@ -6602,7 +6348,7 @@ bool do_query_hireable_mercenaries(const char* params_json, std::string* out) {
         uint32_t home = safe_read<uint32_t>(e + ::merc_company::HOME_COUNTY_ID) & 0xFFFFFF;
         std::string home_name, home_key;
         if (uintptr_t t = lookup_title_obj(home)) {
-            home_name = ad_read_std_string(t + ck3::title_obj::TITLE_DISPLAY_NAME);
+            home_name = title_display_name(t);
             uintptr_t tp = safe_read<uintptr_t>(t + ck3::title_obj::TITLE_TYPE_PTR);
             if (tp && is_mapped(tp)) home_key = ad_read_std_string(tp + ck3::db_object::NAME_KEY);
         }
@@ -6613,9 +6359,8 @@ bool do_query_hireable_mercenaries(const char* params_json, std::string* out) {
         r.key("home_county_id"); r.value_uint(home);
         if (!home_key.empty()) { r.key("home_county_key"); r.value_string(home_key.c_str(), home_key.size()); }
         if (!home_name.empty()) { r.key("home_county_name"); r.value_string(home_name.c_str(), home_name.size()); }
-        uint32_t cap = safe_read<uint32_t>(e + ::merc_company::CAPTAIN_CHAR_ID) & 0xFFFFFF;
-        r.key("captain_id"); r.value_uint(cap);
-        if (void* cc = lookup_character(cap)) {
+        r.key("captain_id"); r.value_uint(row.captain);
+        if (void* cc = lookup_character(row.captain)) {
             if (!is_sentinel(cc)) {
                 std::string cn = ad_read_char_name(reinterpret_cast<uintptr_t>(cc));
                 if (!cn.empty()) { r.key("captain_name"); r.value_string(cn.c_str(), cn.size()); }
@@ -6625,10 +6370,11 @@ bool do_query_hireable_mercenaries(const char* params_json, std::string* out) {
         r.key("regiments"); r.begin_array();
         uint32_t n = safe_read<uint32_t>(e + ::merc_company::REGIMENT_COUNT);
         uintptr_t arr = safe_read<uintptr_t>(e + ::merc_company::REGIMENT_IDS);
-        if (arr && is_mapped(arr) && n > 0 && n <= 64) {
+        n = read_gaps::list(is_mapped(arr), n, 64, "the companies' regiments");
+        if (n > 0) {
             for (uint32_t k = 0; k < n; ++k) {
                 uintptr_t reg = ad_db_lookup(ck3::globals::REGIMENT_DB, safe_read<uint32_t>(arr + k * 4));
-                if (!reg || !is_mapped(reg)) continue;
+                if (!reg || !is_mapped(reg)) { read_gaps::unread("the companies' regiments"); continue; }
                 const char* tn = nullptr; size_t tl = 0;
                 uintptr_t tptr = safe_read<uintptr_t>(reg + ::regiment::MAA_TYPE_PTR);
                 if (tptr && is_mapped(tptr)) read_db_obj_name(tptr, tn, tl);
@@ -6653,7 +6399,7 @@ bool do_query_hireable_mercenaries(const char* params_json, std::string* out) {
         r.key("culture_id"); r.value_uint(mc_culture);
         if (row.has_dist && actor_culture != 0xFFFFFFFF) {
             bool same = (mc_culture == actor_culture);
-            int64_t radius = same ? 1500 : 500;
+            int64_t radius = same ? game_defines::kMercenaryHireRangeSameCulture : game_defines::kMercenaryHireRange;
             r.key("same_culture"); r.value_bool(same);
             r.key("hire_range_px"); r.value_int(static_cast<int>(radius));
             r.key("in_range"); r.value_bool(row.dist2 <= radius * radius);
@@ -6686,7 +6432,7 @@ bool do_query_hireable_mercenaries(const char* params_json, std::string* out) {
 // (maa_type::RECRUIT_GOLD_COST, HIGH) and per-stack monthly upkeep
 // (MAINT_GOLD_PER_STACK, HIGH); with an actor, the actor's gold, an
 // `affordable` flag and how many regiments of each type the actor already
-// fields (title_realm PERSONAL_MAA_PTR / TITLE_MAA_REG_PTR, as query_armies).
+// fields (title_realm PERSONAL_MAA_PTR / HORDE_REGIMENTS_PTR, as query_armies).
 // NOT checked: whether the actor's culture/innovations unlock a type. That is
 // decided by the game at recruit; a type already fielded is known to be
 // available, the rest are candidates. Pure reads.
@@ -6703,7 +6449,7 @@ bool do_query_maa_types(const char* params_json, std::string* out) {
     // The arrays' own lengths and how many refs the walk could not name, so
     // a reader that lost a regiment (refs counted, none typed) and a realm that
     // lost one (fewer refs) are told apart by the reply itself.
-    int32_t refs_personal = -1, refs_title = -1;
+    int32_t refs_personal = -1, refs_horde = -1;
     int unresolved = 0;
     double gold = 0.0, prestige = 0.0;
     bool have_gold = false;
@@ -6725,12 +6471,12 @@ bool do_query_maa_types(const char* params_json, std::string* out) {
         }
         uintptr_t tr = safe_read<uintptr_t>(a + ck3::character::TITLE_REALM_DATA);
         if (tr && is_mapped(tr)) {
-            const size_t srcs[] = {ck3::title_realm::PERSONAL_MAA_PTR, ck3::title_realm::TITLE_MAA_REG_PTR};
+            const size_t srcs[] = {ck3::title_realm::PERSONAL_MAA_PTR, ck3::title_realm::HORDE_REGIMENTS_PTR};
             for (size_t off : srcs) {
                 uintptr_t arr = safe_read<uintptr_t>(tr + off);
                 int32_t cnt = safe_read<int32_t>(tr + off + pdx_array::COUNT);
-                (off == ck3::title_realm::PERSONAL_MAA_PTR ? refs_personal : refs_title) = cnt;
-                if (!arr || !is_mapped(arr) || cnt <= 0 || cnt > 500) continue;
+                (off == ck3::title_realm::PERSONAL_MAA_PTR ? refs_personal : refs_horde) = cnt;
+                if (read_gaps::list(is_mapped(arr), cnt, 500, "the regiments he has") <= 0) continue;
                 for (int32_t i = 0; i < cnt; ++i) {
                     uint32_t ref = safe_read<uint32_t>(arr + i * 4);
                     if (ref == 0 || ref == 0xFFFFFFFF) { ++unresolved; continue; }
@@ -6803,7 +6549,7 @@ bool do_query_maa_types(const char* params_json, std::string* out) {
         // RegimentDB entry, or no type name).
         r.key("regiment_refs"); r.begin_object();
         r.key("personal"); r.value_int(refs_personal);
-        r.key("title"); r.value_int(refs_title);
+        r.key("horde"); r.value_int(refs_horde);
         r.end_object();
         r.key("regiments_unresolved"); r.value_int(unresolved);
     }
@@ -6815,6 +6561,34 @@ bool do_query_maa_types(const char* params_json, std::string* out) {
     if (out) *out = r.take();
     return true;
 }
+
+// The faction's special character and title (faction_v2 +0x88 / +0x8C, re_factions.md section 9): for a
+// claimant faction, the claimant it presses for and the title claimed; written only when set.
+static void emit_faction_special(ResponseBuilder& r, uintptr_t fo, bool with_names) {
+    const uint32_t sc = safe_read<uint32_t>(fo + ck3::faction_v2::SPECIAL_CHARACTER_REF);
+    if (sc != 0 && sc != 0xFFFFFFFF) {
+        r.key("special_character_id"); r.value_uint(sc & 0xFFFFFF);
+        if (with_names) {
+            void* c = lookup_character(sc & 0xFFFFFF);
+            if (c && !is_sentinel(c)) {
+                std::string n = ad_read_char_name(reinterpret_cast<uintptr_t>(c));
+                if (!n.empty()) { r.key("special_character_name"); r.value_string(n.c_str(), n.size()); }
+            }
+        }
+    }
+    const uint32_t st = safe_read<uint32_t>(fo + ck3::faction_v2::SPECIAL_TITLE_ID);
+    if (st != 0xFFFFFFFF) {
+        r.key("special_title_id"); r.value_uint(st & 0xFFFFFF);
+        if (const uintptr_t t = lookup_title_obj(st & 0xFFFFFF)) {
+            const uintptr_t tp = safe_read<uintptr_t>(t + ck3::title_obj::TITLE_TYPE_PTR);
+            if (tp && is_mapped(tp)) {
+                std::string k = ad_read_std_string(tp + ck3::db_object::NAME_KEY);
+                if (!k.empty() && k.size() < 64) { r.key("special_title_key"); r.value_string(k.c_str(), k.size()); }
+            }
+        }
+    }
+}
+
 
 bool do_query_factions(const char* params_json, std::string* out) {
     FaultScope fault_scope("query_factions", out);
@@ -6832,7 +6606,7 @@ bool do_query_factions(const char* params_json, std::string* out) {
     r.key("character_id"); r.value_uint(my_id);
 
     // Read global discontent threshold (fixed-point / 100,000)
-    int64_t discontent_threshold = safe_read_offset<int64_t>(ck3::globals::FACTION_DISCONTENT_THRESHOLD);
+    int64_t discontent_threshold = faction_discontent_threshold();
     double threshold_pct = (discontent_threshold > 0) ? (double)discontent_threshold / 100000.0 : 100.0;
     r.key("discontent_threshold_pct"); r.value_double(threshold_pct);
 
@@ -6842,18 +6616,20 @@ bool do_query_factions(const char* params_json, std::string* out) {
 
     // Faction list is on the title_realm sub-struct: *(*(char+0x1B8)+0x120)
     uintptr_t title_data = safe_read<uintptr_t>(c + ck3::character::TITLE_REALM_DATA);
+    if (title_data && !is_mapped(title_data)) read_gaps::unread("the realm");
     if (title_data && is_mapped(title_data)) {
         uintptr_t faction_list = safe_read<uintptr_t>(title_data + ck3::title_realm::FACTION_LIST);
         int32_t faction_count = safe_read<int32_t>(title_data + ck3::title_realm::FACTION_COUNT);
 
-        if (faction_list && is_mapped(faction_list) && faction_count > 0 && faction_count < 200) {
+        faction_count = read_gaps::list(is_mapped(faction_list), faction_count, 500, "the factions");
+        if (faction_count > 0) {
             for (int32_t i = 0; i < faction_count; i++) {
                 uint32_t faction_id = safe_read<uint32_t>(faction_list + i * sizeof(uint32_t));
                 if (faction_id == 0 || faction_id == 0xFFFFFFFF) continue;
 
                 // Look up in global faction DB
                 uintptr_t fo = ad_db_lookup(ck3::globals::FACTION_DB, faction_id);
-                if (!fo || !is_mapped(fo)) continue;
+                if (!fo || !is_mapped(fo)) { read_gaps::unread("the factions"); continue; }
 
                 r.begin_object();
                 r.key("faction_id"); r.value_uint(faction_id & 0xFFFFFF);
@@ -6893,20 +6669,16 @@ bool do_query_factions(const char* params_json, std::string* out) {
                         if (!ln.empty()) { r.key("leader_name"); r.value_string(ln.c_str(), ln.size()); }
                     }
                 }
+                emit_faction_special(r, fo, true);
 
                 // --- Discontent (int64 fixed-point / 100,000) ---
                 int64_t discontent_raw = safe_read<int64_t>(fo + ck3::faction_v2::DISCONTENT);
                 double discontent_pct = (double)discontent_raw / 100000.0;  // convert to percentage (fixed-point / 100,000)
                 r.key("discontent_pct"); r.value_double(discontent_pct);
 
-                // --- Base discontent (clamped to [0, threshold]) ---
-                int64_t base_disc_raw = safe_read<int64_t>(fo + ck3::faction_v2::BASE_DISCONTENT);
-                r.key("base_discontent_pct"); r.value_double((double)base_disc_raw / 100000.0);
-
                 // --- Power ratio (faction_power / (liege_mil - faction_mil) * 100) ---
-                int64_t power_ratio_raw = safe_read<int64_t>(fo + ck3::faction_v2::POWER_RATIO_CACHED);
-                double power_ratio = (double)power_ratio_raw / 100000.0;
-                r.key("power_ratio"); r.value_double(power_ratio);
+                // and the power its demand needs (emit_faction_power, factions.cpp)
+                emit_faction_power(r, fo);
 
                 // --- The demand state: classify_faction_demand (factions.cpp), the
                 // one definition. ULTIMATUM_FIRE_DATE is not read out: it is no due
@@ -6931,7 +6703,8 @@ bool do_query_factions(const char* params_json, std::string* out) {
                 // --- Character members (stride 0x20, char_ref at +0x08) ---
                 uintptr_t cmem_ptr = safe_read<uintptr_t>(fo + ck3::faction_v2::CHAR_MEMBERS_PTR);
                 int32_t cmem_count = safe_read<int32_t>(fo + ck3::faction_v2::CHAR_MEMBERS_COUNT);
-                if (cmem_ptr && is_mapped(cmem_ptr) && cmem_count > 0 && cmem_count < 500) {
+                cmem_count = read_gaps::list(is_mapped(cmem_ptr), cmem_count, 1000, "the members of a faction");
+                if (cmem_count > 0) {
                     std::vector<uint32_t> mids;
                     r.key("members"); r.begin_array();
                     for (int32_t m = 0; m < cmem_count; m++) {
@@ -6974,7 +6747,8 @@ bool do_query_factions(const char* params_json, std::string* out) {
                 // --- County members (stride 0x18, title_ref at +0x08) ---
                 uintptr_t county_ptr = safe_read<uintptr_t>(fo + ck3::faction_v2::COUNTY_MEMBERS_PTR);
                 int32_t county_count = safe_read<int32_t>(fo + ck3::faction_v2::COUNTY_MEMBERS_COUNT);
-                if (county_ptr && is_mapped(county_ptr) && county_count > 0 && county_count < 500) {
+                county_count = read_gaps::list(is_mapped(county_ptr), county_count, 1000, "the county members of a faction");
+                if (county_count > 0) {
                     r.key("county_members"); r.begin_array();
                     for (int32_t m = 0; m < county_count; m++) {
                         uintptr_t entry = county_ptr + m * ck3::faction_v2::county_member::STRIDE;
@@ -7044,15 +6818,17 @@ bool do_query_vassal_loyalty(const char* params_json, std::string* out) {
     struct FactionInfo { bool in_faction; std::string type; uint32_t faction_id; };
     std::unordered_map<uint32_t, FactionInfo> faction_of;
 
+    if (title_data && !is_mapped(title_data)) read_gaps::unread("the realm");
     if (title_data && is_mapped(title_data)) {
         uintptr_t faction_list = safe_read<uintptr_t>(title_data + ck3::title_realm::FACTION_LIST);
         int32_t faction_count = safe_read<int32_t>(title_data + ck3::title_realm::FACTION_COUNT);
-        if (faction_list && is_mapped(faction_list) && faction_count > 0 && faction_count < 200) {
+        faction_count = read_gaps::list(is_mapped(faction_list), faction_count, 500, "the factions");
+        if (faction_count > 0) {
             for (int32_t i = 0; i < faction_count; i++) {
                 uint32_t faction_id = safe_read<uint32_t>(faction_list + i * sizeof(uint32_t));
                 if (faction_id == 0 || faction_id == 0xFFFFFFFF) continue;
                 uintptr_t fo = ad_db_lookup(ck3::globals::FACTION_DB, faction_id);
-                if (!fo || !is_mapped(fo)) continue;
+                if (!fo || !is_mapped(fo)) { read_gaps::unread("the factions"); continue; }
 
                 std::string ftype = "unknown";
                 uintptr_t type_ptr = safe_read<uintptr_t>(fo + ck3::faction_v2::TYPE_PTR);
@@ -7063,7 +6839,8 @@ bool do_query_vassal_loyalty(const char* params_json, std::string* out) {
 
                 uintptr_t cmem_ptr = safe_read<uintptr_t>(fo + ck3::faction_v2::CHAR_MEMBERS_PTR);
                 int32_t cmem_count = safe_read<int32_t>(fo + ck3::faction_v2::CHAR_MEMBERS_COUNT);
-                if (cmem_ptr && is_mapped(cmem_ptr) && cmem_count > 0 && cmem_count < 500) {
+                cmem_count = read_gaps::list(is_mapped(cmem_ptr), cmem_count, 1000, "the members of a faction");
+                if (cmem_count > 0) {
                     for (int32_t m = 0; m < cmem_count; m++) {
                         uintptr_t entry = cmem_ptr + m * ck3::faction_v2::char_member::STRIDE;
                         uint8_t invalidated = safe_read<uint8_t>(entry + ck3::faction_v2::char_member::IS_INVALIDATED);
@@ -7086,6 +6863,7 @@ bool do_query_vassal_loyalty(const char* params_json, std::string* out) {
         std::string name;
         int32_t military_strength;
         int opinion_of_me;
+        bool opinion_read;
         bool in_faction;
         std::string faction_type;
         uint32_t faction_id;
@@ -7104,7 +6882,7 @@ bool do_query_vassal_loyalty(const char* params_json, std::string* out) {
             seen.push_back(vid);
             {
                 void* vassal_char = lookup_character(vid);
-                if (!vassal_char || is_sentinel(vassal_char)) continue;
+                if (!vassal_char || is_sentinel(vassal_char)) { read_gaps::unread("the vassals"); continue; }
                 uintptr_t vc = reinterpret_cast<uintptr_t>(vassal_char);
 
                 VassalRow row{};
@@ -7118,7 +6896,8 @@ bool do_query_vassal_loyalty(const char* params_json, std::string* out) {
 
                 // opinion_of_me = vassal's opinion of the liege.
                 int op = get_opinion(vassal_char, ruler);
-                if (op < -200 || op > 200) op = 0;  // sanity clamp (matches do_query_opinion)
+                row.opinion_read = op >= -kOpinionOutOfReach && op <= kOpinionOutOfReach;
+            if (!row.opinion_read) { op = 0; read_gaps::unread("the opinion of a vassal"); }
                 row.opinion_of_me = op;
 
                 auto fit = faction_of.find(row.id);
@@ -7160,7 +6939,8 @@ bool do_query_vassal_loyalty(const char* params_json, std::string* out) {
         r.key("id"); r.value_uint(v.id);
         if (!v.name.empty()) { r.key("name"); r.value_string(v.name.c_str(), v.name.size()); }
         r.key("military_strength"); r.value_int(v.military_strength);
-        r.key("opinion_of_me"); r.value_int(v.opinion_of_me);
+        r.key("opinion_of_me");
+        if (v.opinion_read) r.value_int(v.opinion_of_me); else r.value_null();
         r.key("in_faction"); r.value_bool(v.in_faction);
         if (v.in_faction) {
             r.key("faction_type"); r.value_string(v.faction_type.c_str(), v.faction_type.size());
@@ -7197,7 +6977,7 @@ bool do_query_faction_threat(const char* params_json, std::string* out) {
     uint32_t my_id = char_get_id(character) & 0xFFFFFF;
 
     // Read global thresholds
-    int64_t discontent_threshold = safe_read_offset<int64_t>(ck3::globals::FACTION_DISCONTENT_THRESHOLD);
+    int64_t discontent_threshold = faction_discontent_threshold();
     double threshold_pct = (discontent_threshold > 0) ? (double)discontent_threshold / 100000.0 : 100.0;
 
     ResponseBuilder r;
@@ -7212,17 +6992,19 @@ bool do_query_faction_threat(const char* params_json, std::string* out) {
     int32_t high_count = 0;
 
     uintptr_t title_data = safe_read<uintptr_t>(c + ck3::character::TITLE_REALM_DATA);
+    if (title_data && !is_mapped(title_data)) read_gaps::unread("the realm");
     if (title_data && is_mapped(title_data)) {
         uintptr_t faction_list = safe_read<uintptr_t>(title_data + ck3::title_realm::FACTION_LIST);
         int32_t faction_count = safe_read<int32_t>(title_data + ck3::title_realm::FACTION_COUNT);
 
-        if (faction_list && is_mapped(faction_list) && faction_count > 0 && faction_count < 200) {
+        faction_count = read_gaps::list(is_mapped(faction_list), faction_count, 500, "the factions");
+        if (faction_count > 0) {
             for (int32_t i = 0; i < faction_count; i++) {
                 uint32_t faction_id = safe_read<uint32_t>(faction_list + i * sizeof(uint32_t));
                 if (faction_id == 0 || faction_id == 0xFFFFFFFF) continue;
 
                 uintptr_t fo = ad_db_lookup(ck3::globals::FACTION_DB, faction_id);
-                if (!fo || !is_mapped(fo)) continue;
+                if (!fo || !is_mapped(fo)) { read_gaps::unread("the factions"); continue; }
 
                 // Skip disabled factions
                 bool disabled = safe_read<uint8_t>(fo + ck3::faction_v2::DISABLED_FLAG) != 0;
@@ -7249,6 +7031,7 @@ bool do_query_faction_threat(const char* params_json, std::string* out) {
                 uint32_t leader_ref = safe_read<uint32_t>(fo + ck3::faction_v2::LEADER_CHAR_REF);
                 bool has_leader = (leader_ref != 0 && leader_ref != 0xFFFFFFFF);
                 r.key("leader_id"); r.value_uint(has_leader ? (leader_ref & 0xFFFFFF) : 0);
+                emit_faction_special(r, fo, false);
 
                 // Discontent
                 int64_t discontent_raw = safe_read<int64_t>(fo + ck3::faction_v2::DISCONTENT);
@@ -7256,17 +7039,16 @@ bool do_query_faction_threat(const char* params_json, std::string* out) {
                 r.key("discontent"); r.value_double(discontent);
 
                 // Power ratio (faction / (liege - faction) * 100)
-                int64_t power_ratio_raw = safe_read<int64_t>(fo + ck3::faction_v2::POWER_RATIO_CACHED);
-                double power_ratio = (double)power_ratio_raw / 100000.0;
-                r.key("power_ratio"); r.value_double(power_ratio);
+                // and the power its demand needs (emit_faction_power, factions.cpp)
+                const double power_ratio = emit_faction_power(r, fo);
 
-                // The faction's power against its liege, as the game tests it against power_threshold (80):
+                // The faction's power against its liege, as the game tests it against power_threshold:
                 // power_ratio itself (faction / the liege's side without it, x100; 00_factions.txt: "faction_power
                 // > 110" is "10% stronger than liege"). It was power_ratio / (power_ratio + 100), a share of the
                 // two together (107 read 52), which reached 80 only at 4x the liege and read a faction "low" right
                 // before it declared and won.
-                double power_pct_of_liege = (power_ratio >= 0) ? power_ratio : 0.0;
-                r.key("power_pct_of_liege"); r.value_double(power_pct_of_liege);
+                r.key("power_pct_of_liege");
+                if (power_ratio >= 0) r.value_double(power_ratio); else r.value_null();
 
                 // Member counts
                 int32_t cmem_count = safe_read<int32_t>(fo + ck3::faction_v2::CHAR_MEMBERS_COUNT);
@@ -7306,9 +7088,10 @@ bool do_query_faction_threat(const char* params_json, std::string* out) {
                 } else if (discontent >= threshold_pct * 0.50 || power_ratio >= 100.0) {
                     threat_level = "medium";
                 } else {
-                    threat_level = "low";
+                    threat_level = power_ratio >= 0 ? "low" : nullptr;   // its power is unread: no level
                 }
-                r.key("threat_level"); r.value_string(threat_level);
+                r.key("threat_level");
+                if (threat_level) r.value_string(threat_level); else r.value_null();
 
                 r.end_object();
             }
@@ -7338,8 +7121,8 @@ bool do_query_faction_threat(const char* params_json, std::string* out) {
 // read troop_count:0 (Gen-16 Halfdan GHA), making the agent think mobilization broke.
 //
 // THE FIX: the real soldiers live in the army's regiment list. CArmy+0x18 (REG_VEC)
-// is a uint32* array of CArmyRegiment ref-IDs, count at CArmy+0x20 (REG_COUNT, a
-// slot/capacity count that over-counts — trailing IDs are 0). Each ID resolves via
+// is a uint32* array of CArmyRegiment ref-IDs, count at CArmy+0x24 (REG_COUNT; +0x20 is
+// the capacity, and past the count lie ids of regiments that left). Each ID resolves via
 // globals::ARMY_REGIMENT_DB (a DISTINCT DB from REGIMENT_DB/CRegiment); the regiment
 // holds current (alive) men at +0x38 and max at +0x3c. Sum +0x38 over the live
 // regiments = the army's true current strength. Validated against 407 armies in the
@@ -7349,14 +7132,14 @@ static ArmyStrength army_regiment_strength(uintptr_t army_ptr) {
     ArmyStrength s;
     uintptr_t reg_vec = safe_read<uintptr_t>(army_ptr + ck3::army_obj::REG_VEC);
     int32_t reg_count = safe_read<int32_t>(army_ptr + ck3::army_obj::REG_COUNT);
-    if (!reg_vec || reg_count <= 0 || reg_count > 5000) return s;
+    if (read_gaps::list(is_mapped(reg_vec), reg_count, 5000, "the regiments of an army") <= 0) return s;
     for (int32_t j = 0; j < reg_count; ++j) {
         uint32_t rid = safe_read<uint32_t>(reg_vec + j * 4);
         if (rid == 0 || rid == 0xFFFFFFFF) continue;
         uintptr_t reg = ad_db_lookup(ck3::globals::ARMY_REGIMENT_DB, rid);
-        if (!reg) continue;
+        if (!reg) { read_gaps::unread("the regiments of an army"); continue; }
         // ad_db_lookup masks to 24 bits; verify the full ID matches this slot.
-        if (safe_read<uint32_t>(reg + ::army_regiment::ID) != rid) continue;
+        if (safe_read<uint32_t>(reg + ::army_regiment::ID) != rid) { read_gaps::unread("the regiments of an army"); continue; }
         s.current += safe_read<int32_t>(reg + ::army_regiment::MEN_CURRENT);
         s.max     += safe_read<int32_t>(reg + ::army_regiment::MEN_MAX);
         s.regiments++;
@@ -7368,7 +7151,7 @@ static ArmyStrength army_regiment_strength(uintptr_t army_ptr) {
 bool do_query_armies(const char* params_json, std::string* out) {
     FaultScope fault_scope("query_armies", out);
     // Lean by default — cap the emitted army rows and gate the secondary
-    // per-army fields (special_status/transport_state/in_combat/is_retreating)
+    // per-army fields (is_barter_army/transport_state/in_combat/is_retreating)
     // behind verbose. Lean mode keeps army_id/troop_count/commander_id.
     bool verbose = json_get_bool(params_json, "verbose", false);
     static constexpr int MAX_EMITTED_ARMIES = 50;
@@ -7401,20 +7184,21 @@ bool do_query_armies(const char* params_json, std::string* out) {
             uintptr_t id_array = safe_read<uintptr_t>(sub + ck3::army_enum::ID_ARRAY_PTR);
             int32_t id_count = safe_read<int32_t>(sub + ck3::army_enum::ID_ARRAY_COUNT);
 
-            for (int32_t i = 0; i < id_count && i < 2000; ++i) {
-                if (army_count >= MAX_EMITTED_ARMIES) break;
+            id_count = read_gaps::list(is_mapped(id_array), id_count, 20000, "the armies");
+            for (int32_t i = 0; i < id_count; ++i) {
                 uint32_t army_id = safe_read<uint32_t>(id_array + i * 4);
                 if (army_id == 0 || army_id == 0xFFFFFFFF) continue;
 
                 uintptr_t army_ptr = ad_db_lookup(ck3::globals::ARMY_DB, army_id);
-                if (!army_ptr) continue;
+                if (!army_ptr) { read_gaps::unread("the armies"); continue; }
 
                 // Check owner via owner-link chain
                 uint32_t link_id = safe_read<uint32_t>(army_ptr + ck3::army_obj::OWNER_LINK_ID);
                 uintptr_t link_ptr = ad_db_lookup(ck3::globals::OWNER_LINK_DB, link_id);
-                if (!link_ptr) continue;
+                if (!link_ptr) { read_gaps::unread("the armies"); continue; }
                 uint32_t owner_id = safe_read<uint32_t>(link_ptr + ck3::army_owner_link::OWNER_CHAR_ID);
                 if (owner_id != target_char_id) continue;
+                if (army_count >= MAX_EMITTED_ARMIES) { read_gaps::cut("the armies", MAX_EMITTED_ARMIES); break; }
 
                 // troop_count = SUM of current (alive) men across the army's
                 // regiments (CArmy+0x18 list), NOT owner_link+0x168 (which read 0/tiny).
@@ -7427,7 +7211,7 @@ bool do_query_armies(const char* params_json, std::string* out) {
                 r.key("max_troop_count");r.value_int(as.max);
                 if (verbose) {
                     r.key("regiment_count"); r.value_int(as.regiments);
-                    r.key("special_status"); r.value_int(safe_read<uint8_t>(army_ptr + ck3::army_obj::SPECIAL_STATUS));
+                    r.key("is_barter_army"); r.value_bool(safe_read<uint8_t>(army_ptr + ck3::army_obj::IS_BARTER_ARMY) != 0);
                     r.key("transport_state");r.value_int(safe_read<int32_t>(army_ptr + ck3::army_obj::TRANSPORT_STATE));
 
                     // Check combat/retreating status via function pointers
@@ -7476,32 +7260,21 @@ bool do_query_armies(const char* params_json, std::string* out) {
     uintptr_t tr = safe_read<uintptr_t>(c + ck3::character::TITLE_REALM_DATA);
     r.key("readiness_summary");
     r.begin_object();
-    if (tr) {
+    if (tr && is_mapped(tr)) {
         int32_t mil_current = safe_read<int32_t>(tr + ck3::title_realm::MIL_CURRENT);
         int32_t mil_max     = safe_read<int32_t>(tr + ck3::title_realm::MIL_MAX);
-        int32_t own_domain  = safe_read<int32_t>(tr + ck3::title_realm::MIL_OWN_DOMAIN_MAX);
+        // His own troops at their full number, hired ones apart: what the game writes to a save as strength_without_hires
+        // (equal in every ruler compared at one moment). Not his levy, which this was called: men-at-arms are in it.
+        int32_t own_max     = safe_read<int32_t>(tr + ck3::title_realm::MIL_OWN_DOMAIN_MAX);
         r.key("total_current");  r.value_int(mil_current);
         r.key("total_max");      r.value_int(mil_max);
-        r.key("own_domain_max"); r.value_int(own_domain);
-        int pct = 0;
-        if (mil_max > 0) {
-            pct = static_cast<int>((static_cast<int64_t>(mil_current) * 100) / mil_max);
-            if (pct < 0) pct = 0;
-            if (pct > 100) pct = 100;
-        }
-        r.key("readiness_pct"); r.value_int(pct);
-        // Estimated days to full reinforcement (base 15% per month)
-        int est_days = 0;
-        if (mil_max > 0 && mil_current < mil_max) {
-            est_days = static_cast<int>((static_cast<int64_t>(mil_max - mil_current) * 200) / mil_max);
-        }
-        r.key("est_days_to_full"); r.value_int(est_days);
+        r.key("max_without_hires"); r.value_int(own_max);
+        r.key("readiness_pct");
+        if (mil_max > 0) r.value_int(static_cast<int>(std::clamp<int64_t>(static_cast<int64_t>(mil_current) * 100 / mil_max, 0, 100)));
+        else             r.value_null();
     } else {
-        r.key("total_current");  r.value_int(0);
-        r.key("total_max");      r.value_int(0);
-        r.key("own_domain_max"); r.value_int(0);
-        r.key("readiness_pct");  r.value_int(0);
-        r.key("est_days_to_full"); r.value_int(0);
+        for (const char* k : {"total_current", "total_max", "max_without_hires", "readiness_pct"}) { r.key(k); r.value_null(); }
+        if (tr) read_gaps::unread("the realm's soldiers");
     }
     r.end_object();
 
@@ -7548,8 +7321,9 @@ static bool emit_scheme_list(const char* params_json, std::string* out, bool inc
         ref_count = safe_read<int32_t>(core + (incoming ? ck3::core_data::INCOMING_SCHEME_REF_COUNT
                                                         : ck3::core_data::SCHEME_REF_COUNT));
     }
-    if (ref_count < 0) ref_count = 0;
-    if (ref_count > 200) ref_count = 200;
+    const char* what = incoming ? "the schemes against him" : "his schemes";
+    if (core && !is_mapped(core)) read_gaps::unread(what);
+    ref_count = read_gaps::count(ref_count, 2000, what);
     if (ref_array_ptr && !is_mapped(ref_array_ptr)) ref_array_ptr = 0;
 
     uintptr_t refDB = safe_read_offset<uintptr_t>(ck3::globals::SCHEME_REFDB);
@@ -7597,8 +7371,8 @@ static bool emit_scheme_list(const char* params_json, std::string* out, bool inc
         if (!incoming) {
             if (target_type == 0 && target_ref != 0 && target_ref != 0xFFFFFFFF) {
                 r.key("target_id"); r.value_uint(target_ref & 0xFFFFFF);
-                std::string tn = scheme_resolve_name(target_ref & 0xFFFFFF);
-                if (!tn.empty()) { r.key("target_name"); r.value_string(tn.c_str(), tn.size()); }
+                void* t = lookup_character(target_ref & 0xFFFFFF);          // a dead target has his key alone
+                if (t && !is_sentinel(t)) emit_char_name_as(r, "target_name", "target_name_key", reinterpret_cast<uintptr_t>(t));
             } else if (target_ref != 0 && target_ref != 0xFFFFFFFF) {
                 r.key("target_ref"); r.value_uint(target_ref & 0xFFFFFF);
             } else {
@@ -7615,6 +7389,7 @@ static bool emit_scheme_list(const char* params_json, std::string* out, bool inc
     r.key("count"); r.value_int(emitted);
     r.key("invalidated"); r.value_int(invalidated);
     r.key("unreadable"); r.value_int(unreadable);
+    if (unreadable) read_gaps::unread(what);
     if (incoming) { r.key("dangerous_count"); r.value_int(hostile); }
     r.key("status"); r.value_string("ok");
     r.end_object();
@@ -7644,7 +7419,7 @@ bool read_lifestyle_state(uintptr_t character, LifestyleState* st) {
     if (!core || !is_mapped(core)) return false;
     const uintptr_t xa = safe_read<uintptr_t>(core + ck3::lifestyle::LIFESTYLE_XP_ARRAY);
     int32_t xn = safe_read<int32_t>(core + ck3::lifestyle::LIFESTYLE_XP_COUNT);
-    if (xn < 0 || xn > 50) xn = 0;
+    xn = read_gaps::count(xn, 50, "the lifestyle experience");
     for (int i = 0; xa && i < xn; ++i) {
         LifestyleState::Xp e;
         e.lifestyle = safe_read<uintptr_t>(xa + static_cast<uintptr_t>(i) * 16);
@@ -7663,7 +7438,7 @@ bool read_lifestyle_state(uintptr_t character, LifestyleState* st) {
     }
     const uintptr_t pa = safe_read<uintptr_t>(core + ck3::lifestyle::PERK_LIST_PTR);
     int32_t pn = safe_read<int32_t>(core + ck3::lifestyle::PERK_LIST_COUNT);
-    if (pn < 0 || pn > 500) pn = 0;
+    pn = read_gaps::count(pn, 500, "the perks");
     for (int i = 0; pa && i < pn; ++i) {
         const uint64_t perk = safe_read<uint64_t>(pa + static_cast<uintptr_t>(i) * 8);
         if (perk) st->held.push_back(perk);
@@ -7680,7 +7455,7 @@ int lifestyle_points_of(const LifestyleState& st, uintptr_t lifestyle) {
 
 bridge::lifestyle_points::Pick perk_pick_of(const LifestyleState& st, uintptr_t perk) {
     int32_t n = safe_read<int32_t>(perk + ck3::lifestyle_perk::PREREQ_COUNT);
-    if (n < 0 || n > 16) n = 0;
+    n = read_gaps::count(n, 16, "what a perk needs");
     const uintptr_t arr = safe_read<uintptr_t>(perk + ck3::lifestyle_perk::PREREQ_DATA);
     uint64_t parents[16];
     for (int i = 0; i < n; ++i) parents[i] = arr ? safe_read<uint64_t>(arr + static_cast<uintptr_t>(i) * 8) : 0;
@@ -7693,7 +7468,7 @@ std::vector<uintptr_t> lifestyle_perk_entries() {
     const uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::LIFESTYLE_PERK_DB);
     const uintptr_t ent = db ? safe_read<uintptr_t>(db + ck3::game_db::ENTRIES_ARRAY) : 0;
     const uint32_t n = db ? safe_read<uint32_t>(db + ck3::game_db::LIVE_COUNT) : 0;
-    if (!ent || !is_mapped(ent) || n == 0 || n > 2000) return out;
+    if (!ent || !is_mapped(ent) || n == 0 || n > 2000) { read_gaps::unread("the perks of the game"); return out; }
     for (uint32_t i = 0; i < n; ++i) {
         const uintptr_t p = safe_read<uintptr_t>(ent + static_cast<uintptr_t>(i) * 8);
         if (p && is_mapped(p)) out.push_back(p);
@@ -7721,14 +7496,12 @@ bool do_query_lifestyle(const char* params_json, std::string* out) {
     // Count at core_data+0x214
     uintptr_t xp_arr = safe_read<uintptr_t>(core + ck3::lifestyle::LIFESTYLE_XP_ARRAY);
     int32_t xp_count = safe_read<int32_t>(core + ck3::lifestyle::LIFESTYLE_XP_COUNT);
-    if (xp_count < 0) xp_count = 0;
-    if (xp_count > 50) xp_count = 50;  // safety cap (5 lifestyles max, but be generous)
+    xp_count = read_gaps::list(is_mapped(xp_arr), xp_count, 50, "the lifestyle experience");
 
     // Read perk list: ptr at core_data+0x220, count at core_data+0x22C
     uintptr_t perk_arr = safe_read<uintptr_t>(core + ck3::lifestyle::PERK_LIST_PTR);
     int32_t perk_count  = safe_read<int32_t>(core + ck3::lifestyle::PERK_LIST_COUNT);
-    if (perk_count < 0) perk_count = 0;
-    if (perk_count > 500) perk_count = 500;  // safety cap
+    perk_count = read_gaps::list(is_mapped(perk_arr), perk_count, 500, "the perks");
 
     ResponseBuilder r;
     r.begin_object();
@@ -7741,7 +7514,7 @@ bool do_query_lifestyle(const char* params_json, std::string* out) {
             uintptr_t entry_base = xp_arr + static_cast<uintptr_t>(i) * 16;
             uintptr_t lifestyle_ptr = safe_read<uintptr_t>(entry_base);
             int64_t xp_value = safe_read<int64_t>(entry_base + 8);
-            if (!lifestyle_ptr) continue;
+            if (!lifestyle_ptr) { read_gaps::unread("the lifestyle experience"); continue; }
 
             const char* name = nullptr;
             size_t name_len = 0;
@@ -7765,7 +7538,7 @@ bool do_query_lifestyle(const char* params_json, std::string* out) {
     if (perk_arr && perk_count > 0) {
         for (int i = 0; i < perk_count; ++i) {
             uintptr_t perk_ptr = safe_read<uintptr_t>(perk_arr + static_cast<uintptr_t>(i) * 8);
-            if (!perk_ptr) continue;
+            if (!perk_ptr) { read_gaps::unread("the perks"); continue; }
 
             const char* name = nullptr;
             size_t name_len = 0;
@@ -7796,7 +7569,10 @@ bool do_query_lifestyle(const char* params_json, std::string* out) {
             r.key("current_focus"); r.value_null();
         }
         int64_t date_set = safe_read<int64_t>(active_focus_ptr + ck3::active_focus::DATE_SET);
-        r.key("focus_date_set"); r.value_int(static_cast<int32_t>(date_set));
+        char date_buf[24];
+        ck3::game_date::format_raw(static_cast<int32_t>(date_set), date_buf, sizeof date_buf);
+        r.key("focus_date_set");
+        if (date_set > 0) r.value_string(date_buf); else r.value_null();
     } else {
         r.key("current_focus"); r.value_null();
     }
@@ -8322,12 +8098,12 @@ bool do_get_ai_evaluations(const char* params_json, std::string* out) {
     // 5. Active wars summary (from title_realm war ref array)
     // -------------------------------------------------------------------------
     r.key("active_wars"); r.begin_array();
-    int war_count = 0;
+    int war_count = 0, wars_atk = 0;
     if (title_data) {  // already is_mapped() at function head
         uintptr_t war_array_base = title_data + ck3::title_realm::WAR_REF_ARRAY;
         uintptr_t war_ref_data = safe_read<uintptr_t>(war_array_base + 0x00);
         int32_t wcount = safe_read<int32_t>(war_array_base + pdx_array::COUNT);
-        if (wcount < 0 || wcount > 50) wcount = 0;
+        wcount = read_gaps::list(is_mapped(war_ref_data), wcount, 200, "the wars");
         if (war_ref_data && !is_mapped(war_ref_data)) { war_ref_data = 0; wcount = 0; }
 
         uintptr_t war_db = safe_read_offset<uintptr_t>(ck3::globals::WAR_DB);
@@ -8350,7 +8126,7 @@ bool do_get_ai_evaluations(const char* params_json, std::string* out) {
                         war_ptr = safe_read<uintptr_t>(entry);
                         // Verify war ref (masked 24-bit comparison)
                         if (war_ptr && is_mapped(war_ptr)) {
-                            uint32_t stored_ref = safe_read<uint32_t>(war_ptr + 0x08);
+                            uint32_t stored_ref = safe_read<uint32_t>(war_ptr + ck3::war_obj::WAR_ID);
                             if ((stored_ref & 0xFFFFFF) != idx) war_ptr = 0;
                         } else {
                             war_ptr = 0;
@@ -8358,7 +8134,7 @@ bool do_get_ai_evaluations(const char* params_json, std::string* out) {
                     }
                 }
             }
-            if (!war_ptr) continue;
+            if (!war_ptr) { read_gaps::unread("the wars"); continue; }
 
             // Skip ended wars
             uint8_t is_ended = safe_read<uint8_t>(war_ptr + ck3::war_obj::IS_ENDED);
@@ -8369,8 +8145,10 @@ bool do_get_ai_evaluations(const char* params_json, std::string* out) {
             // and its source cannot differ between the two replies; until the
             // final fix this was a third emitter that indexed the participant
             // array as inline entries and called a defender the attacker).
-            emit_war_entry(r, war_ptr, char_id, /*emit_is_attacker=*/true, nullptr);
+            bool attacks = false;
+            emit_war_entry(r, war_ptr, char_id, /*emit_is_attacker=*/true, &attacks);
             war_count++;
+            if (attacks) wars_atk++;
         }
     }
     r.end_array();
@@ -8393,7 +8171,6 @@ bool do_get_ai_evaluations(const char* params_json, std::string* out) {
         uintptr_t td;
         int32_t mil;
         int32_t realm_size;
-        bool at_war;
         const char* relation;
         int64_t dsq;   // squared capital-centroid distance; <0 = unresolved
     };
@@ -8434,14 +8211,6 @@ bool do_get_ai_evaluations(const char* params_json, std::string* out) {
                 return true; // out of diplomatic range → not a neighbor
         }
 
-        // Is at war (from diplomatic data war list count)
-        uintptr_t their_diplo = safe_read<uintptr_t>(their_addr + ck3::character::DIPLOMATIC_DATA);
-        bool their_at_war = false;
-        if (their_diplo && is_mapped(their_diplo)) {
-            int32_t wc = safe_read<int32_t>(their_diplo + ck3::diplomatic_data::WAR_LIST_COUNT);
-            their_at_war = (wc > 0 && wc < 100);
-        }
-
         // Relationship type: vassal, liege, or other
         uint32_t their_liege = get_liege_id_from_addr(their_addr);
         const char* relation = "other";
@@ -8450,7 +8219,7 @@ bool do_get_ai_evaluations(const char* params_json, std::string* out) {
 
         ruler_candidates.push_back({
             info.id & 0xFFFFFF, info.raw_ptr, their_addr, td,
-            their_mil, their_rsz, their_at_war, relation, dsq
+            their_mil, their_rsz, relation, dsq
         });
         return ruler_candidates.size() < 500; // safety cap
     });
@@ -8487,7 +8256,6 @@ bool do_get_ai_evaluations(const char* params_json, std::string* out) {
         double power_ratio = static_cast<double>(rc.mil) / our_mil;
         r.key("power_ratio"); r.value_float(power_ratio);
 
-        r.key("is_at_war"); r.value_bool(rc.at_war);
         r.key("relation"); r.value_string(rc.relation);
         if (rc.dsq >= 0) {
             // Euclidean capital-centroid distance in map pixels (sqrt of dsq).
@@ -8505,28 +8273,17 @@ bool do_get_ai_evaluations(const char* params_json, std::string* out) {
         : "FALLBACK: origin capital unresolved; ranked by military strength");
 
     // -------------------------------------------------------------------------
-    // 7. Diplomatic summary: alliance count, truce count, war counts
+    // 7. Diplomatic summary: war counts, legitimacy (his truces are query_relations')
     // -------------------------------------------------------------------------
     r.key("diplomacy"); r.begin_object();
 
-    // War participation counts from core_data
-    uint16_t wars_atk = safe_read<uint16_t>(core_data + ck3::core_data::WAR_ATK_COUNT);
-    uint16_t wars_def = safe_read<uint16_t>(core_data + ck3::core_data::WAR_DEF_COUNT);
+    // The wars above, by his side. The record's own two counters (core_data::WARS_ENTERED_ATK) only ever go up.
     r.key("wars_as_attacker"); r.value_int(wars_atk);
-    r.key("wars_as_defender"); r.value_int(wars_def);
+    r.key("wars_as_defender"); r.value_int(war_count - wars_atk);
 
-    // Truce count from diplomatic data
-    if (diplo_data) {  // already is_mapped() at function head
-        int32_t truce_count = safe_read<int32_t>(diplo_data + ck3::diplomatic_data::TRUCE_LIST_COUNT);
-        if (truce_count < 0 || truce_count > 500) truce_count = 0;
-        r.key("truce_count"); r.value_int(truce_count);
-
-        r.key("legitimacy"); r.value_float(
-            static_cast<double>(safe_read<int64_t>(diplo_data + ck3::diplomatic_data::LEGITIMACY)) / 100000.0);
-    } else {
-        r.key("truce_count"); r.value_int(0);
-        r.key("legitimacy"); r.value_float(0.0);
-    }
+    // -1 stands for none: his government has no legitimacy. A ruler the game keeps no such record for has none either.
+    const int64_t legitimacy = diplo_data ? safe_read<int64_t>(diplo_data + ck3::diplomatic_data::LEGITIMACY) : -1;
+    if (legitimacy >= 0) { r.key("legitimacy"); r.value_float(static_cast<double>(legitimacy) / 100000.0); }
 
     // Vassal counts from title_realm
     if (title_data) {  // already is_mapped() at function head
@@ -8539,8 +8296,9 @@ bool do_get_ai_evaluations(const char* params_json, std::string* out) {
         r.key("vassal_limit"); r.value_int(vassal_limit);
 
         int32_t held_titles = safe_read<int32_t>(title_data + ck3::title_realm::TITLE_ARRAY_COUNT);
-        if (held_titles < 0 || held_titles > 500) held_titles = 0;
-        r.key("held_title_count"); r.value_int(held_titles);
+        r.key("held_title_count");
+        if (held_titles < 0 || held_titles > 5000) { r.value_null(); read_gaps::unread("the held titles"); }
+        else r.value_int(held_titles);
 
         int32_t realm_tier = safe_read<int32_t>(title_data + ck3::title_realm::TIER);
         r.key("realm_tier"); r.value_int(realm_tier);
@@ -8552,13 +8310,11 @@ bool do_get_ai_evaluations(const char* params_json, std::string* out) {
     // 8. Claims count (claims at core_data+0x1E8, not char+0x170)
     // -------------------------------------------------------------------------
     {
-        int32_t claim_count = 0;
         // core_data was already is_mapped()-validated at the function head.
-        if (core_data) {
-            claim_count = safe_read<int32_t>(core_data + ck3::core_data::CLAIMS_ARRAY + pdx_array::COUNT);
-            if (claim_count < 0 || claim_count > 500) claim_count = 0;
-        }
-        r.key("claim_count"); r.value_int(claim_count);
+        const int32_t claim_count = safe_read<int32_t>(core_data + ck3::core_data::CLAIMS_ARRAY + pdx_array::COUNT);
+        r.key("claim_count");
+        if (claim_count < 0 || claim_count > 5000) { r.value_null(); read_gaps::unread("the claims"); }
+        else r.value_int(claim_count);
     }
 
     // -------------------------------------------------------------------------
@@ -8740,7 +8496,7 @@ bool dv_eval_block(uintptr_t trigger_block, uintptr_t scope_ctx, bool* crashed) 
 // the destructor (the row then says so; it is not a requirement-less "no").
 bool dv_extract_failure_key(uintptr_t trigger_block, uintptr_t scope_ctx,
                             char* out_key, size_t out_size,
-                            bool* dtor_unwitnessed = nullptr) {
+                            bool* dtor_unwitnessed = nullptr, bool* faulted = nullptr) {
     if (!out_key || out_size == 0) return false;
     out_key[0] = '\0';
 
@@ -8776,6 +8532,7 @@ bool dv_extract_failure_key(uintptr_t trigger_block, uintptr_t scope_ctx,
     if (sig != 0) {
         g_in_protected_region = false;
         watchdog_disarm();
+        if (faulted) *faulted = true;
         return false;
     }
     try {
@@ -8795,6 +8552,8 @@ bool dv_extract_failure_key(uintptr_t trigger_block, uintptr_t scope_ctx,
         sig = sigsetjmp(g_recovery_point, 1);
         if (sig == 0) {
             try { fn_destroy(record); operator delete(record); } catch (...) {}
+        } else if (faulted) {
+            *faulted = true;
         }
         g_in_protected_region = false;
         watchdog_disarm();
@@ -8816,17 +8575,18 @@ bool dv_extract_failure_key(uintptr_t trigger_block, uintptr_t scope_ctx,
 // would need the full CScriptedCost eval path + RNG). Conventional CK3 cost
 // ordering is slot0=gold, slot1=prestige, slot2=piety (MEDIUM confidence — see
 // re_decision_trigger_tree.md open question on slot→resource mapping).
-struct DvCost { bool has_gold, has_prestige, has_piety; double gold, prestige, piety; };
+// A slot with parts and no literal default is a price given by a formula: `unread` names its resource.
+struct DvCost { bool has_gold, has_prestige, has_piety; double gold, prestige, piety; std::vector<const char*> unread; };
 
 DvCost dv_read_cost(uintptr_t decision) {
-    DvCost c = {false,false,false,0,0,0};
+    DvCost c = {false,false,false,0,0,0,{}};
     // Prefer the primary CScriptedCost at +0x1628; fall back to +0xb78.
     uintptr_t cost_obj = decision + ck3::decision_type::CAN_TAKE_PRIMARY;
     // IS_EMPTY (FUN_06a8f650) returns true when all 10 slots have count==0.
     auto is_empty = reinterpret_cast<bool(*)(uintptr_t)>(
         g_base_addr + ck3::trigger_eval_funcs::IS_EMPTY);
     volatile bool primary_empty = true;
-    if (is_mapped(reinterpret_cast<uintptr_t>(is_empty))) {
+    if ((bridge::is_mapped)(reinterpret_cast<uintptr_t>(is_empty))) {   // the plain question: without it the same test is made below, nothing is unread
         watchdog_arm(2);
         g_in_protected_region = true;
         int sig = sigsetjmp(g_recovery_point, 1);
@@ -8835,23 +8595,35 @@ DvCost dv_read_cost(uintptr_t decision) {
         } else { primary_empty = true; }
         g_in_protected_region = false;
         watchdog_disarm();
+    } else {   // a build with no address for it: the function's own test, no part in any of the ten
+        for (int i = 0; i < 10 && primary_empty; ++i)
+            primary_empty = safe_read<uint32_t>(cost_obj + ck3::scripted_cost::SLOT_BASE + i * ck3::scripted_cost::SLOT_STRIDE
+                                                + ck3::scripted_cost::SLOT_COUNT) == 0;
     }
     if (primary_empty) cost_obj = decision + ck3::decision_type::CAN_TAKE_FALLBACK;
 
-    auto slot_static = [&](int idx, bool& has, double& val) {
+    auto slot_static = [&](int idx, const char* what, bool& has, double& val) {
         uintptr_t slot = cost_obj + ck3::scripted_cost::SLOT_BASE
                          + static_cast<uintptr_t>(idx) * ck3::scripted_cost::SLOT_STRIDE;
         uint32_t cnt = safe_read<uint32_t>(slot + ck3::scripted_cost::SLOT_COUNT);
         if (cnt == 0) return;
         int64_t def = safe_read<int64_t>(slot + ck3::scripted_cost::SLOT_DEFAULT);
-        if (def == 0) return;
+        if (def == 0) { c.unread.push_back(what); return; }
         has = true;
         val = static_cast<double>(def) / 100000.0;
     };
-    slot_static(0, c.has_gold, c.gold);
-    slot_static(1, c.has_prestige, c.prestige);
-    slot_static(2, c.has_piety, c.piety);
+    slot_static(0, "gold", c.has_gold, c.gold);
+    slot_static(1, "prestige", c.has_prestige, c.prestige);
+    slot_static(2, "piety", c.has_piety, c.piety);
     return c;
+}
+
+// The resources whose price is a formula, not read here: such a price is not "free".
+static void dv_emit_unread_cost(ResponseBuilder& rb, const DvCost& c) {
+    if (c.unread.empty()) return;
+    rb.key("cost_not_read"); rb.begin_array();
+    for (const char* w : c.unread) rb.value_string(w);
+    rb.end_array();
 }
 
 // Emit one decision object into rb. When valid_only, returns false (caller
@@ -8862,17 +8634,19 @@ struct DvFields {
     // refused "Does not fulfill ai_potential" both times: the seat's take runs AI_TRY_DECISION_CORE, which checks
     // the decision's ai_potential (decision_type::AI_POTENTIAL) before it posts; evaluated for an available decision
     bool ai_potential, ai_potential_read;
+    bool key_faulted;        // the game faulted while it wrote out why (recovered): yes and no above stand, the reason is not had
     bool dtor_unwitnessed;   // a failure key was refused: diag dtor not witnessed (diag_dtor.h)
     char fail_valid[96];
     char fail_cost[96];
 };
 
-void dv_evaluate(uintptr_t decision, uintptr_t scope_ctx, DvFields& f) {
+void dv_evaluate(uintptr_t decision, uintptr_t scope_ctx, DvFields& f, bool as_player) {
     f.shown = f.valid = f.cost_ok = f.available = false;
     f.eval_error = false;
     f.ai_potential = true;
     f.ai_potential_read = false;
     f.dtor_unwitnessed = false;
+    f.key_faulted = false;
     f.fail_valid[0] = '\0';
     f.fail_cost[0]  = '\0';
 
@@ -8886,18 +8660,18 @@ void dv_evaluate(uintptr_t decision, uintptr_t scope_ctx, DvFields& f) {
     // (decision_eval_plan.h: it faulted 3x on not-shown candidates).
     if (bridge::decision_eval::extract_failure_key(f.shown, f.valid)) {
         dv_extract_failure_key(decision + ck3::decision_type::IS_VALID, scope_ctx,
-                               f.fail_valid, sizeof(f.fail_valid), &f.dtor_unwitnessed);
+                               f.fail_valid, sizeof(f.fail_valid), &f.dtor_unwitnessed, &f.key_faulted);
     }
 
     f.cost_ok = dv_eval_block(decision + ck3::decision_type::COST_TRIGGER, scope_ctx, &crashed);
     if (crashed) { f.eval_error = true; return; }
     if (bridge::decision_eval::extract_failure_key(f.shown, f.cost_ok)) {
         dv_extract_failure_key(decision + ck3::decision_type::COST_TRIGGER, scope_ctx,
-                               f.fail_cost, sizeof(f.fail_cost), &f.dtor_unwitnessed);
+                               f.fail_cost, sizeof(f.fail_cost), &f.dtor_unwitnessed, &f.key_faulted);
     }
 
     f.available = f.shown && f.valid && f.cost_ok;
-    if (f.available) {
+    if (f.available && !as_player) {      // a player's own order asks no ai_potential (take_decision_as_played)
         // The check the seat's own take meets (AI_TRY_DECISION_CORE: "Does not fulfill ai_potential")
         f.ai_potential = dv_eval_block(decision + ck3::decision_type::AI_POTENTIAL, scope_ctx, &crashed);
         if (crashed) { f.eval_error = true; return; }
@@ -8950,6 +8724,10 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
                                           const std::vector<uint32_t>& req_hashes,
                                           const std::vector<std::string>& req_names) {
     const bool list_mode = (!req_hashes.empty() || !req_names.empty());
+    // The seat's ruler is asked as a played one, as his taking of it will be. Declared before every sigsetjmp below.
+    const uint32_t seat = act_as_played_ready(false) ? seat_ruler(char_id) : 0;
+    played::PlayedScope as_played(seat ? seat : played::scope_state().actor);
+    played::BridgeCall call(seat ? played::Where::Act : played::where_state());
     load_decision_skip();   // promotes any stranded in-flight culprit from a prior freeze
     g_in_protected_region = true;
     if (sigsetjmp(g_recovery_point, 1) != 0) {
@@ -8988,32 +8766,6 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
         }
     }
 
-    // Build the character scope once (BUILD_SCOPES writes a {type,id} struct
-    // into our buffer). Reused for every decision.
-    alignas(8) uint8_t scope_buf[64] = {};
-    {
-        auto build_scopes = reinterpret_cast<void(*)(void*, void*)>(
-            g_base_addr + ck3::decision_funcs::BUILD_SCOPES);
-        if (!is_mapped(reinterpret_cast<uintptr_t>(build_scopes))) {
-            ResponseBuilder e; e.begin_object();
-            e.key("error"); e.value_string("build_scopes_not_mapped"); e.end_object();
-            return e.take();
-        }
-        watchdog_arm(2);
-        g_in_protected_region = true;
-        int sig = sigsetjmp(g_recovery_point, 1);
-        if (sig != 0) {
-            g_in_protected_region = false; watchdog_disarm();
-            ResponseBuilder e; e.begin_object();
-            e.key("error"); e.value_string("build_scopes_crashed"); e.end_object();
-            return e.take();
-        }
-        try { build_scopes(scope_buf, character); } catch (...) {}
-        g_in_protected_region = false;
-        watchdog_disarm();
-    }
-    uintptr_t scope_ctx = reinterpret_cast<uintptr_t>(scope_buf);
-
     // Arm the fake RNG scope around the whole eval loop (trigger leaves advance
     // the RNG; null RandomScopeManager+0x20 on this thread would null-deref).
     // Scope latch. This one is a READ — discover(decisions) — so it
@@ -9031,6 +8783,27 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
         return e.take();
     }
 
+    // The character's scope, made once by the game and used for every decision (character_scope.h).
+    bridge::CharacterScope scope;
+    if (!bridge::CharacterScope::scope_can_be_made(g_base_addr, [](uintptr_t p) { return is_mapped(p); })) {
+        ResponseBuilder e; e.begin_object();
+        e.key("error"); e.value_string("character_scope_not_available"); e.end_object();
+        return e.take();
+    }
+    const uint32_t full_id = safe_read<uint32_t>(cptr + ck3::character::ID);
+    watchdog_arm(2);
+    g_in_protected_region = true;
+    if (sigsetjmp(g_recovery_point, 1) != 0) {
+        g_in_protected_region = false; watchdog_disarm();
+        ResponseBuilder e; e.begin_object();
+        e.key("error"); e.value_string("character_scope_crashed"); e.end_object();
+        return e.take();
+    }
+    make_character_scope(scope, g_base_addr, character, full_id);
+    g_in_protected_region = false;
+    watchdog_disarm();
+    const uintptr_t scope_ctx = scope.ptr();
+
     uint64_t saved_rng = 0;
     volatile bool rng_armed = arm_fake_random_scope(&saved_rng);  // read after the per-decision longjmp loop
 
@@ -9043,6 +8816,7 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
         rb.key("piety");    rb.value_float(cur_piety);
         rb.key("prestige"); rb.value_float(cur_prestige);
     rb.end_object();
+    if (acts_reopened()) { rb.key("as_played"); rb.value_bool(seat != 0); }
     rb.key("cost_mapping_confidence"); rb.value_string("medium");
     rb.key("decisions");
     rb.begin_array();
@@ -9050,7 +8824,7 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
     // volatile: these accumulate across the per-decision sigsetjmp/longjmp —
     // non-volatile locals modified between sigsetjmp and longjmp are indeterminate.
     volatile int emitted = 0;
-    volatile int eval_errors = 0;
+    volatile int eval_errors = 0, key_faults = 0;
     volatile int considered = 0;
     auto t_start = std::chrono::steady_clock::now();
     // Time budget: this runs on the game thread holding the session mutex, so it
@@ -9087,8 +8861,8 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
                 // (bounded → fast + freeze-safe). Match by name-hash or by decision key name.
                 // The decision's own key, read BEFORE any engine eval (a
                 // safe read of the DB object), so a row whose eval faults or is
-                // skip-listed still names the decision asked for. The hash-only
-                // table (resolve_decision_name) knows a handful of decisions;
+                // skip-listed still names the decision asked for. The table of
+                // names by hash (resolve_decision_name) stands in where it does not read.
                 // The visit_local_shrine_decision faulted, was emitted
                 // with a hash and no name, and the reader could not match it.
                 std::string key_name;
@@ -9141,6 +8915,7 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
                     if (sc.has_prestige) { rb.key("prestige"); rb.value_float(sc.prestige); }
                     if (sc.has_piety)    { rb.key("piety");    rb.value_float(sc.piety); }
                     rb.end_object();
+                    dv_emit_unread_cost(rb, sc);
                     rb.end_object();
                     emitted++; eval_errors++;
                     continue;
@@ -9168,7 +8943,7 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
                     watchdog_arm(2);
                     g_in_protected_region = true;
                     if (sigsetjmp(g_recovery_point, 1) == 0) {
-                        dv_evaluate(obj, scope_ctx, f);
+                        dv_evaluate(obj, scope_ctx, f, seat != 0);
                         eval_done = true;
                     }
                     g_in_protected_region = false;
@@ -9207,7 +8982,12 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
                 if (cost.has_gold     && cur_gold     < cost.gold)     afford_ok = false;
                 if (cost.has_prestige && cur_prestige < cost.prestige) afford_ok = false;
                 if (cost.has_piety    && cur_piety    < cost.piety)    afford_ok = false;
-                bool available = f.available && afford_ok && f.ai_potential;
+                // One whose script asks who runs its ruler is refused unless he can be asked as a played one
+                const auto needs = played::decision_needs(key_name);
+                const bool can_ask = !acts_reopened() || needs == played::Needs::Nothing ||
+                                     (seat && act_as_played_ready(needs == played::Needs::PlayedLater));
+                key_faults = key_faults + (f.key_faulted ? 1 : 0);
+                bool available = f.available && afford_ok && f.ai_potential && can_ask;
 
                 if (valid_only && !available) continue;
 
@@ -9228,18 +9008,25 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
                     rb.key("shown");     rb.value_bool(f.shown);
                     rb.key("valid");     rb.value_bool(f.valid);
                     rb.key("cost_ok");   rb.value_bool(f.cost_ok);
-                    rb.key("afford_ok"); rb.value_bool(afford_ok);
+                    rb.key("afford_ok");
+                    if (afford_ok && !cost.unread.empty()) rb.value_null();   // a price is unread: no verdict
+                    else rb.value_bool(afford_ok);
                     rb.key("available"); rb.value_bool(available);
                     if (f.ai_potential_read) { rb.key("ai_potential"); rb.value_bool(f.ai_potential); }
+                    if (const char* ch = decision_choice(reinterpret_cast<uintptr_t>(obj)); ch && *ch) {
+                        rb.key("choice"); rb.value_string(ch);
+                    }
 
                     rb.key("failures"); rb.begin_array();
                     if (!f.valid && f.fail_valid[0]) rb.value_string(f.fail_valid);
                     if (!f.cost_ok && f.fail_cost[0]) rb.value_string(f.fail_cost);
                     if (!afford_ok) rb.value_string("cannot_afford_decision");
+                    if (!can_ask) rb.value_string("asked_as_played_unavailable");
                     if (f.ai_potential_read && !f.ai_potential) rb.value_string("ai_potential_not_met");
                     rb.end_array();
                     // integration: a failed block whose key could not be read because
                     // the diag dtor was not witnessed (diag_dtor.h) says so on the row.
+                    if (acts_reopened() && f.key_faulted) { rb.key("failure_key_faulted"); rb.value_bool(true); }
                     if (f.dtor_unwitnessed) {
                         rb.key("failure_key_unwitnessed"); rb.value_bool(true);
                     }
@@ -9250,6 +9037,7 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
                     if (cost.has_prestige) { rb.key("prestige"); rb.value_float(cost.prestige); }
                     if (cost.has_piety)    { rb.key("piety");    rb.value_float(cost.piety); }
                     rb.end_object();
+                    dv_emit_unread_cost(rb, cost);
                 }
                 rb.end_object();
                 emitted++;
@@ -9257,6 +9045,11 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
         }
     }
 
+    watchdog_arm(2);
+    g_in_protected_region = true;
+    if (sigsetjmp(g_recovery_point, 1) == 0) { unmake_character_scope(scope, g_base_addr); }
+    g_in_protected_region = false;
+    watchdog_disarm();
     if (rng_armed) restore_fake_random_scope(saved_rng);
 
     rb.end_array();
@@ -9265,6 +9058,7 @@ std::string enumerate_decisions_annotated(uint32_t char_id, bool valid_only,
     rb.key("partial"); rb.value_bool(budget_hit);
     rb.key("budget_ms"); rb.value_int(kGameThreadEvalBudgetMs);
     rb.key("eval_errors"); rb.value_int(eval_errors);
+    if (acts_reopened()) { rb.key("failure_key_faults"); rb.value_int(key_faults); }
     rb.key("valid_only"); rb.value_bool(valid_only);
     if (list_mode) {
         // Requested decisions no DB entry matched. With partial:true the
@@ -9292,9 +9086,13 @@ void process_decision_eval_query() {  // GAME thread (drain_and_execute_intents)
     if (!g_decision_eval_query.state.compare_exchange_strong(
             expected, 4, std::memory_order_acq_rel)) return;
     try {
-        g_decision_eval_query.result_json = enumerate_decisions_annotated(
-            g_decision_eval_query.char_id, g_decision_eval_query.valid_only,
-            g_decision_eval_query.req_hashes, g_decision_eval_query.req_names);
+        {
+            // Read on this thread, so named here, and before the waiting thread may take the reply
+            read_gaps::Scope gaps(&g_decision_eval_query.result_json);
+            g_decision_eval_query.result_json = enumerate_decisions_annotated(
+                g_decision_eval_query.char_id, g_decision_eval_query.valid_only,
+                g_decision_eval_query.req_hashes, g_decision_eval_query.req_names);
+        }
         g_decision_eval_query.state.store(2, std::memory_order_release);
     } catch (...) {
         snprintf(g_decision_eval_query.error, sizeof(g_decision_eval_query.error),
@@ -9425,69 +9223,10 @@ std::string enumerate_decisions() {
 }
 
 // =============================================================================
-// Engine-source truce partner enumeration.
-//
-// The verify-round3 live probe caught do_query_relations returning truces:[]
-// for a live scripted truce that the ENGINE pair-probe sees and enforces
-// (query_cb_validity_strict target_state.in_truce:true via GET_TRUCE_LIST, plus
-// per-CB in_truce=1 culls in the bridge log) — the CDiplomaticRelation walk
-// below is NOT the list the engine consults. This helper enumerates the SAME
-// engine source the strict CB validator uses: GET_TRUCE_LIST(char) returns the
-// genuine truce list (Ghidra-named "GetTruceList"; CDynArray, data ptr at +0x0,
-// count at +0xC, 8-byte CCharacter* entries, sorted) — the exact list
-// probe_alliance_truce() SIMD-searches for its in_truce verdict.
-//
-// Returns true when the engine list was READ (out_ids filled — possibly empty,
-// an empty list is a valid answer); false when the probe could not run (getter
-// unmapped / list unmapped / fault), so the caller can surface a typed
-// engine_truce_probe:"unavailable" instead of silently reporting no truces.
-// Same sigsetjmp + g_in_protected_region posture as probe_alliance_truce;
-// bounded to 200 partners.
-static bool collect_engine_truce_partners(void* character,
-                                          std::vector<uint32_t>& out_ids) {
-    out_ids.clear();
-    if (!character || is_sentinel(character)) return false;
-    auto get_truce_list = reinterpret_cast<uintptr_t(*)(void*)>(
-        bridge::game_fn(ck3::funcs::GET_TRUCE_LIST));
-    if (!is_mapped(reinterpret_cast<uintptr_t>(get_truce_list))) return false;
-    volatile bool ok_v = false;
-    int sig = sigsetjmp(g_recovery_point, 1);
-    if (sig == 0) {
-        g_in_protected_region = true;
-        uintptr_t tlist = get_truce_list(character);
-        if (tlist && is_mapped(tlist)) {
-            uintptr_t b = safe_read<uintptr_t>(tlist + 0);
-            int32_t n = safe_read<int32_t>(tlist + pdx_array::COUNT);
-            if (n >= 0 && n < 200) {
-                ok_v = true;  // a valid (possibly empty) engine read
-                if (b && is_mapped(b) && n > 0) {
-                    for (int32_t i = 0; i < n; i++) {
-                        uintptr_t partner = safe_read<uintptr_t>(b + (size_t)i * 8);
-                        if (!partner || !is_mapped(partner)) continue;
-                        void* pc = reinterpret_cast<void*>(partner);
-                        if (is_sentinel(pc)) continue;
-                        uint32_t pid = char_get_id(pc) & 0xFFFFFF;
-                        if (pid) out_ids.push_back(pid);
-                    }
-                }
-            }
-        }
-        g_in_protected_region = false;
-    } else {
-        g_in_protected_region = false;  // fault → typed "unavailable" upstream
-        out_ids.clear();
-        return false;
-    }
-    return ok_v;
-}
-
-// =============================================================================
 // query_relations — truces, alliances, hooks for a character
-// Pure memory reads + the GET_TRUCE_LIST engine getter (same posture as the
-// strict CB validator's probe_alliance_truce). Returns:
+// Pure memory reads. Returns:
 //   truces[]: {target_id, source, end_date/end_date_raw when reachable,
 //              reason/war_name on relation-walk entries}
-//   engine_truce_count, engine_truce_probe ("ok" | "unavailable")
 //   alliances[]: {ally_id, reason_count, reasons: [{through_char_1, through_char_2}]}
 //   alliance_count, truce_count
 //   hooks_note: string explaining hook data is unavailable from memory reads
@@ -9524,12 +9263,7 @@ bool do_query_relations(const char* params_json, std::string* out) {
     // Every truce of this character, from its CDiplomaticRelation slots (the
     // relation array below, truce_read.h): `truces` = his own one-way truces (he cannot attack
     // target_id until end_date: has_truce = target), `truces_on_him` = the other side's (they
-    // cannot attack him). The engine list (GetTruceList, char+0x1C0+0x6A0, character
-    // pointers) is kept as `engine_list_ids` only: its membership is not the has_truce rule
-    // (a seated game: 14492 absent while the game refused the declaration for has_truce).
-    std::vector<uint32_t> engine_truce_ids;
-    const bool engine_probe_ok =
-        collect_engine_truce_partners(character, engine_truce_ids);
+    // cannot attack him).
     int truce_count = 0, truce_on_count = 0;
     std::string on_him;   // the second array, built beside the first
     {
@@ -9539,14 +9273,14 @@ bool do_query_relations(const char* params_json, std::string* out) {
         uintptr_t core = safe_read<uintptr_t>(c + ck3::character::REALM_DATA);
         uintptr_t arr = (core && is_mapped(core)) ? safe_read<uintptr_t>(core + ck3::relation_list::ARRAY) : 0;
         int32_t n = (core && is_mapped(core)) ? safe_read<int32_t>(core + ck3::relation_list::COUNT) : 0;
-        if (n < 0 || n > 5000 || !arr || !is_mapped(arr)) n = 0;
+        n = read_gaps::list(is_mapped(arr), n, 5000, "the truces");
         const int32_t sentinel = safe_read_offset<int32_t>(ck3::globals::TRUCE_SENTINEL_DATE);
         namespace dr = ck3::diplomatic_relation;
         for (int32_t i = 0; i < n; i++) {
             const uintptr_t e = arr + static_cast<uintptr_t>(i) * ck3::relation_list::ENTRY_STRIDE;
             const uint32_t other = safe_read<uint32_t>(e + ck3::relation_list::ENTRY_CHAR) & 0xFFFFFF;
             const uintptr_t rel = safe_read<uintptr_t>(e + ck3::relation_list::ENTRY_REL);
-            if (!other || !rel || !is_mapped(rel)) continue;
+            if (!other || !rel || !is_mapped(rel)) { read_gaps::unread("the truces"); continue; }
             const uint32_t lo = safe_read<uint32_t>(rel + dr::CHAR_ID_LOW), hi = safe_read<uint32_t>(rel + dr::CHAR_ID_HIGH);
             const int32_t ea = safe_read<int32_t>(rel + dr::TRUCE_EXPIRY_A), ra = safe_read<int32_t>(rel + dr::TRUCE_REASON_TYPE_A);
             const int32_t eb = safe_read<int32_t>(rel + dr::TRUCE_EXPIRY_B), rb = safe_read<int32_t>(rel + dr::TRUCE_REASON_TYPE_B);
@@ -9563,7 +9297,8 @@ bool do_query_relations(const char* params_json, std::string* out) {
                 w.key("end_date_raw"); w.value_int(sl.expiry);
                 w.key("result_code"); w.value_int(sl.result);
                 const bool low = (lo & 0xFFFFFF) == who;
-                std::string war = ad_read_std_string(rel + (low ? dr::TRUCE_REASON_STR_A : dr::TRUCE_REASON_STR_B));
+                std::string war = clean_engine_text(   // the rendered name, as words
+                    ad_read_std_string(rel + (low ? dr::TRUCE_REASON_STR_A : dr::TRUCE_REASON_STR_B)));
                 if (!war.empty()) { w.key("war_name"); w.value_string(war.c_str(), war.size()); }
                 w.key("source"); w.value_string("relation_slot");
                 w.end_object();
@@ -9577,11 +9312,6 @@ bool do_query_relations(const char* params_json, std::string* out) {
     r.key("truces_on_him"); r.value_raw(on_him);
     r.key("truce_count"); r.value_int(truce_count);
     r.key("truce_on_him_count"); r.value_int(truce_on_count);
-    r.key("engine_list_ids"); r.begin_array();
-    for (uint32_t pid : engine_truce_ids) r.value_uint(pid);
-    r.end_array();
-    r.key("engine_truce_probe");
-    r.value_string(engine_probe_ok ? "ok" : "unavailable");
 
     // ---- 2. Alliances (from core_data+0x20 relation container) ----
     r.key("alliances"); r.begin_array();
@@ -9591,18 +9321,18 @@ bool do_query_relations(const char* params_json, std::string* out) {
         if (core_data && (core_data && is_mapped(core_data))) {
             uintptr_t rel_arr = safe_read<uintptr_t>(core_data + ck3::relation_container::ARRAY_PTR);
             int32_t rel_count = safe_read<int32_t>(core_data + ck3::relation_container::COUNT);
-            if (rel_count < 0 || rel_count > 500) rel_count = 0;
+            rel_count = read_gaps::count(rel_count, 5000, "the relations");
 
             if (rel_arr && (rel_arr && is_mapped(rel_arr)) && rel_count > 0) {
                 for (int32_t i = 0; i < rel_count; i++) {
                     uintptr_t entry_base = rel_arr + i * ck3::relation_container::ENTRY_STRIDE;
                     uint32_t other_id = safe_read<uint32_t>(entry_base + ck3::relation_container::ENTRY_KEY) & 0xFFFFFF;
                     uintptr_t rel_ptr = safe_read<uintptr_t>(entry_base + ck3::relation_container::ENTRY_PTR);
-                    if (!rel_ptr || (!rel_ptr || !is_mapped(rel_ptr))) continue;
+                    if (!rel_ptr || !is_mapped(rel_ptr)) { read_gaps::unread("the alliances"); continue; }
 
                     // Check if this relation has an active alliance
                     int32_t reason_count = safe_read<int32_t>(rel_ptr + ck3::alliance::REASON_COUNT);
-                    if (reason_count <= 0 || reason_count > 20) continue;
+                    if (read_gaps::count(reason_count, 20, "the alliances") <= 0) continue;
 
                     // Check "alliance broken" flag
                     uint8_t broken = safe_read<uint8_t>(rel_ptr + ck3::alliance::BROKEN_FLAG);
@@ -9616,7 +9346,7 @@ bool do_query_relations(const char* params_json, std::string* out) {
                     r.key("reasons"); r.begin_array();
                     uintptr_t reason_arr = safe_read<uintptr_t>(rel_ptr + ck3::alliance::REASON_ARRAY);
                     if (reason_arr && (reason_arr && is_mapped(reason_arr))) {
-                        for (int32_t j = 0; j < reason_count && j < 10; j++) {
+                        for (int32_t j = 0; j < reason_count; j++) {
                             uintptr_t re = reason_arr + j * ck3::alliance::REASON_ENTRY_SIZE;
                             uint32_t through1 = safe_read<uint32_t>(re + ck3::alliance::REASON_CHAR_REF_1) & 0xFFFFFF;
                             uint32_t through2 = safe_read<uint32_t>(re + ck3::alliance::REASON_CHAR_REF_2) & 0xFFFFFF;
@@ -9679,21 +9409,42 @@ bool do_query_hooks(const char* params_json, std::string* out) {
         ck3::game_date::format_raw(raw_date, buf, bufsz);
     };
 
+    // When it ends, and from when a used strong or perpetual hook can be used again: the two
+    // dates the window writes (hook_dates.h).
+    auto emit_hook_dates = [&](uintptr_t hook) {
+        const auto d = bridge::hook_dates::of(
+            safe_read<int32_t>(hook + ck3::active_hook::EXPIRY_DATE),
+            safe_read<int32_t>(hook + ck3::active_hook::USABLE_AGAIN_DATE), current_date_raw);
+        char date_buf[32];
+        if (d.ends) {
+            r.key("expiry_date_raw"); r.value_int(d.ends_on);
+            format_date(d.ends_on, date_buf, sizeof(date_buf));
+            r.key("expiry_date"); r.value_string(date_buf);
+        }
+        if (d.cooling) {
+            format_date(d.usable_after, date_buf, sizeof(date_buf));
+            r.key("usable_again_after"); r.value_string(date_buf);
+        }
+    };
+
     r.key("hooks"); r.begin_array();
     int hook_count = 0;
+    int unread = 0;                 // relations or hooks stepped over: the reply says so, never "no hook"
 
     uintptr_t core_data = safe_read<uintptr_t>(c + ck3::character::REALM_DATA);
+    if (core_data && !is_mapped(core_data)) unread++;
     if (core_data && (core_data && is_mapped(core_data))) {
         uintptr_t rel_arr = safe_read<uintptr_t>(core_data + ck3::relation_container::ARRAY_PTR);
         int32_t rel_count = safe_read<int32_t>(core_data + ck3::relation_container::COUNT);
-        if (rel_count < 0 || rel_count > 500) rel_count = 0;
+        if (rel_count < 0 || rel_count > 5000) { rel_count = 0; unread++; }
+        if (rel_count > 0 && (!rel_arr || !is_mapped(rel_arr))) unread++;
 
         if (rel_arr && (rel_arr && is_mapped(rel_arr)) && rel_count > 0) {
             for (int32_t i = 0; i < rel_count; i++) {
                 uintptr_t entry_base = rel_arr + i * ck3::relation_container::ENTRY_STRIDE;
                 uint32_t other_id = safe_read<uint32_t>(entry_base + ck3::relation_container::ENTRY_KEY) & 0xFFFFFF;
                 uintptr_t rel_ptr = safe_read<uintptr_t>(entry_base + ck3::relation_container::ENTRY_PTR);
-                if (!rel_ptr || (!rel_ptr || !is_mapped(rel_ptr))) continue;
+                if (!rel_ptr || !is_mapped(rel_ptr)) { if (rel_ptr) unread++; continue; }
 
                 // Determine which side we are: charA (CHAR_ID_LOW) or charB (CHAR_ID_HIGH)
                 uint32_t char_a_id = safe_read<uint32_t>(rel_ptr + ck3::diplomatic_relation::CHAR_ID_LOW) & 0xFFFFFF;
@@ -9713,6 +9464,7 @@ bool do_query_hooks(const char* params_json, std::string* out) {
                     (i_am_a ? ck3::diplomatic_relation::HOOK_PTR_B
                             : ck3::diplomatic_relation::HOOK_PTR_A));
 
+                if ((my_hook_ptr && !is_mapped(my_hook_ptr)) || (their_hook_ptr && !is_mapped(their_hook_ptr))) unread++;
                 // Emit hook I hold on the other character
                 if (my_hook_ptr && (my_hook_ptr && is_mapped(my_hook_ptr))) {
                     uintptr_t hook_type_ptr = safe_read<uintptr_t>(my_hook_ptr + ck3::active_hook::HOOK_TYPE_PTR);
@@ -9721,10 +9473,10 @@ bool do_query_hooks(const char* params_json, std::string* out) {
                     if (hook_type_ptr && (hook_type_ptr && is_mapped(hook_type_ptr))) {
                         is_strong = safe_read<uint8_t>(hook_type_ptr + ck3::hook_type::IS_STRONG) != 0;
                         is_perpetual = safe_read<uint8_t>(hook_type_ptr + ck3::hook_type::IS_PERPETUAL) != 0;
+                    } else {
+                        unread++;
                     }
 
-                    int64_t expiry_raw = safe_read<int64_t>(my_hook_ptr + ck3::active_hook::EXPIRY_DATE);
-                    int64_t end_raw = safe_read<int64_t>(my_hook_ptr + ck3::active_hook::END_DATE);
                     uint32_t secret_ref = safe_read<uint32_t>(my_hook_ptr + ck3::active_hook::BACKING_SECRET_REF);
 
                     r.begin_object();
@@ -9733,18 +9485,7 @@ bool do_query_hooks(const char* params_json, std::string* out) {
                     r.key("is_strong"); r.value_bool(is_strong);
                     r.key("is_perpetual"); r.value_bool(is_perpetual);
 
-                    if (expiry_raw > 0) {
-                        r.key("expiry_date_raw"); r.value_int(static_cast<int32_t>(expiry_raw));
-                        char date_buf[32];
-                        format_date(static_cast<int32_t>(expiry_raw), date_buf, sizeof(date_buf));
-                        r.key("expiry_date"); r.value_string(date_buf);
-                    }
-                    if (end_raw > 0) {
-                        r.key("end_date_raw"); r.value_int(static_cast<int32_t>(end_raw));
-                        char date_buf[32];
-                        format_date(static_cast<int32_t>(end_raw), date_buf, sizeof(date_buf));
-                        r.key("end_date"); r.value_string(date_buf);
-                    }
+                    emit_hook_dates(my_hook_ptr);
                     if (secret_ref != 0) {
                         r.key("backing_secret_ref"); r.value_uint(secret_ref & 0xFFFFFF);
                     }
@@ -9761,10 +9502,10 @@ bool do_query_hooks(const char* params_json, std::string* out) {
                     if (hook_type_ptr && (hook_type_ptr && is_mapped(hook_type_ptr))) {
                         is_strong = safe_read<uint8_t>(hook_type_ptr + ck3::hook_type::IS_STRONG) != 0;
                         is_perpetual = safe_read<uint8_t>(hook_type_ptr + ck3::hook_type::IS_PERPETUAL) != 0;
+                    } else {
+                        unread++;
                     }
 
-                    int64_t expiry_raw = safe_read<int64_t>(their_hook_ptr + ck3::active_hook::EXPIRY_DATE);
-                    int64_t end_raw = safe_read<int64_t>(their_hook_ptr + ck3::active_hook::END_DATE);
                     uint32_t secret_ref = safe_read<uint32_t>(their_hook_ptr + ck3::active_hook::BACKING_SECRET_REF);
 
                     r.begin_object();
@@ -9773,18 +9514,7 @@ bool do_query_hooks(const char* params_json, std::string* out) {
                     r.key("is_strong"); r.value_bool(is_strong);
                     r.key("is_perpetual"); r.value_bool(is_perpetual);
 
-                    if (expiry_raw > 0) {
-                        r.key("expiry_date_raw"); r.value_int(static_cast<int32_t>(expiry_raw));
-                        char date_buf[32];
-                        format_date(static_cast<int32_t>(expiry_raw), date_buf, sizeof(date_buf));
-                        r.key("expiry_date"); r.value_string(date_buf);
-                    }
-                    if (end_raw > 0) {
-                        r.key("end_date_raw"); r.value_int(static_cast<int32_t>(end_raw));
-                        char date_buf[32];
-                        format_date(static_cast<int32_t>(end_raw), date_buf, sizeof(date_buf));
-                        r.key("end_date"); r.value_string(date_buf);
-                    }
+                    emit_hook_dates(their_hook_ptr);
                     if (secret_ref != 0) {
                         r.key("backing_secret_ref"); r.value_uint(secret_ref & 0xFFFFFF);
                     }
@@ -9798,6 +9528,7 @@ bool do_query_hooks(const char* params_json, std::string* out) {
 
     r.end_array();
     r.key("hook_count"); r.value_int(hook_count);
+    if (unread > 0) { r.key("degraded"); r.value_bool(true); r.key("unread_relations"); r.value_int(unread); }
 
     if (current_date_raw > 0) {
         char date_buf[32];
@@ -9849,12 +9580,13 @@ bool do_query_available_cbs(const char* params_json, std::string* out) {
             if (!is_mapped_range(claims_base, 0x10)) goto claims_done;
             uintptr_t claims_data = safe_read<uintptr_t>(claims_base + 0x00);
             int32_t cc = safe_read<int32_t>(claims_base + pdx_array::COUNT);
-            if (cc < 0 || cc > 500) cc = 0;
+            cc = read_gaps::count(cc, 500, "the claims");
 
             if (claims_data && is_mapped(claims_data) && cc > 0) {
-                for (int32_t i = 0; i < cc && i < 50; i++) {
+                for (int32_t i = 0; i < cc; i++) {
+                    if (i >= 50) { read_gaps::cut("the claims", 50, cc); break; }
                     uintptr_t claim = claims_data + i * ck3::claim_entry::ENTRY_SIZE;
-                    if (!is_mapped_range(claim, ck3::claim_entry::ENTRY_SIZE)) continue;
+                    if (!is_mapped_range(claim, ck3::claim_entry::ENTRY_SIZE)) { read_gaps::unread("the claims"); continue; }
                     uint32_t title_ref = safe_read<uint32_t>(claim + ck3::claim_entry::TITLE_ID);
                     uint8_t pressed = safe_read<uint8_t>(claim + ck3::claim_entry::PRESSED);
                     uint8_t implicit = safe_read<uint8_t>(claim + ck3::claim_entry::IMPLICIT);
@@ -9870,8 +9602,7 @@ bool do_query_available_cbs(const char* params_json, std::string* out) {
                     // NOT the db_object +0x10 pattern (that's TITLE_ID on titles)
                     uintptr_t title_obj = lookup_title_obj(title_ref);
                     if (title_obj && is_mapped(title_obj)) {
-                        std::string tname = ad_read_std_string(
-                            title_obj + ck3::title_obj::TITLE_DISPLAY_NAME);
+                        std::string tname = title_display_name(title_obj);
                         if (!tname.empty()) {
                             r.key("title_key"); r.value_string(tname.c_str(), tname.size());
                         }
@@ -9906,10 +9637,10 @@ bool do_query_available_cbs(const char* params_json, std::string* out) {
         if (cb_db && is_mapped(cb_db)) {
             uintptr_t cb_arr = safe_read<uintptr_t>(cb_db + ck3::game_db::ENTRIES_ARRAY);
             int32_t cb_count = safe_read<int32_t>(cb_db + ck3::game_db::LIVE_COUNT);
-            if (cb_count < 0 || cb_count > 500) cb_count = 0;
+            cb_count = read_gaps::count(cb_count, 500, "the causes of war");
 
             if (cb_arr && is_mapped(cb_arr)) {
-                for (int32_t i = 0; i < cb_count && i < 100; i++) {
+                for (int32_t i = 0; i < cb_count; i++) {
                     uintptr_t cb_type = safe_read<uintptr_t>(cb_arr + i * 8);
                     if (!cb_type || !is_mapped(cb_type)) continue;
 
@@ -9929,7 +9660,7 @@ bool do_query_available_cbs(const char* params_json, std::string* out) {
                     }
 
                     // Target mode (0=none, 6=claim, other=title)
-                    int32_t target_mode = safe_read<int32_t>(cb_type + ck3::cb_type::TARGET_MODE);
+                    int32_t target_mode = read_cb_target_mode(cb_type);
                     const char* mode_str = (target_mode == 0) ? "none" :
                                            (target_mode == 6) ? "claim" : "title";
                     r.key("target_mode"); r.value_string(mode_str);
@@ -9971,14 +9702,16 @@ static void emit_valid_cbs_with_honesty(ResponseBuilder& r,
     void* actor_char = lookup_character(actor_id);
     void* target_char = lookup_character(target_id);
     DefenderState tstate;
-    bool actor_pressed = false, in_alliance = false, in_truce = false;
+    std::vector<OwnClaim> own_claims;
+    bool in_reach = false;             // a claim war may be fought on him from where the actor stands (claim_target_open)
+    bool in_alliance = false, in_truce = false;
     bool already_at_war = false;
     if (target_char && !is_sentinel(target_char)) {
         tstate = probe_defender_state(reinterpret_cast<uintptr_t>(target_char));
     }
     if (actor_char && !is_sentinel(actor_char)) {
-        actor_pressed = attacker_has_pressed_claim_on(
-            reinterpret_cast<uintptr_t>(actor_char), target_id);
+        in_reach = claim_target_open(reinterpret_cast<uintptr_t>(actor_char), static_cast<uint32_t>(target_id), tstate);
+        own_claims = own_claims_in_realm(reinterpret_cast<uintptr_t>(actor_char), target_id);
         probe_alliance_truce(actor_char, target_char, in_alliance, in_truce);
         already_at_war = actor_at_war_opposing(
             reinterpret_cast<uintptr_t>(actor_char), target_id);
@@ -9991,12 +9724,13 @@ static void emit_valid_cbs_with_honesty(ResponseBuilder& r,
     r.key("in_alliance");             r.value_bool(in_alliance);
     r.key("in_truce");                r.value_bool(in_truce);
     r.key("already_at_war_opposing"); r.value_bool(already_at_war);
-    r.key("pressed_claim_on_target"); r.value_bool(actor_pressed);
+    emit_claims_on_target(r, own_claims);
     r.end_object();
 
     r.key("valid_cbs"); r.begin_array();
     int valid_count = 0;
     int declarable_count = 0;
+    name_unanswered_causes();
     for (const auto& cb : g_cb_query.results) {
         if (!cb.valid) continue;
         r.begin_object();
@@ -10010,9 +9744,8 @@ static void emit_valid_cbs_with_honesty(ResponseBuilder& r,
         const bool is_claim = (cb.target_mode == 6) || (strcmp(cb.cb_name, "claim_cb") == 0);
         if (is_claim) {
             const char* cull = nullptr;
-            if (!actor_pressed)            cull = "claim_not_pressed";
-            else if (!tstate.independent)  cull = "target_not_independent";
-            else if (tstate.imprisoned)    cull = "target_imprisoned";
+            if (own_claims.empty() && !offered_claim(cb)) cull = "claim_not_pressed";
+            else if (!in_reach)            cull = "target_not_independent";
             else if (in_alliance)          cull = "target_in_alliance";
             else if (in_truce)             cull = "target_in_truce";
             else if (already_at_war)       cull = "already_at_war_opposing";
@@ -10119,9 +9852,9 @@ bool do_query_valid_cbs(const char* params_json, std::string* out) {
     g_cb_query.state.store(1, std::memory_order_release);
     service_slots_if_game_thread();
 
-    ADLOG("query_valid_cbs: deferred query submitted: actor=%d target=%d submit_tick=%lu\n",
+    ADLOG("query_valid_cbs: deferred query submitted: actor=%d target=%d submit_tick=%" PRIu64 "\n",
           actor_id, target_id,
-          (unsigned long)g_cb_query.submit_tick.load(std::memory_order_relaxed));
+          (uint64_t)g_cb_query.submit_tick.load(std::memory_order_relaxed));
 
     // Wait for the drain to process it (up to ~3 seconds, polling every 50ms;
     // on the game thread it was processed at submit).
@@ -10192,11 +9925,11 @@ bool do_query_valid_cbs(const char* params_json, std::string* out) {
         classification = "unknown";
     }
 
-    ADLOG("query_valid_cbs: TIMEOUT final_state=%d classification=%s elapsed_ms=%lu "
-          "service_latency_ms=%lu service_duration_ms=%lu ticks_observed=%lu\n",
+    ADLOG("query_valid_cbs: TIMEOUT final_state=%d classification=%s elapsed_ms=%" PRIu64 " "
+          "service_latency_ms=%" PRIu64 " service_duration_ms=%" PRIu64 " ticks_observed=%" PRIu64 "\n",
           final_state, classification,
-          (unsigned long)elapsed_ms, (unsigned long)service_latency_ms,
-          (unsigned long)service_duration_ms, (unsigned long)ticks_observed);
+          (uint64_t)elapsed_ms, (uint64_t)service_latency_ms,
+          (uint64_t)service_duration_ms, (uint64_t)ticks_observed);
 
     ResponseBuilder r;
     r.begin_object();
@@ -10336,7 +10069,7 @@ static bool cb_actor_has_de_jure_over_target(void* actor_char, uint32_t actor_id
     if (!target_tr || !is_mapped(target_tr)) return false;
     uintptr_t arr = safe_read<uintptr_t>(target_tr + ck3::title_realm::TITLE_ARRAY_PTR);
     int32_t cnt = safe_read<int32_t>(target_tr + ck3::title_realm::TITLE_ARRAY_COUNT);
-    if (cnt < 0 || cnt > 500) cnt = 0;
+    cnt = read_gaps::count(cnt, 500, "the held titles");
     if (!arr || !is_mapped(arr)) return false;
     for (int32_t i = 0; i < cnt; i++) {
         uint32_t tid = safe_read<uint32_t>(arr + i * 4) & 0xFFFFFF;
@@ -10348,7 +10081,7 @@ static bool cb_actor_has_de_jure_over_target(void* actor_char, uint32_t actor_id
             if (!tobj) break;
             uint32_t holder = safe_read<uint32_t>(tobj + ck3::title_obj::HOLDER_CHAR_ID) & 0xFFFFFF;
             if (depth > 0 && holder == actor_id) return true;  // actor holds an ancestor
-            uint32_t parent = safe_read<uint32_t>(tobj + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
+            uint32_t parent = dejure_up(tobj);
             if (parent == cur) break;  // self-loop guard
             cur = parent;
         }
@@ -10387,17 +10120,18 @@ static bool cb_target_land_adjacent_to_actor_realm(void* actor_char, uint32_t ac
             if (!tr || !is_mapped(tr)) return;
             uintptr_t arr = safe_read<uintptr_t>(tr + ck3::title_realm::TITLE_ARRAY_PTR);
             int32_t cnt = safe_read<int32_t>(tr + ck3::title_realm::TITLE_ARRAY_COUNT);
-            if (cnt < 0 || cnt > 500) cnt = 0;
+            cnt = read_gaps::count(cnt, 500, "the held titles");
             if (!arr || !is_mapped(arr)) return;
             for (int32_t i = 0; i < cnt; i++) {
                 uint32_t tid = safe_read<uint32_t>(arr + i * 4) & 0xFFFFFF;
                 uintptr_t tobj = lookup_title_obj(tid);
-                if (!tobj || get_title_tier(tobj) != 2) continue;  // counties only
+                if (!tobj) { read_gaps::unread("the counties of the realm"); continue; }
+                if (get_title_tier(tobj) != 2 || !dejure_up(tobj)) continue;  // counties of the map only
                 uintptr_t cd = resolve_county_data(tid);
-                if (!cd || !is_mapped(cd)) continue;
+                if (!cd || !is_mapped(cd)) { read_gaps::unread("the counties of the realm"); continue; }
                 uintptr_t nbr = safe_read<uintptr_t>(cd + ck3::county::NEIGHBOR_ARRAY);
                 int32_t nc = safe_read<int32_t>(cd + ck3::county::NEIGHBOR_COUNT);
-                if (nc < 0 || nc > 100) nc = 0;
+                nc = read_gaps::count(nc, 100, "the neighbouring counties");
                 if (!nbr || !is_mapped(nbr)) continue;
                 for (int32_t k = 0; k < nc; k++) {
                     uintptr_t ncd = safe_read<uintptr_t>(nbr + k * 8);
@@ -10435,12 +10169,13 @@ static bool cb_target_land_adjacent_to_actor_realm(void* actor_char, uint32_t ac
     if (!target_tr || !is_mapped(target_tr)) return false;
     uintptr_t tarr = safe_read<uintptr_t>(target_tr + ck3::title_realm::TITLE_ARRAY_PTR);
     int32_t tcnt = safe_read<int32_t>(target_tr + ck3::title_realm::TITLE_ARRAY_COUNT);
-    if (tcnt < 0 || tcnt > 500) tcnt = 0;
+    tcnt = read_gaps::count(tcnt, 500, "the held titles");
     if (!tarr || !is_mapped(tarr)) return false;
     for (int32_t i = 0; i < tcnt; i++) {
         uint32_t tid = safe_read<uint32_t>(tarr + i * 4) & 0xFFFFFF;
         uintptr_t tobj = lookup_title_obj(tid);
-        if (!tobj || get_title_tier(tobj) != 2) continue;
+        if (!tobj) { read_gaps::unread("the counties of the realm"); continue; }
+        if (get_title_tier(tobj) != 2) continue;
         uintptr_t cd = resolve_county_data(tid);
         if (cd && is_mapped(cd) && reach_frontier.count(cd)) return true;
     }
@@ -10456,47 +10191,30 @@ struct CBPreconditionProbes {
     bool adjacency_probed   = false;  // did we run the land-adjacency BFS?
     // target_state / relation flags (shared with the claim branch).
     bool target_independent = true;
-    bool target_imprisoned  = false;
-    bool in_alliance        = false;
-    bool in_truce           = false;
     bool already_at_war     = false;
 };
 
-// Honest cull_reason for a NON-claim CB whose engine inner_status FAILED. Returns
-// a typed reason string (never null when inner failed) without ever changing the
-// engine verdict. Ordering puts the family-specific gate first, then the universal
-// relation/target-state gates that apply to every CB. For ADJACENCY we only assert
-// "not_realm_adjacent" when our LAND-confirmed probe found NO border (sea/viking
-// reach is not reproduced here, so a coastal target that the engine still failed
-// falls through to the relation gates or the generic label rather than a false
-// not_adjacent). See re_cb_adjacency_matrix.md "safe surfacing plan".
+// Why a NON-claim cause of war failed the game's check, which names no reason: a war already between the two is read and
+// certain; every "maybe_" word is a guess from what is read here, told as one. An alliance or a truce is no guess of
+// ours: the game's files bar a war by them only to a ruler of some cultures, and target_state tells both.
 static const char* cb_cull_reason(CBClass cls, const CBPreconditionProbes& p) {
-    // Universal relation/target-state gates (apply to every family the engine
-    // failed) take precedence when present — they are HIGH-confidence reads.
-    if (p.already_at_war)     return "already_at_war_opposing";
-    if (p.in_truce)           return "in_truce";
-    if (p.in_alliance)        return "in_alliance";
+    if (p.already_at_war) return "already_at_war_opposing";
     switch (cls) {
         case CBClass::ADJACENCY:
-            // Only label not-adjacent when the land BFS ran and found no border.
-            if (p.adjacency_probed && !p.land_adjacent) return "not_realm_adjacent";
-            return "engine_cb_validity_check_failed";
+            if (p.adjacency_probed && !p.land_adjacent) return "maybe_not_realm_adjacent";
+            break;
         case CBClass::DE_JURE:
-            if (!p.has_de_jure) return "de_jure_not_liege";
-            return "engine_cb_validity_check_failed";
+            if (!p.has_de_jure) return "maybe_de_jure_not_liege";
+            break;
         case CBClass::GOVERNMENT:
-            if (!p.actor_tribal)        return "not_tribal_government";
-            if (!p.target_independent)  return "target_not_independent";
-            return "engine_cb_validity_check_failed";
+            if (!p.actor_tribal)       return "maybe_not_tribal_government";
+            if (!p.target_independent) return "maybe_target_not_independent";
+            break;
         case CBClass::FAITH:
-            // Faith-hostility / attacker-can-holy-war requires faith-DB walks we do
-            // not reproduce read-only; surface a typed (still informative) label.
-            return "faith_gate";
-        case CBClass::CLAIM:
-        case CBClass::NONE:
-        default:
-            return "engine_cb_validity_check_failed";
+            return "maybe_faith";
+        default: break;
     }
+    return "engine_cb_validity_check_failed";
 }
 
 bool do_query_cb_validity_strict(const char* params_json, std::string* out) {
@@ -10592,11 +10310,9 @@ bool do_query_cb_validity_strict(const char* params_json, std::string* out) {
     r.key("enabled_count");         r.value_int(summary.enabled_count);
     r.key("disabled_count");        r.value_int(summary.disabled_count);
     // The buffer-full tripwire's surface: >0 means at least one CB's
-    // option enumeration FILLED the bridge's CB-option buffer to capacity —
-    // one entry away from the engine's CDynArray growth path through the
-    // invalid CB_OPTION_ALLOCATOR_VTABLE (a SIGSEGV of the game).
-    // Option data beyond capacity was not appended: treat it as truncated
-    // and raise kCBOptionEntryCap (ai_eval_hook.cpp).
+    // option enumeration FILLED the bridge's CB-option buffer to capacity: the
+    // verdict stands, a war on that list is answered unread (offered_wars_of).
+    // Raise kCBOptionEntryCap (ai_eval_hook.cpp).
     r.key("option_capacity_hits");  r.value_int(summary.option_capacity_hits);
     if (summary.option_capacity_hits > 0) {
         r.key("cb_enumeration_truncated"); r.value_bool(true);
@@ -10623,14 +10339,16 @@ bool do_query_cb_validity_strict(const char* params_json, std::string* out) {
     void* actor_char = lookup_character(static_cast<uint32_t>(actor_id));
     void* target_char = lookup_character(static_cast<uint32_t>(target_id));
     DefenderState tstate;
-    bool actor_pressed_on_target = false;
+    std::vector<OwnClaim> own_claims;
+    bool in_reach = false;             // a claim war may be fought on him from where the actor stands (claim_target_open)
     bool in_alliance = false, in_truce = false;
     bool already_at_war = false;
     if (target_char && !is_sentinel(target_char)) {
         tstate = probe_defender_state(reinterpret_cast<uintptr_t>(target_char));
     }
     if (actor_char && !is_sentinel(actor_char)) {
-        actor_pressed_on_target = attacker_has_pressed_claim_on(
+        in_reach = claim_target_open(reinterpret_cast<uintptr_t>(actor_char), static_cast<uint32_t>(target_id), tstate);
+        own_claims = own_claims_in_realm(
             reinterpret_cast<uintptr_t>(actor_char), static_cast<uint32_t>(target_id));
         // Alliance/truce: mirror intent_dispatch.cpp:1511-1572 (pure list-getters,
         // fail OPEN on any unmapped chain — never block a legitimate war).
@@ -10647,7 +10365,7 @@ bool do_query_cb_validity_strict(const char* params_json, std::string* out) {
     r.key("in_alliance");           r.value_bool(in_alliance);
     r.key("in_truce");              r.value_bool(in_truce);
     r.key("already_at_war_opposing"); r.value_bool(already_at_war);
-    r.key("pressed_claim_on_target"); r.value_bool(actor_pressed_on_target);
+    emit_claims_on_target(r, own_claims);
     r.end_object();
 
     // Per-CB precondition probes for the NON-claim families (computed ONCE; fed
@@ -10655,9 +10373,6 @@ bool do_query_cb_validity_strict(const char* params_json, std::string* out) {
     // fail-closed — they only LABEL an engine fail, never override the verdict.
     CBPreconditionProbes pre;
     pre.target_independent = tstate.independent;
-    pre.target_imprisoned  = tstate.imprisoned;
-    pre.in_alliance        = in_alliance;
-    pre.in_truce           = in_truce;
     pre.already_at_war      = already_at_war;
     if (actor_char && !is_sentinel(actor_char)) {
         pre.actor_tribal = cb_actor_is_tribal(actor_char);
@@ -10697,9 +10412,8 @@ bool do_query_cb_validity_strict(const char* params_json, std::string* out) {
         const bool is_claim = (cb.target_mode == 6) || (strcmp(cb.cb_name, "claim_cb") == 0);
         if (is_claim) {
             const char* cull = nullptr;
-            if (!actor_pressed_on_target)  cull = "claim_not_pressed";
-            else if (!tstate.independent)  cull = "target_not_independent";
-            else if (tstate.imprisoned)    cull = "target_imprisoned";
+            if (own_claims.empty() && !offered_claim(cb)) cull = "claim_not_pressed";
+            else if (!in_reach)            cull = "target_not_independent";
             else if (in_alliance)          cull = "target_in_alliance";
             else if (in_truce)             cull = "target_in_truce";
             else if (already_at_war)       cull = "already_at_war_opposing";
@@ -10750,11 +10464,11 @@ bool do_query_cb_validity_strict(const char* params_json, std::string* out) {
 // This is a CURATED VIEW over do_query_cb_validity_strict's machinery: it calls
 // the SAME cb_query_strict_full_sync (the engine's CB_VALIDITY_CHECK iterated
 // across the whole CASUS_BELLI_DB) and the SAME read-side declarability probes
-// (probe_defender_state / attacker_has_pressed_claim_on / probe_alliance_truce /
+// (probe_defender_state / own_claims_in_realm / probe_alliance_truce /
 // actor_at_war_opposing). It does NOT duplicate any offset or re-walk memory the
 // strict path already covers — it filters the strict results down to the
 // win-line CB families and annotates each with static semantics from
-// inv_gamecb.md.
+// the game's casus belli files.
 //
 // PAUSE-STATE: same as query_cb_validity_strict / valid_cbs_strict — the engine
 // CB_VALIDITY_CHECK is dispatched to the GAME THREAD via the g_cb_query slot and
@@ -10773,13 +10487,13 @@ bool do_query_cb_validity_strict(const char* params_json, std::string* out) {
 // crashes).
 // =============================================================================
 
-// Static per-CB semantics for the win-line CB families (inv_gamecb.md CB
-// TRADEOFF TABLE). Keyed by exact engine CB name. `scope` is the territory
+// Static per-CB semantics for the win-line CB families (from the game's
+// casus belli files). Keyed by exact engine CB name. `scope` is the territory
 // granted on victory; `grants` is short human text. CB names not in this table
 // fall through to a generic annotation.
 struct CBSemantics {
     const char* cb_name;   // exact engine CASUS_BELLI_DB name
-    const char* scope;     // county | duchy | kingdom | realm | faith_counties | titles
+    const char* scope;     // county | duchy | kingdom | realm | titles
                            // The conquest and de jure rows are the game files' (ck3agent/
                            // server/cb_labels.py LABELS, checked equal by test_map_digest_and_turn_one_notes)
     const char* grants;    // short grant text
@@ -10792,28 +10506,24 @@ static const CBSemantics* cb_semantics_for(const char* cb_name) {
          "one de jure county (the targeted county)"},
         {"duchy_conquest_cb", "duchy",
          "the whole targeted de jure duchy (every county held by the defender or his vassals)"},
-        {"ducal_conquest_cb", "county",
-         "one county next to your land in an uncreated de jure duchy where you hold a county"},
+        {"ducal_conquest_cb", "duchy",
+         "every county the defender or his vassals hold in one uncreated de jure duchy where you hold a county"},
         // subjugation
         {"tribal_subjugation_cb",         "realm",
          "the ENTIRE defender realm (all his and his vassals' counties); once per ruler-lifetime"},
         // de_jure family
         {"de_jure_cb", "titles",
-         "every title of the defender's whose de jure liege title, or one above it, you or your liege hold"},
+         "every title of the defender's whose de jure liege title, or one above it, you or a vassal of yours hold"},
         {"individual_duchy_de_jure_cb", "duchy",
-         "one de jure duchy under a title you or your liege hold"},
+         "one de jure duchy under a title you or a vassal of yours hold"},
         {"individual_county_de_jure_cb", "county",
-         "one county under a de jure title you or your liege hold"},
+         "one county under a de jure title you or a vassal of yours hold"},
         // holy war family
-        // FIXPLAN A1: dropped the phantom "holy_war_cb" row — no such engine CB
-        // exists. The real CASUS_BELLI_DB names are religious_war /
-        // minor_religious_war / major_religious_war (kept below); "holy_war" is
-        // only a piety-cost script variable, never a CB name. Keeping the
-        // phantom row let a mislabeled name resolve to a row it never matches.
-        {"religious_war",                 "faith_counties",
-         "the targeted duchy's same-faith counties of the defender's faith"},
-        {"major_religious_war",           "faith_counties",
-         "the targeted kingdom's same-faith counties of the defender's faith"},
+        // (no casus belli is called holy_war_cb: these three are the holy wars)
+        {"religious_war", "duchy",
+         "every county the defender or his vassals hold in the targeted duchy, whatever its faith"},
+        {"major_religious_war", "kingdom",
+         "every county the defender or his vassals hold in the targeted kingdom, whatever its faith"},
         // The game file's words (cb_labels.py LABELS; built, not proven live)
         {"minor_religious_war", "county",
          "one county next to your land or across water, held by the defender or his vassals, with what lies under it"},
@@ -10898,10 +10608,12 @@ static void emit_cbs_target_body(ResponseBuilder& r,
     void* actor_char = lookup_character(static_cast<uint32_t>(actor_id));
     void* target_char = lookup_character(static_cast<uint32_t>(target_id));
     DefenderState tstate;
-    bool actor_pressed_on_target = false;
+    std::vector<OwnClaim> own_claims;
+    bool in_reach = false;             // a claim war may be fought on him from where the actor stands (claim_target_open)
     bool in_alliance = false, in_truce = false, already_at_war = false;
     uint32_t claimed_title = 0;
     int64_t actor_prestige = 0, actor_piety = 0;
+    bool resources_read = false;
     int32_t truce_end_raw = 0;
     char truce_end_str[32] = {0};
     bool has_truce_expiry = false;
@@ -10909,10 +10621,10 @@ static void emit_cbs_target_body(ResponseBuilder& r,
         tstate = probe_defender_state(reinterpret_cast<uintptr_t>(target_char));
     }
     if (actor_char && !is_sentinel(actor_char)) {
-        actor_pressed_on_target = attacker_has_pressed_claim_on(
+        in_reach = claim_target_open(reinterpret_cast<uintptr_t>(actor_char), static_cast<uint32_t>(target_id), tstate);
+        own_claims = own_claims_in_realm(
             reinterpret_cast<uintptr_t>(actor_char), static_cast<uint32_t>(target_id));
-        claimed_title = resolve_pressed_claim_title(
-            reinterpret_cast<uintptr_t>(actor_char), static_cast<uint32_t>(target_id));
+        if (!own_claims.empty()) claimed_title = own_claims.front().title;
         probe_alliance_truce(actor_char, target_char, in_alliance, in_truce);
         already_at_war = actor_at_war_opposing(
             reinterpret_cast<uintptr_t>(actor_char), static_cast<uint32_t>(target_id));
@@ -10921,6 +10633,7 @@ static void emit_cbs_target_body(ResponseBuilder& r,
         if (rd && is_mapped(rd)) {
             actor_prestige = safe_read<int64_t>(rd + ck3::character::REALM_PRESTIGE) / 100000;
             actor_piety    = safe_read<int64_t>(rd + ck3::character::REALM_PIETY) / 100000;
+            resources_read = true;
         }
         has_truce_expiry = probe_truce_expiry(
             actor_char, static_cast<uint32_t>(target_id),
@@ -10938,11 +10651,11 @@ static void emit_cbs_target_body(ResponseBuilder& r,
         r.key("truce_end_date_raw"); r.value_int(truce_end_raw);
     }
     r.key("already_at_war_opposing"); r.value_bool(already_at_war);
-    r.key("pressed_claim_on_target"); r.value_bool(actor_pressed_on_target);
+    emit_claims_on_target(r, own_claims);
     r.end_object();
     r.key("actor_resources"); r.begin_object();
-    r.key("prestige"); r.value_int(static_cast<int>(actor_prestige));
-    r.key("piety");    r.value_int(static_cast<int>(actor_piety));
+    r.key("prestige"); if (resources_read) r.value_int(static_cast<int>(actor_prestige)); else r.value_null();
+    r.key("piety");    if (resources_read) r.value_int(static_cast<int>(actor_piety)); else r.value_null();
     r.end_object();
 
     // Per-CB precondition probes for the NON-claim families (computed ONCE; fed
@@ -10950,9 +10663,6 @@ static void emit_cbs_target_body(ResponseBuilder& r,
     // the curated `cbs_for_target` view and the strict matrix stay consistent.
     CBPreconditionProbes pre;
     pre.target_independent = tstate.independent;
-    pre.target_imprisoned  = tstate.imprisoned;
-    pre.in_alliance        = in_alliance;
-    pre.in_truce           = in_truce;
     pre.already_at_war      = already_at_war;
     if (actor_char && !is_sentinel(actor_char)) {
         pre.actor_tribal = cb_actor_is_tribal(actor_char);
@@ -10983,9 +10693,8 @@ static void emit_cbs_target_body(ResponseBuilder& r,
 
         const char* claim_cull = nullptr;
         if (is_claim) {
-            if (!actor_pressed_on_target)  claim_cull = "claim_not_pressed";
-            else if (!tstate.independent)  claim_cull = "target_not_independent";
-            else if (tstate.imprisoned)    claim_cull = "target_imprisoned";
+            if (own_claims.empty() && !offered_claim(cb)) claim_cull = "claim_not_pressed";
+            else if (!in_reach)            claim_cull = "target_not_independent";
             else if (in_alliance)          claim_cull = "target_in_alliance";
             else if (in_truce)             claim_cull = "target_in_truce";
             else if (already_at_war)       claim_cull = "already_at_war_opposing";
@@ -11021,28 +10730,17 @@ static void emit_cbs_target_body(ResponseBuilder& r,
             if (cb.outer_reason[0]) r.value_string(cb.outer_reason);
         } else if (!inner_pass) {
             // Typed family reason in place of the opaque generic when we have one.
-            r.value_string(family_cull ? family_cull : "engine_cb_validity_check_failed");
+            r.value_string("engine_cb_validity_check_failed");
+            if (family_cull && strcmp(family_cull, "engine_cb_validity_check_failed") != 0) r.value_string(family_cull);
         }
         if (claim_cull) r.value_string(claim_cull);
         r.end_array();
 
         r.key("notes"); r.begin_array();
-        r.value_string(cb.target_mode == 0
-                       ? "target_mode=0: no cb_title_id needed to dispatch"
-                       : (cb.target_mode == 6
-                          ? "target_mode=6 (claim): pass claimant_id + cb_title_id to dispatch"
-                          : "title-targeted: REQUIRES cb_title_id to dispatch"));
-        if (is_claim && inner_pass && claim_cull) {
-            r.value_string("engine inner verdict is over-optimistic for claim_cb; gate on `valid`/cull, not inner-pass");
-        }
-        if (strstr(cb.cb_name, "great_holy_war") != nullptr) {
-            r.value_string("UNSUPPORTED via WCC: GHW uses the religious-head CGreatHolyWar lifecycle, not a plain declaration");
-        } else if (strstr(cb.cb_name, "holy_war") != nullptr ||
-                   strstr(cb.cb_name, "religious_war") != nullptr) {
-            r.value_string("WCC dispatches by name but NOT in the step-2d engine-validity gated set; pre-validate yourself");
-            r.value_string("unreformed pagans cannot DECLARE holy war (attacker-side gate) — expect engine inner fail while unreformed");
-        }
-        r.value_string("engine gates this read does not evaluate (gates_unchecked): valid_to_start, ai_only_against_neighbors, max_ai_diplo_distance_to_title, per_cb_allowed_against_character");
+        r.value_string(cb.target_mode == 0 ? "names no title"
+                       : cb.target_mode == 6 ? "names a claimant and the title he claims" : "names a title");
+        if (strstr(cb.cb_name, "great_holy_war") != nullptr)
+            r.value_string("called by the head of a faith; this toolkit does not declare it");
         r.end_array();
 
         uint32_t cb_title_id = 0, claimant_id = 0;
@@ -11053,6 +10751,13 @@ static void emit_cbs_target_body(ResponseBuilder& r,
         } else if (is_claim) {
             cb_title_id = claimed_title;
             claimant_id = (cb_title_id != 0) ? (static_cast<uint32_t>(actor_id) & 0xFFFFFF) : 0;
+            if (const auto* o = cb_title_id == 0 ? offered_claim(cb) : nullptr) {   // a vassal's or a courtier's
+                cb_title_id = o->titles.front() & 0xFFFFFF;
+                claimant_id = o->claimant & 0xFFFFFF;
+                if (claimant_id != (static_cast<uint32_t>(actor_id) & 0xFFFFFF)) {
+                    r.key("claim_of_another"); r.value_bool(true);
+                }
+            }
             title_source = "pressed_claim";
         } else {
             title_source = "query_conquest_targets";
@@ -11062,18 +10767,34 @@ static void emit_cbs_target_body(ResponseBuilder& r,
         if (claimant_id) { r.key("claimant_id"); r.value_uint(claimant_id); }
         if (cb_title_id == 0 && needs_cb_title_id && title_source)
             { r.key("title_source"); r.value_string(title_source); }
-
-        CBCost cost = cb_cost_for(cb.cb_name);
-        bool affordable = (actor_prestige >= cost.prestige) && (actor_piety >= cost.piety);
-        r.key("cost_prestige"); r.value_int(cost.prestige);
-        r.key("cost_piety");    r.value_int(cost.piety);
-        r.key("affordable");    r.value_bool(affordable);
-        if (!affordable) {
-            r.key("funding_hint"); r.value_string(
-                cost.piety > actor_piety
-                ? "needs_piety — pray / convert holy sites or win battles to fund"
-                : "needs_prestige — win battles, or wait for your monthly prestige");
+        // The rows of the game's war window for it (offered_wars.h). Absent: the list did not read.
+        if (cb.offered_read && cb.target_mode != 0) {
+            r.key("offered"); r.begin_array();
+            for (const auto& o : cb.offered) {
+                if (o.titles.empty()) continue;
+                r.begin_object();
+                if (is_claim) { r.key("claimant_id"); r.value_uint(o.claimant & 0xFFFFFF); }
+                r.key("titles"); r.begin_array();
+                for (const uint32_t t : o.titles) {
+                    const char* why = nullptr;
+                    const std::string key = title_key_of(t, &why);
+                    r.begin_object();
+                    r.key("id"); r.value_uint(t & 0xFFFFFF);
+                    r.key("key");
+                    if (key.empty()) r.value_null(); else r.value_string(key.c_str(), key.size());
+                    r.end_object();
+                }
+                r.end_array();
+                r.end_object();
+            }
+            r.end_array();
         }
+
+        // The price is worked out by the cause of war's own script for this pair and title (cb_prices asks the game):
+        // not read here, so neither a number nor a verdict on the purse
+        r.key("cost_prestige"); r.value_null();
+        r.key("cost_piety");    r.value_null();
+        r.key("affordable");    r.value_null();
 
         r.key("outer_status"); r.value_string(cb.outer_status[0] ? cb.outer_status : "pass");
         r.key("inner_status"); r.value_string(cb.inner_status[0] ? cb.inner_status : "unrun");
@@ -11180,7 +10901,7 @@ bool do_query_cbs_for_targets(const char* params_json, std::string* out) {
     // lives UNDER "params". The scalar json_get_* helpers already do this
     // params-fallback; this array lookup never did — every envelope-framed
     // caller (sweep, MCP) got missing_target_ids while flat raw-socket callers
-    // worked (probes-round3.md P4.6). Also tolerate int64/uint64 and numeric
+    // worked (seen in a running game). Also tolerate int64/uint64 and numeric
     // strings, and distinguish "key absent" from "key present but unusable".
     std::vector<uint32_t> target_ids;
     bool target_ids_key_seen = false;
@@ -11279,7 +11000,7 @@ bool do_query_cbs_for_targets(const char* params_json, std::string* out) {
 // =============================================================================
 // query_alliances — Dedicated alliance endpoint with full detail
 // Returns active alliances from the CDiplomaticRelation sorted array at
-// core_data+0x20, plus forced allies from *(char+0x1A0)+0x20.
+// core_data+0x20, plus his spouses from the family record (family::SPOUSE_ARRAY).
 // Pure memory reads only, safe while paused.
 // =============================================================================
 bool do_query_alliances(const char* params_json, std::string* out) {
@@ -11306,17 +11027,33 @@ bool do_query_alliances(const char* params_json, std::string* out) {
         own_mil_current = safe_read<int32_t>(my_title_realm + ck3::title_realm::MIL_CURRENT);
         own_mil_max = safe_read<int32_t>(my_title_realm + ck3::title_realm::MIL_MAX);
     }
-    r.key("own_military_strength"); r.value_int(own_mil_current);
-    r.key("own_military_max"); r.value_int(own_mil_max);
+    const bool own_read = my_title_realm && is_mapped(my_title_realm);
+    r.key("own_military_strength"); if (own_read) r.value_int(own_mil_current); else r.value_null();
+    r.key("own_military_max"); if (own_read) r.value_int(own_mil_max); else r.value_null();
 
     // Alliance reason enum (for reference):
     //   0=Marriage, 1=Betrothal, 2=DiplomacyMarriage,
     //   3=DiplomacyNegotiated, 4=Tributary, 5=BloodBrother
     // We report through-character IDs so the agent can infer the relationship type.
 
-    // Running sum of ally military strength for total callable strength
-    int64_t total_ally_strength = 0;
-    int64_t total_ally_max = 0;
+    // Each ally's men are added up once (ally_tally.h): a spouse may stand in the alliances too.
+    bridge::AllyTally tally;
+
+    // His spouses (family record), who are his allies by the game's IsAlliedTo.
+    std::vector<uint32_t> spouses;
+    {
+        uintptr_t fam = safe_read<uintptr_t>(c + ck3::character::FAMILY_DATA);
+        if (fam && is_mapped(fam)) {
+            uintptr_t data = safe_read<uintptr_t>(fam + ck3::family::SPOUSE_ARRAY);
+            int32_t n = safe_read<int32_t>(fam + ck3::family::SPOUSE_ARRAY + pdx_array::COUNT);
+            n = read_gaps::list(is_mapped(data), n, 200, "the spouses");
+            for (int32_t i = 0; i < n; i++) {
+                const uint32_t id = safe_read<uint32_t>(data + i * sizeof(uint32_t)) & 0xFFFFFF;
+                if (id != 0 && id != 0xFFFFFF) spouses.push_back(id);
+            }
+        }
+    }
+    auto is_spouse = [&](uint32_t id) { return std::find(spouses.begin(), spouses.end(), id) != spouses.end(); };
 
     // ---- 1. Alliances from CDiplomaticRelation sorted array (core_data+0x20) ----
     r.key("alliances"); r.begin_array();
@@ -11326,18 +11063,18 @@ bool do_query_alliances(const char* params_json, std::string* out) {
         if (core_data && (core_data && is_mapped(core_data))) {
             uintptr_t rel_arr = safe_read<uintptr_t>(core_data + ck3::relation_container::ARRAY_PTR);
             int32_t rel_count = safe_read<int32_t>(core_data + ck3::relation_container::COUNT);
-            if (rel_count < 0 || rel_count > 500) rel_count = 0;
+            rel_count = read_gaps::count(rel_count, 5000, "the relations");
 
             if (rel_arr && (rel_arr && is_mapped(rel_arr)) && rel_count > 0) {
                 for (int32_t i = 0; i < rel_count; i++) {
                     uintptr_t entry_base = rel_arr + i * ck3::relation_container::ENTRY_STRIDE;
                     uint32_t other_id = safe_read<uint32_t>(entry_base + ck3::relation_container::ENTRY_KEY) & 0xFFFFFF;
                     uintptr_t rel_ptr = safe_read<uintptr_t>(entry_base + ck3::relation_container::ENTRY_PTR);
-                    if (!rel_ptr || (!rel_ptr || !is_mapped(rel_ptr))) continue;
+                    if (!rel_ptr || !is_mapped(rel_ptr)) { read_gaps::unread("the alliances"); continue; }
 
                     // Check active alliance: reason_count > 0 and not broken
                     int32_t reason_count = safe_read<int32_t>(rel_ptr + ck3::alliance::REASON_COUNT);
-                    if (reason_count <= 0 || reason_count > 20) continue;
+                    if (read_gaps::count(reason_count, 20, "the alliances") <= 0) continue;
 
                     uint8_t broken = safe_read<uint8_t>(rel_ptr + ck3::alliance::BROKEN_FLAG);
                     if (broken) continue;
@@ -11345,11 +11082,12 @@ bool do_query_alliances(const char* params_json, std::string* out) {
                     r.begin_object();
                     r.key("ally_id"); r.value_uint(other_id);
                     r.key("reason_count"); r.value_int(reason_count);
-                    r.key("is_forced"); r.value_bool(false);
+                    r.key("is_spouse"); r.value_bool(is_spouse(other_id));
 
                     // Read ally's military strength
                     void* ally_char = lookup_character(other_id);
                     int32_t ally_mil = 0;
+                    bool ally_mil_read = false;
                     int32_t ally_mil_max = 0;
                     if (ally_char && !is_sentinel(ally_char)) {
                         uintptr_t ally_c = reinterpret_cast<uintptr_t>(ally_char);
@@ -11357,24 +11095,26 @@ bool do_query_alliances(const char* params_json, std::string* out) {
                         if (ally_title_realm && (ally_title_realm && is_mapped(ally_title_realm))) {
                             ally_mil = safe_read<int32_t>(ally_title_realm + ck3::title_realm::MIL_CURRENT);
                             ally_mil_max = safe_read<int32_t>(ally_title_realm + ck3::title_realm::MIL_MAX);
-                        }
+                            ally_mil_read = true;
+                        } else if (!ally_title_realm) ally_mil_read = true;   // he holds no land: no soldiers, and that is read
                     }
-                    r.key("military_strength"); r.value_int(ally_mil);
-                    r.key("military_max"); r.value_int(ally_mil_max);
-                    total_ally_strength += ally_mil;
-                    total_ally_max += ally_mil_max;
+                    if (!ally_mil_read) read_gaps::unread("an ally's soldiers");
+                    r.key("military_strength"); if (ally_mil_read) r.value_int(ally_mil); else r.value_null();
+                    r.key("military_max"); if (ally_mil_read) r.value_int(ally_mil_max); else r.value_null();
+                    tally.add(other_id, ally_mil, ally_mil_max);
 
-                    // Read alliance reasons (through-character pairs)
+                    // Whom each reason goes through, in the game's own order: it does not say which of the two is
+                    // on whose side (in the save of 1098.10.10 the first is his own man in 3 of 5), so neither do we.
                     r.key("reasons"); r.begin_array();
                     uintptr_t reason_arr = safe_read<uintptr_t>(rel_ptr + ck3::alliance::REASON_ARRAY);
                     if (reason_arr && (reason_arr && is_mapped(reason_arr))) {
-                        for (int32_t j = 0; j < reason_count && j < 10; j++) {
+                        for (int32_t j = 0; j < reason_count; j++) {
                             uintptr_t re = reason_arr + j * ck3::alliance::REASON_ENTRY_SIZE;
-                            uint32_t through_owner = safe_read<uint32_t>(re + ck3::alliance::REASON_CHAR_REF_1) & 0xFFFFFF;
-                            uint32_t through_target = safe_read<uint32_t>(re + ck3::alliance::REASON_CHAR_REF_2) & 0xFFFFFF;
+                            uint32_t through1 = safe_read<uint32_t>(re + ck3::alliance::REASON_CHAR_REF_1) & 0xFFFFFF;
+                            uint32_t through2 = safe_read<uint32_t>(re + ck3::alliance::REASON_CHAR_REF_2) & 0xFFFFFF;
                             r.begin_object();
-                            r.key("through_owner"); r.value_uint(through_owner);
-                            r.key("through_target"); r.value_uint(through_target);
+                            r.key("through_char_1"); r.value_uint(through1);
+                            r.key("through_char_2"); r.value_uint(through2);
                             r.end_object();
                         }
                     }
@@ -11389,59 +11129,40 @@ bool do_query_alliances(const char* params_json, std::string* out) {
     r.end_array();
     r.key("alliance_count"); r.value_int(alliance_count);
 
-    // ---- 2. Forced allies (per-character fast path at *(char+0x1A0)+0x20) ----
-    r.key("forced_allies"); r.begin_array();
-    int forced_count = 0;
-    {
-        uintptr_t title_data = safe_read<uintptr_t>(c + ck3::character::TITLE_DATA);
-        if (title_data && (title_data && is_mapped(title_data))) {
-            // CPdxArray<uint32> at title_data + FORCED_ALLY_ARRAY
-            // CPdxArray layout: +0x00 = data_ptr, +0x0C = count
-            uintptr_t fa_base = title_data + ck3::alliance::FORCED_ALLY_ARRAY;
-            uintptr_t fa_data = safe_read<uintptr_t>(fa_base + 0x00);
-            int32_t fa_count = safe_read<int32_t>(fa_base + pdx_array::COUNT);
-            if (fa_count < 0 || fa_count > 200) fa_count = 0;
-
-            if (fa_data && (fa_data && is_mapped(fa_data)) && fa_count > 0) {
-                for (int32_t i = 0; i < fa_count; i++) {
-                    uint32_t ally_id = safe_read<uint32_t>(fa_data + i * sizeof(uint32_t)) & 0xFFFFFF;
-                    if (ally_id == 0 || ally_id == 0xFFFFFF) continue;
-
-                    r.begin_object();
-                    r.key("ally_id"); r.value_uint(ally_id);
-                    r.key("is_forced"); r.value_bool(true);
-
-                    // Read forced ally's military strength
-                    void* fa_char = lookup_character(ally_id);
-                    int32_t fa_mil = 0;
-                    int32_t fa_mil_max = 0;
-                    if (fa_char && !is_sentinel(fa_char)) {
-                        uintptr_t fa_c = reinterpret_cast<uintptr_t>(fa_char);
-                        uintptr_t fa_title_realm = safe_read<uintptr_t>(fa_c + ck3::character::TITLE_REALM_DATA);
-                        if (fa_title_realm && (fa_title_realm && is_mapped(fa_title_realm))) {
-                            fa_mil = safe_read<int32_t>(fa_title_realm + ck3::title_realm::MIL_CURRENT);
-                            fa_mil_max = safe_read<int32_t>(fa_title_realm + ck3::title_realm::MIL_MAX);
-                        }
-                    }
-                    r.key("military_strength"); r.value_int(fa_mil);
-                    r.key("military_max"); r.value_int(fa_mil_max);
-                    total_ally_strength += fa_mil;
-                    total_ally_max += fa_mil_max;
-
-                    r.end_object();
-                    forced_count++;
-                }
-            }
+    // ---- 2. Spouses who are not in the alliances above (the marriage makes them allies) ----
+    r.key("spouse_allies"); r.begin_array();
+    int spouse_count = 0;
+    for (uint32_t ally_id : spouses) {
+        int32_t men = 0, men_max = 0;
+        bool men_read = false;
+        void* sp = lookup_character(ally_id);
+        if (sp && !is_sentinel(sp)) {
+            uintptr_t realm = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(sp) + ck3::character::TITLE_REALM_DATA);
+            if (realm && is_mapped(realm)) {
+                men = safe_read<int32_t>(realm + ck3::title_realm::MIL_CURRENT);
+                men_max = safe_read<int32_t>(realm + ck3::title_realm::MIL_MAX);
+                men_read = true;
+            } else if (!realm) men_read = true;   // no land: no soldiers, and that is read
         }
+        if (!tally.add(ally_id, men, men_max)) continue;      // counted with the alliances
+        if (!men_read) read_gaps::unread("an ally's soldiers");
+
+        r.begin_object();
+        r.key("ally_id"); r.value_uint(ally_id);
+        r.key("is_spouse"); r.value_bool(true);
+        r.key("military_strength"); if (men_read) r.value_int(men); else r.value_null();
+        r.key("military_max"); if (men_read) r.value_int(men_max); else r.value_null();
+        r.end_object();
+        spouse_count++;
     }
     r.end_array();
-    r.key("forced_ally_count"); r.value_int(forced_count);
+    r.key("spouse_ally_count"); r.value_int(spouse_count);
 
-    r.key("total_allies"); r.value_int(alliance_count + forced_count);
-    r.key("total_ally_strength"); r.value_int(static_cast<int32_t>(total_ally_strength));
-    r.key("total_ally_max"); r.value_int(static_cast<int32_t>(total_ally_max));
-    r.key("total_callable_strength"); r.value_int(own_mil_current + static_cast<int32_t>(total_ally_strength));
-    r.key("total_callable_max"); r.value_int(own_mil_max + static_cast<int32_t>(total_ally_max));
+    r.key("total_allies"); r.value_int(tally.count());
+    r.key("total_ally_strength"); r.value_int(static_cast<int32_t>(tally.men()));
+    r.key("total_ally_max"); r.value_int(static_cast<int32_t>(tally.men_max()));
+    r.key("total_callable_strength"); r.value_int(own_mil_current + static_cast<int32_t>(tally.men()));
+    r.key("total_callable_max"); r.value_int(own_mil_max + static_cast<int32_t>(tally.men_max()));
     r.end_object();
     if (out) *out = r.take();
     return true;
@@ -11490,7 +11211,7 @@ bool do_query_call_to_arms(const char* params_json, std::string* out) {
         if (!core_data || !is_mapped(core_data)) return false;
         uintptr_t rel_arr = safe_read<uintptr_t>(core_data + ck3::relation_container::ARRAY_PTR);
         int32_t rel_count = safe_read<int32_t>(core_data + ck3::relation_container::COUNT);
-        if (!rel_arr || !is_mapped(rel_arr) || rel_count <= 0 || rel_count > 500) return false;
+        if (!rel_arr || !is_mapped(rel_arr) || read_gaps::count(rel_count, 5000, "the alliances") <= 0) return false;
         for (int32_t i = 0; i < rel_count; i++) {
             uintptr_t eb = rel_arr + i * ck3::relation_container::ENTRY_STRIDE;
             uint32_t key = safe_read<uint32_t>(eb + ck3::relation_container::ENTRY_KEY) & 0xFFFFFF;
@@ -11498,7 +11219,7 @@ bool do_query_call_to_arms(const char* params_json, std::string* out) {
             uintptr_t rel = safe_read<uintptr_t>(eb + ck3::relation_container::ENTRY_PTR);
             if (!rel || !is_mapped(rel)) return false;
             int32_t rc = safe_read<int32_t>(rel + ck3::alliance::REASON_COUNT);
-            if (rc <= 0 || rc > 20) return false;
+            if (read_gaps::count(rc, 20, "the alliances") <= 0) return false;
             return safe_read<uint8_t>(rel + ck3::alliance::BROKEN_FLAG) == 0;
         }
         return false;
@@ -11516,8 +11237,9 @@ bool do_query_call_to_arms(const char* params_json, std::string* out) {
     r.key("calls"); r.begin_array();
     int call_count = 0;
     int offensive_count = 0;
+    if (!table || capacity == 0 || capacity >= 100000) read_gaps::unread("the wars");
     if (table && capacity > 0 && capacity < 100000) {
-        for (uint32_t idx = 0; idx < capacity && idx < 10000; idx++) {
+        for (uint32_t idx = 0; idx < capacity; idx++) {
             uintptr_t entry = table + ck3::hash_map::ENTRY_HEADER_SIZE
                               + static_cast<uintptr_t>(idx) * ck3::hash_map::ENTRY_STRIDE;
             uintptr_t war_ptr = safe_read<uintptr_t>(entry);
@@ -11607,7 +11329,7 @@ bool do_query_cb_catalog(const char* /*params_json*/, std::string* out) {
     // DB layout: +0x88 = array of CCasusBelliType*, +0x94 = count (int32)
     uintptr_t cb_arr  = safe_read<uintptr_t>(cb_db + ck3::game_db::ENTRIES_ARRAY);
     int32_t   cb_count = safe_read<int32_t>(cb_db + ck3::game_db::LIVE_COUNT);
-    if (cb_count < 0 || cb_count > 500) cb_count = 0;
+    cb_count = read_gaps::count(cb_count, 500, "the causes of war");
 
     if (!cb_arr || !is_mapped(cb_arr) || cb_count == 0) {
         if (out) *out = R"({"error":"casus_belli_db_empty","count":)" + std::to_string(cb_count) + "}";
@@ -11631,7 +11353,7 @@ bool do_query_cb_catalog(const char* /*params_json*/, std::string* out) {
         uint32_t cb_idx = safe_read<uint32_t>(cb_type + ck3::cb_type::DB_INDEX);
 
         // Target mode at +0x738 (0=none, 6=claim, other=title-targeted)
-        int32_t target_mode = safe_read<int32_t>(cb_type + ck3::cb_type::TARGET_MODE);
+        int32_t target_mode = read_cb_target_mode(cb_type);
 
         // Enabled flag at +0x73E
         uint8_t enabled = safe_read<uint8_t>(cb_type + ck3::cb_type::ENABLED_FLAG);
@@ -11698,8 +11420,8 @@ static int64_t extract_sort_key(uintptr_t c, uintptr_t title_realm, uintptr_t re
         return title_realm ? safe_read<int32_t>(title_realm + ck3::title_realm::REALM_TIER) : 0;
     }
     if (strcmp(sort_field, "age") == 0) {
-        // birth_date_short: lower value = born earlier = older
-        return static_cast<int64_t>(safe_read<uint16_t>(c + ck3::character::BIRTH_DATE_SHORT));
+        // The raw date of birth: lower = born earlier = older
+        return static_cast<int64_t>(safe_read<int32_t>(c + ck3::character::BIRTH_DATE));
     }
     // Skills
     if (strcmp(sort_field, "diplomacy") == 0)   return safe_read<int32_t>(c + ck3::character::SKILL_DIPLOMACY);
@@ -11739,7 +11461,7 @@ bool do_query_heir_education(const char* params_json, std::string* out) {
     ResponseBuilder r;
     r.begin_object();
     if (!character) {
-        r.key("error"); r.value_string("character_not_found");
+        r.key("error"); r.value_string(char_id_param > 0 ? "character_not_found" : "missing_character_id");
         r.key("character_id"); r.value_int(char_id_param);
         r.end_object();
         if (out) *out = r.take();
@@ -11845,7 +11567,7 @@ bool do_search_characters(const char* params_json, std::string* out) {
     bool descending = (strcmp(order_str, "asc") != 0);
 
     // For age sort: "desc" means oldest first.
-    // birth_date_short is days-from-epoch: lower = born earlier = older.
+    // the key is the date of birth: lower = born earlier = older.
     // So for age desc (oldest): we want the N smallest birth_date values.
     // For age asc (youngest): we want the N largest birth_date values.
     bool age_sort = (strcmp(sort_str, "age") == 0);
@@ -11904,11 +11626,9 @@ bool do_search_characters(const char* params_json, std::string* out) {
 
     int scanned = 0, matched = 0;
 
-    // Realm county counts (one pass, see
-    // build_realm_county_index). Emitted per row as `realm_counties` and usable
+    // Realm county counts (one pass, realm_tally.h). Emitted per row as `realm_counties` and usable
     // as sort="realm_counties".
-    std::unordered_map<uint32_t, int> realm_county_index;
-    build_realm_county_index(realm_county_index);
+    const realm_tally::Tally realm_counts = build_realm_tally();
     const bool sort_realm_counties = (strcmp(sort_str, "realm_counties") == 0);
 
     for (uint32_t i = 0; i < capacity; i++) {
@@ -11938,10 +11658,10 @@ bool do_search_characters(const char* params_json, std::string* out) {
         if (filter_ruler && !title_realm) continue;
 
         // Independent filter: must be a ruler whose RESOLVED liege id is 0.
-        // A test of title_realm+0x448 LIEGE_PTR null would be
+        // A test of title_realm+0x448 (his royal court) null would be
         // wrong in BOTH directions — it kept null-0x448 vassals (most vassals) and excluded
         // independents whose 0x448 is a non-null mapped sentinel. Route through the
-        // authoritative get_liege_id_from_addr (PATH2 realm-hierarchy, 0xFFFFFF normalized
+        // authoritative get_liege_id_from_addr (the realm record, 0xFFFFFF normalized
         // to 0) so independent ⇔ liege_id == 0.
         if (filter_independent) {
             if (!title_realm || !is_mapped(title_realm)) continue;
@@ -11965,8 +11685,7 @@ bool do_search_characters(const char* params_json, std::string* out) {
 
         int64_t key;
         if (sort_realm_counties) {
-            auto it = realm_county_index.find(safe_read<uint32_t>(c + ck3::character::ID) & 0xFFFFFF);
-            key = (it == realm_county_index.end()) ? 0 : it->second;
+            key = realm_counts.of(safe_read<uint32_t>(c + ck3::character::ID));
         } else {
             key = extract_sort_key(c, (title_realm && is_mapped(title_realm)) ? title_realm : 0,
                                    (realm_data && is_mapped(realm_data)) ? realm_data : 0, sort_str);
@@ -11997,7 +11716,7 @@ bool do_search_characters(const char* params_json, std::string* out) {
     // Final sort of the N results in display order
     if (age_sort) {
         if (descending) {
-            // Oldest first = lowest birth_date_short
+            // Oldest first = the earliest birth
             std::stable_sort(heap.begin(), heap.end(), [](const Candidate& a, const Candidate& b) {
                 return a.sort_key < b.sort_key;
             });
@@ -12058,7 +11777,7 @@ bool do_search_characters(const char* params_json, std::string* out) {
         bool is_ruler = (title_realm != 0 && (title_realm && is_mapped(title_realm)));
         r.key("is_ruler"); r.value_bool(is_ruler);
 
-        // independent ⇔ resolved liege id == 0 (PATH2 authoritative,
+        // independent ⇔ resolved liege id == 0 (the realm record,
         // 0xFFFFFF sentinel normalized). A raw title_realm+0x448 null-test is wrong both ways.
         bool is_independent = is_ruler && (get_liege_id_from_addr(c) == 0);
         r.key("is_independent"); r.value_bool(is_independent);
@@ -12071,7 +11790,7 @@ bool do_search_characters(const char* params_json, std::string* out) {
         if (is_ruler) {
             mil = safe_read<int32_t>(title_realm + ck3::title_realm::MIL_CURRENT);
         }
-        r.key("military"); r.value_int(mil);
+        r.key("military"); if (is_ruler) r.value_int(mil); else if (title_realm) r.value_null(); else r.value_int(0);
 
         // Gold
         uintptr_t realm_data = safe_read<uintptr_t>(c + ck3::character::REALM_DATA);
@@ -12079,7 +11798,7 @@ bool do_search_characters(const char* params_json, std::string* out) {
         if (realm_data && (realm_data && is_mapped(realm_data))) {
             gold = static_cast<double>(safe_read<int64_t>(realm_data + ck3::character::REALM_GOLD)) / 100000.0;
         }
-        r.key("gold"); r.value_float(gold);
+        r.key("gold"); if (realm_data && is_mapped(realm_data)) r.value_float(gold); else r.value_null();
 
         // Realm size. UNCHANGED MEANING: `realm_size` is the
         // count of titles this character holds DIRECTLY, all tiers, baronies
@@ -12094,8 +11813,7 @@ bool do_search_characters(const char* params_json, std::string* out) {
         r.key("realm_size"); r.value_int(realm_size);
         r.key("held_title_count"); r.value_int(realm_size);
         {
-            auto it = realm_county_index.find(id);
-            r.key("realm_counties"); r.value_int(it == realm_county_index.end() ? 0 : it->second);
+            r.key("realm_counties"); r.value_int(realm_counts.of(id));
         }
 
         // Tier
@@ -12190,7 +11908,8 @@ static bool mc_capital_xy(uintptr_t c, int32_t& out_x, int32_t& out_y) {
                     uintptr_t province = safe_read<uintptr_t>(barony + ck3::title_obj::PROVINCE_PTR);
                     if (province && is_mapped(province)) {
                         uintptr_t tmpl = safe_read<uintptr_t>(province + ck3::province::TEMPLATE_PTR);
-                        if (tmpl && is_mapped(tmpl)) {
+                        // province 0 is the seat of a camp or a horde: no place on the map
+                        if (tmpl && is_mapped(tmpl) && safe_read<uint32_t>(tmpl + ck3::province_template::PROVINCE_ID) != 0) {
                             out_x = safe_read<int32_t>(tmpl + ck3::province_template::CENTER_X);
                             out_y = safe_read<int32_t>(tmpl + ck3::province_template::CENTER_Y);
                             return true;
@@ -12198,8 +11917,9 @@ static bool mc_capital_xy(uintptr_t c, int32_t& out_x, int32_t& out_y) {
                     }
                 }
             }
-            uintptr_t liege_ptr = safe_read<uintptr_t>(title_realm + ck3::title_realm::LIEGE_PTR);
-            if (liege_ptr && is_mapped(liege_ptr)) { c = liege_ptr; continue; }
+            const uint32_t liege = get_liege_id_from_addr(c);
+            void* up = liege ? lookup_character(liege) : nullptr;
+            if (up && !is_sentinel(up)) { c = reinterpret_cast<uintptr_t>(up); continue; }
             return false;
         }
         return false;  // unlanded with no realm — skip (marriage browser is landed-focused)
@@ -12215,11 +11935,14 @@ static bool mc_capital_xy(uintptr_t c, int32_t& out_x, int32_t& out_y) {
 // is still surfaced (the proposal is later gated by discover(acceptance)).
 static bool mc_has_living_spouse(uintptr_t c) {
     uintptr_t family_ptr = safe_read<uintptr_t>(c + ck3::character::FAMILY_DATA);
-    if (!family_ptr || !is_mapped(family_ptr)) return false;
+    if (!family_ptr || !is_mapped(family_ptr)) {
+        if (family_ptr) read_gaps::unread("somebody's spouses");
+        return false;
+    }
     uintptr_t spouse_arr = family_ptr + ck3::family::SPOUSE_ARRAY;
     int32_t spouse_count = safe_read<int32_t>(spouse_arr + pdx_array::COUNT);
     uintptr_t spouse_data = safe_read<uintptr_t>(spouse_arr + 0x00);
-    if (!spouse_data || !is_mapped(spouse_data) || spouse_count <= 0 || spouse_count > 10) {
+    if (read_gaps::list(is_mapped(spouse_data), spouse_count, 100, "somebody's spouses") <= 0) {
         return false;
     }
     for (int i = 0; i < spouse_count; i++) {
@@ -12251,8 +11974,21 @@ static bool mc_is_betrothed(uintptr_t c) {
     return b != 0xFFFFFFFFu && (b & 0xFFFFFF) != 0;
 }
 
-// How a courtier is kin to the ruler whose court he is in ("child",
-// "parent", "sibling"), "" when none of the three. A marriage makes two rulers allies
+// True when a parent of `c` has `other` as a parent.
+static bool mc_grandparent_is(uint32_t father, uint32_t mother, uint32_t other) {
+    for (uint32_t p : {father, mother}) {
+        const uintptr_t pc = p ? reinterpret_cast<uintptr_t>(lookup_character(p)) : 0;
+        if (!pc || is_sentinel(reinterpret_cast<void*>(pc))) continue;
+        uint32_t gf, gm;
+        mc_parents(pc, gf, gm);
+        if (bridge::family_ids::is_parent(gf, gm, other)) return true;
+    }
+    return false;
+}
+
+// How a courtier is kin to the ruler whose court he is in ("child", "parent", "sibling",
+// "grandchild", "grandparent": the game's close family, game_concept_close_family), "" when
+// none of them. A marriage makes two rulers allies
 // only when each side is the ruler or his close family
 // (marriage_between_characters_unlocks_alliance_of_min_tier_trigger,
 // 00_marriage_triggers.txt), so a courtier who is not kin brings no alliance.
@@ -12260,9 +11996,11 @@ static const char* mc_kin_of(uintptr_t c, uint32_t cid, uintptr_t ruler, uint32_
     uint32_t cf, cm, rf, rm;
     mc_parents(c, cf, cm);
     mc_parents(ruler, rf, rm);
-    if ((cf && cf == rid) || (cm && cm == rid)) return "child";
-    if ((rf && rf == cid) || (rm && rm == cid)) return "parent";
-    if ((cf && cf == rf) || (cm && cm == rm)) return "sibling";
+    if (bridge::family_ids::is_parent(cf, cm, rid)) return "child";
+    if (bridge::family_ids::is_parent(rf, rm, cid)) return "parent";
+    if (bridge::family_ids::siblings(cf, cm, rf, rm)) return "sibling";
+    if (mc_grandparent_is(cf, cm, rid)) return "grandchild";
+    if (mc_grandparent_is(rf, rm, cid)) return "grandparent";
     return "";
 }
 
@@ -12373,7 +12111,7 @@ bool do_query_marriage_candidates(const char* params_json, std::string* out) {
             const uint32_t lid = immediate_liege_id(c);
             if (!lid || lid == actor_id) continue;
             void* lc = lookup_character(lid);
-            if (!lc || is_sentinel(lc)) continue;
+            if (!lc || is_sentinel(lc)) { read_gaps::unread("a candidate's liege"); continue; }
             court = reinterpret_cast<uintptr_t>(lc);
             const uintptr_t ltr = safe_read<uintptr_t>(court + ck3::character::TITLE_REALM_DATA);
             if (!ltr || !is_mapped(ltr)) continue;
@@ -12463,6 +12201,8 @@ bool do_query_marriage_candidates(const char* params_json, std::string* out) {
     r.key("action"); r.value_string("query_marriage_candidates");
     r.key("actor_id"); r.value_uint(actor_id);
     r.key("sort"); r.value_string(sort_str, strlen(sort_str));
+    // The key kept is the highest: for "age" that is the latest birth
+    r.key("sort_order"); r.value_string(strcmp(sort_str, "age") == 0 ? "youngest_first" : "highest_first");
     r.key("require_in_range"); r.value_bool(require_in_range);
     if (want_sex >= 0) { r.key("sex"); r.value_string(want_sex ? "female" : "male"); }
     if (skip_republics_asked) {
@@ -12560,7 +12300,7 @@ bool do_query_title_claimants(const char* params_json, std::string* out) {
 
     // Emit title info
     r.key("title_id"); r.value_uint(title_id);
-    auto display_name = ad_read_std_string(tobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+    auto display_name = title_display_name(tobj);
     if (!display_name.empty()) {
         r.key("title_name"); r.value_string(display_name.c_str(), display_name.size());
     }
@@ -12571,14 +12311,13 @@ bool do_query_title_claimants(const char* params_json, std::string* out) {
             r.key("title_key"); r.value_string(title_key.c_str(), title_key.size());
         }
         int tier = safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER);
-        if (tier >= 1 && tier <= 5) {
+        if (bridge::is_tier(tier)) {
             r.key("tier"); r.value_int(tier);
-            const char* tier_names[] = {"", "barony", "county", "duchy", "kingdom", "empire"};
-            r.key("tier_name"); r.value_string(tier_names[tier]);
+            r.key("tier_name"); r.value_string(bridge::tier_word(tier));
         }
     }
 
-    // Current holder (the war defender for a claim_cb on this title).
+    // Current holder.
     uint32_t holder_raw = safe_read<uint32_t>(tobj + ck3::title_obj::HOLDER_CHAR_ID);
     bool holder_present = false;
     DefenderState holder_state;
@@ -12592,13 +12331,7 @@ bool do_query_title_claimants(const char* params_json, std::string* out) {
             uintptr_t holder_addr = reinterpret_cast<uintptr_t>(holder);
             holder_ptr = holder;
             holder_char_id = holder_id;
-            std::string hname = ad_read_char_name(holder_addr);
-            if (!hname.empty()) {
-                r.key("holder_name"); r.value_string(hname.c_str(), hname.size());
-            }
-            // War-declarability honesty: the defender (holder) must be a legal
-            // claim_cb target — independent (intent_dispatch.cpp:1478) and not
-            // imprisoned (war_validity R4) — or the engine culls the war.
+            emit_char_name_as(r, "holder_name", "holder_name_key", holder_addr);
             holder_state = probe_defender_state(holder_addr);
             holder_present = true;
             r.key("holder_independent"); r.value_bool(holder_state.independent);
@@ -12609,17 +12342,28 @@ bool do_query_title_claimants(const char* params_json, std::string* out) {
         }
     }
 
-    // Attacker-vs-holder relation (alliance/truce/already-at-war) — constant per
-    // query (depends only on attacker+holder, NOT the claimant), so compute once
-    // outside the claimant loop. Mirrors the write-path target-state gates
-    // (intent_dispatch.cpp:1565-1571) + engine Gate 0, matching the strict
-    // surface. Only meaningful when an attacker is scoped and a holder exists.
-    bool holder_in_alliance = false, holder_in_truce = false, holder_already_at_war = false;
+    // The attacker against the ruler such a war is declared on: the realm the title lies in (claim_war_defender_for, the
+    // rule query_claims goes by), so a vassal's title is judged by his top liege and never reads "not independent" for
+    // the vassal's sake. One answer for every claimant.
+    bool holder_in_alliance = false, holder_in_truce = false, holder_already_at_war = false, holder_is_self = false;
     void* atk_char = (atk_id != 0) ? lookup_character(atk_id) : nullptr;
     if (atk_id != 0 && holder_present && atk_char && !is_sentinel(atk_char)) {
+        const uintptr_t atk_addr = reinterpret_cast<uintptr_t>(atk_char);
+        holder_is_self = holder_char_id == atk_id;
+        const uint32_t war_def = claim_war_defender_for(atk_addr, holder_char_id);
+        const uintptr_t def_addr = war_def ? char_addr_of(war_def) : 0;
+        if (def_addr) {
+            r.key("war_target_id"); r.value_uint(war_def);
+            if (war_def != holder_char_id) {
+                holder_ptr = reinterpret_cast<void*>(def_addr);
+                holder_char_id = war_def;
+                holder_state = probe_defender_state(def_addr);
+                r.key("war_target_independent"); r.value_bool(holder_state.independent);
+                r.key("war_target_imprisoned"); r.value_bool(holder_state.imprisoned);
+            }
+        }
         probe_alliance_truce(atk_char, holder_ptr, holder_in_alliance, holder_in_truce);
-        holder_already_at_war = actor_at_war_opposing(
-            reinterpret_cast<uintptr_t>(atk_char), holder_char_id);
+        holder_already_at_war = actor_at_war_opposing(atk_addr, holder_char_id);
         r.key("holder_in_alliance"); r.value_bool(holder_in_alliance);
         r.key("holder_in_truce"); r.value_bool(holder_in_truce);
         r.key("already_at_war_opposing"); r.value_bool(holder_already_at_war);
@@ -12630,10 +12374,7 @@ bool do_query_title_claimants(const char* params_json, std::string* out) {
     int32_t claimant_count = safe_read<int32_t>(tobj + ck3::title_obj::CLAIMANT_COUNT);
 
     // Sanity check
-    if (claimant_count < 0 || claimant_count > 500) {
-        if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] query_title_claimants: claimant_count=%d out of range, clamping to 0\n", claimant_count);
-        claimant_count = 0;
-    }
+    claimant_count = read_gaps::list(is_mapped(claimant_arr), claimant_count, 5000, "the claimants");
 
     // Cap at 50
     int32_t emit_count = (claimant_count > 50) ? 50 : claimant_count;
@@ -12648,7 +12389,7 @@ bool do_query_title_claimants(const char* params_json, std::string* out) {
 
             uint32_t char_id = char_ref & 0xFFFFFF;
             void* character = lookup_character(char_ref);
-            if (!character || is_sentinel(character)) continue;
+            if (!character || is_sentinel(character)) { read_gaps::unread("the claimants"); continue; }
 
             uintptr_t c = reinterpret_cast<uintptr_t>(character);
 
@@ -12676,7 +12417,7 @@ bool do_query_title_claimants(const char* params_json, std::string* out) {
                 uintptr_t claims_pdx = core_data + ck3::core_data::CLAIMS_ARRAY;  // core_data+0x1E8
                 uintptr_t claim_data_ptr = safe_read<uintptr_t>(claims_pdx + 0x00);
                 int32_t claim_cnt = safe_read<int32_t>(claims_pdx + pdx_array::COUNT);
-                if (claim_cnt < 0 || claim_cnt > 200) claim_cnt = 0;
+                claim_cnt = read_gaps::count(claim_cnt, 2000, "the claims");
 
                 for (int32_t j = 0; j < claim_cnt; j++) {
                     uintptr_t entry = claim_data_ptr + j * ck3::claim_entry::ENTRY_SIZE;
@@ -12690,8 +12431,9 @@ bool do_query_title_claimants(const char* params_json, std::string* out) {
                 }
             }
 
-            r.key("pressed"); r.value_bool(pressed);
-            r.key("implicit"); r.value_bool(implicit_flag);
+            if (!found_claim) read_gaps::unread("a claimant\'s claim");
+            r.key("pressed");  if (found_claim) r.value_bool(pressed); else r.value_null();
+            r.key("implicit"); if (found_claim) r.value_bool(implicit_flag); else r.value_null();
             if (found_claim) {
                 if (implicit_flag) {
                     r.key("type"); r.value_string("implicit");
@@ -12719,7 +12461,7 @@ bool do_query_title_claimants(const char* params_json, std::string* out) {
                     // Landed claimant → authoritative liege resolution
                     // (get_liege_id_from_addr normalizes the 0xFFFFFF "no-liege"
                     // sentinel and the junk economy-sentinel object the raw
-                    // title_realm+0x448 LIEGE_PTR returns for an independent
+                    // title_realm+0x448 (his royal court) returns for an independent
                     // ruler — dispatch_router.cpp:85). Returns 0 for a
                     // landless courtier (no title_realm), so the courtier_data
                     // fallback below still runs.
@@ -12740,11 +12482,12 @@ bool do_query_title_claimants(const char* params_json, std::string* out) {
                 }
                 r.key("in_attacker_court"); r.value_bool(in_court);
                 if (court_resolved) { r.key("liege_id"); r.value_uint(claimant_liege_id); }
-                // backable: pressed claim + claimant in attacker's court + holder
-                // (defender) is a legal target (independent, not imprisoned, not
-                // allied/truced with the attacker, not already at opposing war).
+                // backable: pressed claim + claimant in attacker's court + the war's
+                // target (above) in reach, no ally, no truce, not already fought.
+                const bool holder_reach = !holder_present ||
+                    claim_target_open(char_addr_of(atk_id), holder_char_id, holder_state);
                 bool holder_ok = !holder_present ||
-                                 (holder_state.independent && !holder_state.imprisoned
+                                 (!holder_is_self && holder_reach
                                   && !holder_in_alliance && !holder_in_truce
                                   && !holder_already_at_war);
                 // Per claim_rule.h: pressed, or the attacker's OWN claim
@@ -12754,8 +12497,8 @@ bool do_query_title_claimants(const char* params_json, std::string* out) {
                 if (!backable) {
                     const char* reason = (!usable) ? "claim_not_pressed"
                                        : (!in_court) ? "claimant_not_in_court"
-                                       : (holder_present && !holder_state.independent) ? "target_not_independent"
-                                       : (holder_present && holder_state.imprisoned) ? "target_imprisoned"
+                                       : (holder_is_self) ? "target_is_self"
+                                       : (!holder_reach) ? "target_not_independent"
                                        : (holder_present && holder_in_alliance) ? "target_in_alliance"
                                        : (holder_present && holder_in_truce) ? "target_in_truce"
                                        : "already_at_war_opposing";
@@ -12770,6 +12513,7 @@ bool do_query_title_claimants(const char* params_json, std::string* out) {
     r.end_array();
     if (claimant_count > 50) {
         r.key("truncated"); r.value_bool(true);
+        read_gaps::cut("the claimants", 50, claimant_count);
     }
     r.end_object();
 
@@ -12824,7 +12568,7 @@ bool do_query_title_history(const char* params_json, std::string* out) {
     r.key("action"); r.value_string("query_title_history");
     r.key("title_id"); r.value_uint(title_id);
 
-    auto display_name = ad_read_std_string(tobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+    auto display_name = title_display_name(tobj);
     if (!display_name.empty()) { r.key("title_name"); r.value_string(display_name.c_str(), display_name.size()); }
     uintptr_t type_ptr = safe_read<uintptr_t>(tobj + ck3::title_obj::TITLE_TYPE_PTR);
     if (type_ptr) {
@@ -12839,17 +12583,13 @@ bool do_query_title_history(const char* params_json, std::string* out) {
         r.key("current_holder_id"); r.value_uint(holder_id);
         void* holder = lookup_character(holder_raw);
         if (holder && !is_sentinel(holder)) {
-            std::string hname = ad_read_char_name(reinterpret_cast<uintptr_t>(holder));
-            if (!hname.empty()) { r.key("current_holder_name"); r.value_string(hname.c_str(), hname.size()); }
+            emit_char_name_as(r, "current_holder_name", "current_holder_name_key", reinterpret_cast<uintptr_t>(holder));
         }
     }
 
     uintptr_t hist_ptr = safe_read<uintptr_t>(tobj + ck3::title_obj::TITLE_HOLDER_HISTORY_PTR);
     int32_t hist_count = safe_read<int32_t>(tobj + ck3::title_obj::TITLE_HOLDER_HISTORY_COUNT);
-    if (hist_count < 0 || hist_count > 4096) {
-        if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] query_title_history: count=%d out of range, clamping 0\n", hist_count);
-        hist_count = 0;
-    }
+    hist_count = read_gaps::list(is_mapped(hist_ptr), hist_count, 65536, "the holders of the title");
     r.key("count"); r.value_int(hist_count);
 
     r.key("entries"); r.begin_array();
@@ -12860,7 +12600,7 @@ bool do_query_title_history(const char* params_json, std::string* out) {
             // Walk newest-first or oldest-first; entries are stored ascending by date.
             int idx = newest_first ? (hist_count - 1 - k) : k;
             uintptr_t e = hist_ptr + static_cast<uintptr_t>(idx) * ck3::title_obj::THHE_STRIDE;
-            if (!is_mapped(e)) break;
+            if (!is_mapped(e)) { read_gaps::unread("the holders of the title"); break; }
 
             uint32_t packed = safe_read<uint32_t>(e + ck3::title_obj::THHE_PACKED_DATE);
             if (since_packed && packed < since_packed) continue;  // before cutoff
@@ -12888,9 +12628,10 @@ bool do_query_title_history(const char* params_json, std::string* out) {
             if (cid != 0 && cid != 0xFFFFFF) {
                 r.key("char_id"); r.value_uint(cid);
                 void* ch = lookup_character(cref);
-                if (ch && !is_sentinel(ch)) {
-                    std::string cname = ad_read_char_name(reinterpret_cast<uintptr_t>(ch));
-                    if (!cname.empty()) { r.key("char_name"); r.value_string(cname.c_str(), cname.size()); }
+                // The entry keeps the whole id: a holder the game has since let go of may have left his slot to
+                // another, whose name is not his.
+                if (ch && !is_sentinel(ch) && safe_read<uint32_t>(reinterpret_cast<uintptr_t>(ch) + ck3::character::ID) == cref) {
+                    emit_char_name_as(r, "char_name", "char_name_key", reinterpret_cast<uintptr_t>(ch));
                 }
             }
             r.end_object();
@@ -12948,7 +12689,7 @@ bool do_query_title_succession(const char* params_json, std::string* out) {
     r.key("action"); r.value_string("query_title_succession");
     r.key("title_id"); r.value_uint(title_id);
 
-    auto display_name = ad_read_std_string(tobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+    auto display_name = title_display_name(tobj);
     if (!display_name.empty()) { r.key("title_name"); r.value_string(display_name.c_str(), display_name.size()); }
     uintptr_t type_ptr = safe_read<uintptr_t>(tobj + ck3::title_obj::TITLE_TYPE_PTR);
     int tier = 0;
@@ -12956,7 +12697,7 @@ bool do_query_title_succession(const char* params_json, std::string* out) {
         auto title_key = ad_read_std_string(type_ptr + ck3::db_object::NAME_KEY);
         if (!title_key.empty()) { r.key("title_key"); r.value_string(title_key.c_str(), title_key.size()); }
         tier = safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER);
-        if (tier >= 1 && tier <= 5) { r.key("tier"); r.value_int(tier); }
+        if (bridge::is_tier(tier)) { r.key("tier"); r.value_int(tier); }
     }
 
     uint32_t holder_raw = safe_read<uint32_t>(tobj + ck3::title_obj::HOLDER_CHAR_ID);
@@ -12965,8 +12706,7 @@ bool do_query_title_succession(const char* params_json, std::string* out) {
         r.key("current_holder_id"); r.value_uint(holder_id);
         void* holder = lookup_character(holder_raw);
         if (holder && !is_sentinel(holder)) {
-            std::string hname = ad_read_char_name(reinterpret_cast<uintptr_t>(holder));
-            if (!hname.empty()) { r.key("current_holder_name"); r.value_string(hname.c_str(), hname.size()); }
+            emit_char_name_as(r, "current_holder_name", "current_holder_name_key", reinterpret_cast<uintptr_t>(holder));
         }
     }
 
@@ -12980,10 +12720,10 @@ bool do_query_title_succession(const char* params_json, std::string* out) {
         r.key("title_laws"); r.begin_array();
         const uintptr_t laws = safe_read<uintptr_t>(tobj + ck3::title_obj::SUCC_LAW_VECTOR_DATA);
         const int32_t nlaws = safe_read<int32_t>(tobj + ck3::title_obj::SUCC_LAW_VECTOR_COUNT);
-        if (laws && is_mapped(laws) && nlaws > 0 && nlaws <= 16) {
+        if (read_gaps::list(is_mapped(laws), nlaws, 64, "the title's succession laws") > 0) {
             for (int32_t i = 0; i < nlaws; ++i) {
                 const uintptr_t law = safe_read<uintptr_t>(laws + static_cast<uintptr_t>(i) * 8);
-                if (!law || !is_mapped(law)) continue;
+                if (!law || !is_mapped(law)) { read_gaps::unread("the title's succession laws"); continue; }
                 const std::string nm = ad_read_std_string(law + ck3::realm_law_entry::LAW_NAME);
                 if (!nm.empty()) r.value_string(nm.c_str(), nm.size());
             }
@@ -12999,10 +12739,8 @@ bool do_query_title_succession(const char* params_json, std::string* out) {
         r.value_string("call query_election_state(title_id) for candidate vote tallies");
     }
 
-    int32_t designated = safe_read<int32_t>(tobj + ck3::title_obj::DESIGNATED_HEIR_ID);
-    if (designated != -1 && designated != 0) {
-        r.key("designated_heir_id"); r.value_int(designated & 0xFFFFFF);
-    }
+    if (void* hch = (holder_raw != 0 && holder_raw != 0xFFFFFFFF) ? lookup_character(holder_raw) : nullptr; hch && !is_sentinel(hch))
+        if (const uint32_t dh = designated_heir_of(reinterpret_cast<uintptr_t>(hch))) { r.key("designated_heir_id"); r.value_uint(dh); }
 
     // Ordered heir line. Position 1 = inherits next. The line with the holder's children first
     // (title_line); the cached SUCCESSION_HEIRS array is the line as of its last rebuild (heir_cache says
@@ -13011,24 +12749,24 @@ bool do_query_title_succession(const char* params_json, std::string* out) {
     int32_t heir_count = static_cast<int32_t>(tline.line.size());
     {
         void* hch = (holder_raw != 0 && holder_raw != 0xFFFFFFFF) ? lookup_character(holder_raw) : nullptr;
-        const uint32_t hd = (hch && !is_sentinel(hch)) ? char_dynasty_id(reinterpret_cast<uintptr_t>(hch)) : 0;
-        if (hd) { r.key("holder_dynasty_id"); r.value_uint(hd); }
+        const uint32_t hd = (hch && !is_sentinel(hch)) ? char_dynasty_id(reinterpret_cast<uintptr_t>(hch)) : bridge::kNoHouse;
+        if (bridge::is_dynasty(hd)) { r.key("holder_dynasty_id"); r.value_uint(hd); }
     }
     r.key("heir_count"); r.value_int(heir_count);
     emit_line_diag(r, tline);
     r.key("heirs"); r.begin_array();
     int max_heirs = (heir_count > 16) ? 16 : heir_count;
+    if (heir_count > max_heirs) read_gaps::cut("the heirs", max_heirs, heir_count);
     for (int hi = 0; hi < max_heirs; ++hi) {
         uint32_t heir_cid = tline.line[static_cast<size_t>(hi)];
         void* heir_char = lookup_character(heir_cid);
-        if (!heir_char || is_sentinel(heir_char)) continue;
-        std::string heir_name = ad_read_char_name(reinterpret_cast<uintptr_t>(heir_char));
+        if (!heir_char || is_sentinel(heir_char)) { read_gaps::unread("the heirs"); continue; }
         r.begin_object();
         r.key("position"); r.value_int(hi + 1);
         r.key("character_id"); r.value_uint(heir_cid);
-        if (!heir_name.empty()) { r.key("name"); r.value_string(heir_name.c_str(), heir_name.size()); }
+        emit_char_name(r, reinterpret_cast<uintptr_t>(heir_char));
         const uint32_t hd = char_dynasty_id(reinterpret_cast<uintptr_t>(heir_char));
-        if (hd) { r.key("dynasty_id"); r.value_uint(hd); }
+        if (bridge::is_dynasty(hd)) { r.key("dynasty_id"); r.value_uint(hd); }
         r.end_object();
     }
     r.end_array();
@@ -13039,10 +12777,9 @@ bool do_query_title_succession(const char* params_json, std::string* out) {
         r.key("primary_heir_id"); r.value_uint(h0);
         void* h0c = lookup_character(h0);
         if (h0c && !is_sentinel(h0c)) {
-            std::string n = ad_read_char_name(reinterpret_cast<uintptr_t>(h0c));
-            if (!n.empty()) { r.key("primary_heir_name"); r.value_string(n.c_str(), n.size()); }
+            emit_char_name_as(r, "primary_heir_name", "primary_heir_name_key", reinterpret_cast<uintptr_t>(h0c));
             const uint32_t hd = char_dynasty_id(reinterpret_cast<uintptr_t>(h0c));
-            if (hd) { r.key("primary_heir_dynasty_id"); r.value_uint(hd); }
+            if (bridge::is_dynasty(hd)) { r.key("primary_heir_dynasty_id"); r.value_uint(hd); }
         }
     }
 
@@ -13121,9 +12858,10 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
         uintptr_t claims_pdx = core_data + ck3::core_data::CLAIMS_ARRAY;
         uintptr_t claim_data_ptr = safe_read<uintptr_t>(claims_pdx + 0x00);
         int32_t claim_count = safe_read<int32_t>(claims_pdx + pdx_array::COUNT);
-        if (claim_count < 0 || claim_count > 200) claim_count = 0;
+        claim_count = read_gaps::count(claim_count, 2000, "the claims");
 
-        for (int32_t i = 0; i < claim_count && target_count < 50; i++) {
+        for (int32_t i = 0; i < claim_count; i++) {
+            if (target_count >= 50) { read_gaps::cut("the wars listed", 50); break; }
             uintptr_t entry = claim_data_ptr + i * ck3::claim_entry::ENTRY_SIZE;
             uint32_t title_id_raw = safe_read<uint32_t>(entry + ck3::claim_entry::TITLE_ID);
             uint32_t title_id = title_id_raw & 0xFFFFFF;
@@ -13134,7 +12872,7 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
 
             // Resolve the title to find its holder
             uintptr_t tobj = lookup_title_obj(title_id);
-            if (!tobj) continue;
+            if (!tobj) { read_gaps::unread("the titles"); continue; }
 
             uint32_t holder_raw = safe_read<uint32_t>(tobj + ck3::title_obj::HOLDER_CHAR_ID);
             if (holder_raw == 0 || holder_raw == 0xFFFFFFFF) continue;
@@ -13144,7 +12882,7 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
             if (holder_id == actor_id) continue;
 
             void* holder = lookup_character(holder_raw);
-            if (!holder || is_sentinel(holder)) continue;
+            if (!holder || is_sentinel(holder)) { read_gaps::unread("the titles"); continue; }
 
             // Check holder is alive
             bool holder_alive = g_char_is_alive ? g_char_is_alive(holder) : true;
@@ -13172,16 +12910,15 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
 
             r.key("title_id"); r.value_uint(title_id);
 
-            auto title_display = ad_read_std_string(tobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+            auto title_display = title_display_name(tobj);
             if (!title_display.empty()) {
                 r.key("title_name"); r.value_string(title_display.c_str(), title_display.size());
             }
 
             int tier = get_title_tier(tobj);
-            if (tier >= 1 && tier <= 5) {
+            if (bridge::is_tier(tier)) {
                 r.key("tier"); r.value_int(tier);
-                const char* tier_names[] = {"", "barony", "county", "duchy", "kingdom", "empire"};
-                r.key("tier_name"); r.value_string(tier_names[tier]);
+                r.key("tier_name"); r.value_string(bridge::tier_word(tier));
             }
 
             r.key("cb_type"); r.value_string("claim");
@@ -13211,13 +12948,13 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
             r.key("already_at_war_opposing"); r.value_bool(t_opp);
             // Per claim_rule.h: the actor's OWN claim
             const bool usable = claim_rule::claim_usable(true, pressed != 0, /*claimant_is_actor=*/true);
-            bool declarable = usable && ds.independent && !ds.imprisoned
+            const bool in_reach = claim_target_open(ac, def_id, ds);
+            bool declarable = usable && in_reach
                               && !t_in_alliance && !t_in_truce && !t_opp;
             r.key("declarable"); r.value_bool(declarable);
             if (!declarable) {
                 const char* reason = (!usable) ? "claim_not_pressed"
-                                   : (!ds.independent) ? "target_not_independent"
-                                   : (ds.imprisoned) ? "target_imprisoned"
+                                   : (!in_reach) ? "target_not_independent"
                                    : (t_in_alliance) ? "target_in_alliance"
                                    : (t_in_truce) ? "target_in_truce"
                                    : "already_at_war_opposing";
@@ -13232,8 +12969,8 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
 
     // --- 2. Independence war target (if actor is a vassal) ---
     // Resolve the actor's liege via the AUTHORITATIVE resolver
-    // (get_liege_id_from_addr) instead of the raw, unreliable title_realm+0x448
-    // LIEGE_PTR. The raw pointer for an INDEPENDENT actor points at a junk
+    // (get_liege_id_from_addr), not from title_realm+0x448,
+    // the royal court. For an INDEPENDENT actor that is a junk
     // economy/sentinel object whose char-id reads 0xFFFFFF, which the superseded code
     // emitted as a bogus independence row against character 16777215 — a doomed
     // war the engine culls. The resolver returns 0 for an independent actor, so
@@ -13272,11 +13009,10 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
                     bool l_opp = actor_at_war_opposing(ac, liege_id);
                     r.key("target_in_truce"); r.value_bool(l_in_truce);
                     r.key("already_at_war_opposing"); r.value_bool(l_opp);
-                    bool indep_declarable = !lds.imprisoned && !l_in_truce && !l_opp;
+                    bool indep_declarable = !l_in_truce && !l_opp;
                     r.key("declarable"); r.value_bool(indep_declarable);
                     if (!indep_declarable) {
-                        const char* reason = (lds.imprisoned) ? "target_imprisoned"
-                                           : (l_in_truce) ? "target_in_truce"
+                        const char* reason = (l_in_truce) ? "target_in_truce"
                                            : "already_at_war_opposing";
                         r.key("block_reason"); r.value_string(reason);
                     } else {
@@ -13333,25 +13069,25 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
             if (tr && is_mapped(tr)) {
                 uintptr_t ta = safe_read<uintptr_t>(tr + ck3::title_realm::TITLE_ARRAY_PTR);
                 int32_t tc = safe_read<int32_t>(tr + ck3::title_realm::TITLE_ARRAY_COUNT);
-                if (tc < 0 || tc > 500) tc = 0;
+                tc = read_gaps::count(tc, 500, "the held titles");
                 for (int32_t i = 0; ta && is_mapped(ta) && i < tc; i++) {
                     uint32_t tid = safe_read<uint32_t>(ta + i * 4) & 0xFFFFFF;
                     uintptr_t tobj = lookup_title_obj(tid);
-                    if (!tobj) continue;
+                    if (!tobj) { read_gaps::unread("the titles"); continue; }
                     int tier = get_title_tier(tobj);
                     if (tier == 2) {  // county → its de-jure duchy (+ kingdom)
-                        uint32_t dj = safe_read<uint32_t>(tobj + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
+                        uint32_t dj = dejure_up(tobj);
                         if (dj) {
                             our_duchies.insert(dj);
                             uintptr_t dobj = lookup_title_obj(dj);
                             if (dobj) {
-                                uint32_t kid = safe_read<uint32_t>(dobj + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
+                                uint32_t kid = dejure_up(dobj);
                                 if (kid) our_kingdoms.insert(kid);
                             }
                         }
                     } else if (tier == 3) {  // duchy
                         our_duchies.insert(tid);
-                        uint32_t kid = safe_read<uint32_t>(tobj + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
+                        uint32_t kid = dejure_up(tobj);
                         if (kid) our_kingdoms.insert(kid);
                     }
                 }
@@ -13370,7 +13106,7 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
         std::map<uint32_t, uint32_t> top_of_holder;     // holder_id -> top-liege id
         std::set<uint32_t> rejected_lieges;             // top-lieges already discarded (not our target)
         auto consider_county = [&](uint32_t county_id) {
-            if (target_count >= 50) return;
+            if (target_count >= 50) { read_gaps::cut("the wars listed", 50); return; }
             uintptr_t cobj = lookup_title_obj(county_id);
             if (!cobj || get_title_tier(cobj) != 2) return;
             uint32_t holder_raw = safe_read<uint32_t>(cobj + ck3::title_obj::HOLDER_CHAR_ID);
@@ -13448,15 +13184,10 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
             r.key("target_in_truce"); r.value_bool(tl_truce);
             r.key("already_at_war_opposing"); r.value_bool(tl_opp);
             {
-                bool decl = !kin && !tl_alliance && !tl_truce && !tl_opp && !tds.imprisoned;
+                const bool decl = !tl_opp;
                 r.key("declarable"); r.value_bool(decl);
                 if (!decl) {
-                    const char* reason = kin ? "target_is_kin"
-                                       : tds.imprisoned ? "target_imprisoned"
-                                       : tl_alliance ? "target_in_alliance"
-                                       : tl_truce ? "target_in_truce"
-                                       : "already_at_war_opposing";
-                    r.key("block_reason"); r.value_string(reason);
+                    r.key("block_reason"); r.value_string("already_at_war_opposing");
                 } else {
                     declarable_count++;
                 }
@@ -13480,15 +13211,10 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
                 r.key("target_in_truce"); r.value_bool(tl_truce);
                 r.key("already_at_war_opposing"); r.value_bool(tl_opp);
                 {
-                    bool decl = !kin && !tl_alliance && !tl_truce && !tl_opp && !tds.imprisoned;
+                    const bool decl = !tl_opp;
                     r.key("declarable"); r.value_bool(decl);
                     if (!decl) {
-                        const char* reason = kin ? "target_is_kin"
-                                           : tds.imprisoned ? "target_imprisoned"
-                                           : tl_alliance ? "target_in_alliance"
-                                           : tl_truce ? "target_in_truce"
-                                           : "already_at_war_opposing";
-                        r.key("block_reason"); r.value_string(reason);
+                        r.key("block_reason"); r.value_string("already_at_war_opposing");
                     } else {
                         declarable_count++;
                     }
@@ -13501,32 +13227,32 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
 
         // De-jure duchies: enumerate counties directly.
         for (uint32_t dj : our_duchies) {
-            if (target_count >= 50) break;
+            if (target_count >= 50) { read_gaps::cut("the wars listed", 50); break; }
             uintptr_t dobj = lookup_title_obj(dj);
-            if (!dobj) continue;
+            if (!dobj) { read_gaps::unread("the titles"); continue; }
             uintptr_t sa = safe_read<uintptr_t>(dobj + ck3::title_obj::SUB_TITLE_ARRAY);
             int32_t sc = safe_read<int32_t>(dobj + ck3::title_obj::SUB_TITLE_COUNT);
-            if (sc < 0 || sc > 200) sc = 0;
-            for (int32_t i = 0; sa && is_mapped(sa) && i < sc && target_count < 50; i++)
+            sc = read_gaps::count(sc, 200, "the titles under a title");
+            for (int32_t i = 0; sa && is_mapped(sa) && i < sc; i++)
                 consider_county(safe_read<uint32_t>(sa + i * 4) & 0xFFFFFF);
         }
         // De-jure kingdoms: walk their duchies' counties (skip already-done duchies).
         for (uint32_t kid : our_kingdoms) {
-            if (target_count >= 50) break;
+            if (target_count >= 50) { read_gaps::cut("the wars listed", 50); break; }
             uintptr_t kobj = lookup_title_obj(kid);
-            if (!kobj) continue;
+            if (!kobj) { read_gaps::unread("the titles"); continue; }
             uintptr_t ka = safe_read<uintptr_t>(kobj + ck3::title_obj::SUB_TITLE_ARRAY);
             int32_t kc = safe_read<int32_t>(kobj + ck3::title_obj::SUB_TITLE_COUNT);
-            if (kc < 0 || kc > 200) kc = 0;
-            for (int32_t i = 0; ka && is_mapped(ka) && i < kc && target_count < 50; i++) {
+            kc = read_gaps::count(kc, 200, "the titles under a title");
+            for (int32_t i = 0; ka && is_mapped(ka) && i < kc; i++) {
                 uint32_t dj = safe_read<uint32_t>(ka + i * 4) & 0xFFFFFF;
                 if (our_duchies.count(dj)) continue;
                 uintptr_t dobj = lookup_title_obj(dj);
-                if (!dobj) continue;
+                if (!dobj) { read_gaps::unread("the titles"); continue; }
                 uintptr_t sa = safe_read<uintptr_t>(dobj + ck3::title_obj::SUB_TITLE_ARRAY);
                 int32_t sc = safe_read<int32_t>(dobj + ck3::title_obj::SUB_TITLE_COUNT);
-                if (sc < 0 || sc > 200) sc = 0;
-                for (int32_t j = 0; sa && is_mapped(sa) && j < sc && target_count < 50; j++)
+                sc = read_gaps::count(sc, 200, "the titles under a title");
+                for (int32_t j = 0; sa && is_mapped(sa) && j < sc; j++)
                     consider_county(safe_read<uint32_t>(sa + j * 4) & 0xFFFFFF);
             }
         }
@@ -13550,15 +13276,14 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
     // reader counting "declarable" saw 5 here while the strict engine CB check
     // (query_cb_validity_strict / cbs / plan_war) returned 0 of 98 for the
     // same neighbours. The strict check is authoritative; this list is the
-    // candidate set (relation gates only: kin, alliance, truce, imprisonment,
-    // already at war; no CB validity, geography or cost).
+    // candidate set (a war between the two and, for a claim, what this toolkit
+    // sends; no CB validity, geography or cost).
     r.key("declarable_authoritative"); r.value_bool(false);
     r.key("authority"); r.value_string(
-        "candidates only: declarable here means no relation gate (kin, alliance, truce, "
-        "imprisonment, already at war) blocks the row. Whether the game will accept the "
-        "war is decided by the strict engine CB check: cbs(target_id) or "
-        "discover(what='valid_cbs_strict'), which plan_war also runs. Trust that answer "
-        "when the two disagree.");
+        "candidates only: declarable here means that no war between the two bars the row and, for a claim, that it is "
+        "pressed or your own on an independent ruler who is no ally of yours and in no truce with you (this toolkit "
+        "sends no other claim war). Kinship, an alliance, a truce and a prisoner are told as facts. Whether the game "
+        "takes the war is asked by cbs(target_id) or discover(what='valid_cbs_strict').");
     r.end_object();
 
     if (out) *out = r.take();
@@ -13576,7 +13301,7 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
 // map. Without it the candidates are the duchies the ruler partly holds and the
 // ones bordering the realm. Whether the war can be declared is the engine's own
 // check (county_conquest_cb through CB_VALIDITY_CHECK, which carries the game's
-// neighbour and sea-reach rules); the bridge only pre-filters relations.
+// neighbour and sea-reach rules).
 //
 // Algorithm (bounded, PAUSED-safe pure reads + one optional game-thread engine
 // check per top candidate):
@@ -13588,15 +13313,11 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
 //      (c) when include_expansion, duchies with a county in the reach frontier.
 //      The de-jure tree (title_obj::SUB_TITLE_ARRAY / DE_JURE_PARENT) is static map
 //      data, so (b) works for any title whoever holds it.
-//   3. For each candidate duchy's NOT-held counties: emit county_id/key, holder,
-//      holder top-liege, independence, kin/allied/truced flags, de_jure_duchy, and
-//      a HEURISTIC conquerable_now mirroring the county_conquest gates
-//      (independent + not-kin + not-allied + not-truced + not-already-at-war +
-//      adjacent). Per-duchy rollup {held_by_ruler_count,total_count,remaining[]}.
-//   4. Authoritative: for up to MAX_ENGINE_CHECKS best heuristic candidates, run
-//      the engine cb_query_strict_full_sync and set conquerable_now from the
-//      county_conquest_cb inner verdict. Bounded + short per-check timeout so a
-//      wedged/paused game thread degrades to the heuristic (never hangs).
+//   3. For each candidate duchy's counties not held: the holder, his top liege, the ruler a war
+//      for it is declared on, the relations with that ruler, and conquerable_now.
+//   4. conquerable_now is the engine's verdict (cb_query_strict_full_sync, county_conquest_cb) on
+//      that ruler, for up to max_engine_checks of them; null with the reason where it was not asked.
+//      Bounded + short per-check timeout, so a paused game thread leaves nulls and never hangs.
 // =============================================================================
 
 // A dynasty id is only a dynasty id if DYNASTY_DB agrees it is one.
@@ -13622,7 +13343,7 @@ bool do_query_valid_war_targets(const char* params_json, std::string* out) {
 // measurement that found this defect had the same floor, and "incidence may be
 // higher than measured" is the finding's own sentence.
 static bool dynasty_id_resolves(uint32_t id) {
-    if (id == 0 || id == 0xFFFFFFFF) return false;
+    if (!bridge::is_dynasty(id)) return false;
     uintptr_t d = ad_db_lookup(ck3::globals::DYNASTY_DB, id & 0xFFFFFF);
     if (!d || !is_mapped(d)) return false;
     uintptr_t sentinel = safe_read_offset<uintptr_t>(ck3::globals::DYNASTY_DB_SENTINEL);
@@ -13630,7 +13351,7 @@ static bool dynasty_id_resolves(uint32_t id) {
     return (safe_read<uint32_t>(d + dynasty_obj::ID) & 0xFFFFFF) == (id & 0xFFFFFF);
 }
 
-// Read a character's dynasty id (0 if unresolved). Mirrors do_query_dynasty.
+// Read a character's dynasty id (kNoHouse if unresolved: 0 is a dynasty). Mirrors do_query_dynasty.
 // family+0x10 is 0/0xFFFFFFFF for landed rulers, so
 // derive dynasty_id from the house (char+0x150 -> HOUSE_DB -> +0x24) as a fallback.
 //
@@ -13641,7 +13362,7 @@ static bool dynasty_id_resolves(uint32_t id) {
 // date. BOTH PATHS ARE NOW VALIDATED against DYNASTY_DB, and a value that does
 // not resolve falls THROUGH rather than being returned.
 //
-// UNRESOLVED (0) IS THE SAFE DIRECTION AND IT IS NOT MERELY SAFER -- it is what
+// UNRESOLVED IS THE SAFE DIRECTION AND IT IS NOT MERELY SAFER -- it is what
 // the consumer already handles: side_predicate REFUSES to say `not_english` for
 // a top liege whose dynasty could not be read, because that liege might belong
 // to the dynasty we failed to read. A wrong-but-plausible id gets no such
@@ -13652,33 +13373,31 @@ static bool dynasty_id_resolves(uint32_t id) {
 // why it "populated at runtime" and resolved as a living character. The dynasty is
 // read from the house only.
 static uint32_t char_dynasty_id(uintptr_t char_addr) {
-    if (!char_addr || !is_mapped(char_addr)) return 0;
-    uint32_t house_id = safe_read<uint32_t>(char_addr + ck3::character::HOUSE_ID_DIRECT);
-    if (house_id != 0 && house_id != 0xFFFFFFFF) {
-        uintptr_t hobj = ad_db_lookup(ck3::globals::HOUSE_DB, house_id & 0xFFFFFF);
+    const uint32_t house_id = char_house_id(char_addr);
+    if (bridge::is_house(house_id)) {
+        uintptr_t hobj = ad_db_lookup(ck3::globals::HOUSE_DB, house_id);
         if (hobj && is_mapped(hobj)) {
             uint32_t d = safe_read<uint32_t>(hobj + dynasty_house_obj::DYNASTY_ID);
             if (dynasty_id_resolves(d)) return d & 0xFFFFFF;
         }
     }
-    return 0;
+    return bridge::kNoHouse;
 }
 
-// FIX #is_kin: read a character's house id (0 if none). char+0x150 is the reliable kin field
+// FIX #is_kin: read a character's house id (kNoHouse if none). char+0x150 is the reliable kin field
 // (uniformly populated where family+0x10/+0x18 are 0xFFFFFFFF for landed rulers).
 static uint32_t char_house_id(uintptr_t char_addr) {
-    if (!char_addr || !is_mapped(char_addr)) return 0;
-    uint32_t h = safe_read<uint32_t>(char_addr + ck3::character::HOUSE_ID_DIRECT);
-    if (h == 0 || h == 0xFFFFFFFF) return 0;
-    return h & 0xFFFFFF;
+    if (!char_addr || !is_mapped(char_addr)) return bridge::kNoHouse;
+    const uint32_t h = safe_read<uint32_t>(char_addr + ck3::character::HOUSE_ID_DIRECT);
+    return bridge::is_house(h) ? h & 0xFFFFFF : bridge::kNoHouse;
 }
 
 // House-primary kin test. House match is primary (uniformly populated); dynasty match is the
 // secondary catch (cadet members whose house differs but dynasty matches).
 static bool is_kin_of(uintptr_t target, uint32_t ref_house, uint32_t ref_dyn) {
     if (!target || !is_mapped(target)) return false;
-    if (ref_house != 0 && char_house_id(target) == ref_house) return true;
-    if (ref_dyn != 0 && char_dynasty_id(target) == ref_dyn) return true;
+    if (bridge::is_house(ref_house) && char_house_id(target) == ref_house) return true;
+    if (bridge::is_dynasty(ref_dyn) && char_dynasty_id(target) == ref_dyn) return true;
     return false;
 }
 
@@ -13688,7 +13407,7 @@ static bool family_array_contains(uintptr_t family_ptr, size_t arr_off, uint32_t
     if (!family_ptr || !is_mapped(family_ptr) || cid == 0) return false;
     uintptr_t data = safe_read<uintptr_t>(family_ptr + arr_off);
     int32_t cnt = safe_read<int32_t>(family_ptr + arr_off + pdx_array::COUNT);
-    if (!data || !is_mapped(data) || cnt <= 0 || cnt > 200) return false;
+    if (read_gaps::list(is_mapped(data), cnt, 500, "the family") <= 0) return false;
     for (int32_t i = 0; i < cnt; i++) {
         uint32_t v = safe_read<uint32_t>(data + static_cast<uintptr_t>(i) * 4) & 0xFFFFFF;
         if (v == (cid & 0xFFFFFF)) return true;
@@ -13715,23 +13434,9 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
     uint32_t ruler_house = char_house_id(rc);  // FIX #is_kin: house-primary kin test
 
     // Tunables (bounded scan).
-    // ★ SECTION-A FIX (re_throughput_validation_unblock.md): the engine-check loop
-    // is SERIAL on the IPC thread (single-flight g_cb_query slot), so each check is
-    // effectively ~one tick + up-to-engine_timeout_ms, and N checks stack. The old
-    // defaults (6 × 1200ms ≈ 7.2s + 1.5s pulse + lock) exceeded a typical client read
-    // timeout (10s recv, but with connect/retry overhead the worst case crossed it),
-    // so the client gave up before the verdict landed (the 12-25s no-response band).
-    // Lower defaults to 3 × 800ms ≈ 2.4s worst case so the response ALWAYS lands well
-    // under the client timeout. Un-checked candidates degrade to the heuristic
-    // (conquerable_now_source="heuristic" / block_reason="not_adjacent_unverified") —
-    // a documented, non-fatal degradation; the agent re-queries a specific target via
-    // query_cbs_for_target for the authoritative verdict, or raises max_engine_checks
-    // (clamped at 16) when it has budgeted for a longer call. The handler
-    // runs on the game thread in either clock state, and each engine check runs
-    // there directly (cb_query_strict_full_sync services the slot inline on the
-    // game thread), so no check waits on a slot nobody services (the heuristic-
-    // only rows of one test run). The checks hold the session's command mutex
-    // while they run, which is the other reason the default stays at 3.
+    // The checks run one after another on the game thread and hold the session's command mutex, each up to
+    // engine_timeout_ms: 3 x 800 ms stays under a client's read timeout. A ruler not reached reads null with
+    // not_asked; a caller with more time raises max_engine_checks (at most 16).
     int max_engine_checks = json_get_int(params_json, "max_engine_checks");
     if (max_engine_checks < 0) max_engine_checks = 0;
     if (max_engine_checks == 0 && !json_has_key(params_json, "max_engine_checks"))
@@ -13781,7 +13486,7 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
         std::string rn = ad_read_char_name(rc);
         if (!rn.empty()) { r.key("ruler_name"); r.value_string(rn.c_str(), rn.size()); }
     }
-    r.key("ruler_dynasty_id"); r.value_uint(ruler_dyn);
+    r.key("ruler_dynasty_id"); if (bridge::is_dynasty(ruler_dyn)) r.value_uint(ruler_dyn); else r.value_null();
 
     // --- Title DB handle (shared) ---
     uintptr_t db = safe_read_offset<uintptr_t>(ck3::globals::TITLE_DB);
@@ -13841,19 +13546,19 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
         // held_duchies_partial (only the controlled ruler's own holdings).
         auto add_held_counties = [&](uintptr_t cc, bool is_ruler) {
             uintptr_t tr = safe_read<uintptr_t>(cc + ck3::character::TITLE_REALM_DATA);
-            if (!tr || !is_mapped(tr)) return;
+            if (!tr || !is_mapped(tr)) { read_gaps::unread("a part of the realm"); return; }
             uintptr_t arr = safe_read<uintptr_t>(tr + ck3::title_realm::TITLE_ARRAY_PTR);
             int32_t cnt = safe_read<int32_t>(tr + ck3::title_realm::TITLE_ARRAY_COUNT);
-            if (cnt < 0 || cnt > 500) cnt = 0;
+            cnt = read_gaps::count(cnt, 500, "the held titles of the realm");
             if (!arr || !is_mapped(arr)) return;
             for (int32_t i = 0; i < cnt; i++) {
                 uint32_t tid = safe_read<uint32_t>(arr + i * 4) & 0xFFFFFF;
                 uintptr_t tobj = title_at(tid);
-                if (!tobj) continue;
+                if (!tobj) { read_gaps::unread("the titles"); continue; }
                 if (get_title_tier(tobj) != 2) continue;  // counties only
                 if (is_ruler) {
                     held_counties.insert(tid);
-                    uint32_t dj = safe_read<uint32_t>(tobj + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
+                    uint32_t dj = dejure_up(tobj);
                     if (dj) held_duchies_partial.insert(dj);
                 }
                 reach_county_tids.insert(tid);   // realm county → candidate-duchy source
@@ -13862,7 +13567,7 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
                 if (cd && is_mapped(cd)) {
                     uintptr_t nbr = safe_read<uintptr_t>(cd + ck3::county::NEIGHBOR_ARRAY);
                     int32_t nc = safe_read<int32_t>(cd + ck3::county::NEIGHBOR_COUNT);
-                    if (nc < 0 || nc > 100) nc = 0;
+                    nc = read_gaps::count(nc, 100, "the neighbouring counties");
                     if (nbr && is_mapped(nbr)) {
                         for (int32_t k = 0; k < nc; k++) {
                             uintptr_t ncd = safe_read<uintptr_t>(nbr + k * 8);
@@ -13893,11 +13598,12 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
                             && visited_rulers.size() < MAX_REALM_RULERS; qi++) {
             uint32_t cur_id = frontier_rulers[qi];
             void* cur = (cur_id == ruler_id) ? ruler : lookup_character(cur_id);
-            if (!cur || is_sentinel(cur)) continue;
+            if (!cur || is_sentinel(cur)) { read_gaps::unread("the rulers of the realm"); continue; }
             uintptr_t cur_tr = safe_read<uintptr_t>(
                 reinterpret_cast<uintptr_t>(cur) + ck3::character::TITLE_REALM_DATA);
-            if (!cur_tr || !is_mapped(cur_tr)) continue;
+            if (!cur_tr || !is_mapped(cur_tr)) { read_gaps::unread("the rulers of the realm"); continue; }
             for (uint32_t vid : direct_vassal_ids(cur_tr, cur_id)) {
+                if (visited_rulers.size() >= MAX_REALM_RULERS) read_gaps::cut("the rulers of the realm", MAX_REALM_RULERS);
                 if (visited_rulers.count(vid)) continue;
                 visited_rulers.insert(vid);
                 if (visited_rulers.size() >= MAX_REALM_RULERS) break;
@@ -13910,38 +13616,38 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
         }
     }
 
-    // Candidate holder cache to dedupe relation/engine probing.
+    // A county's holder and the ruler a war for it is declared on: his top liege, or himself (claim_war_defender_for, the
+    // rule every read here uses). The relations are with that ruler.
     struct HolderInfo {
         uint32_t id = 0;
+        bool read = false;               // the holder himself
         bool independent = true, is_kin = false, is_allied = false, is_truced = false;
         bool already_at_war = false;
-        uint32_t top_liege = 0;
-        // False when the holder or its liege walk did not read (top_liege
-        // 0); the sub-vassal gate is then UNMEASURED and the heuristic never passes.
-        bool top_liege_measured = false;
-        bool top_liege_independent = false;
+        bool own_realm = false;          // his land lies under the asking ruler
+        uint32_t top_liege = 0;          // 0: the walk up did not finish
+        uint32_t war_target = 0;         // 0: his own realm, or not read
     };
     std::map<uint32_t, HolderInfo> holder_cache;
     auto probe_holder = [&](uint32_t hid) -> HolderInfo& {
         auto it = holder_cache.find(hid);
         if (it != holder_cache.end()) return it->second;
         HolderInfo hi; hi.id = hid;
-        void* h = lookup_character(hid);
+        void* h = hid ? lookup_character(hid) : nullptr;
         if (h && !is_sentinel(h)) {
-            uintptr_t ha = reinterpret_cast<uintptr_t>(h);
-            DefenderState ds = probe_defender_state(ha);
-            hi.independent = ds.independent;
+            const uintptr_t ha = reinterpret_cast<uintptr_t>(h);
+            hi.read = true;
+            hi.independent = probe_defender_state(ha).independent;
             hi.top_liege = get_top_realm_ruler_id(ha);
-            // FIX #is_kin: house-primary test (was dynasty-only → false-negative on the
-            // ruler's own kin whose dynasty field is 0xFFFFFFFF but house matches).
             hi.is_kin = is_kin_of(ha, ruler_house, ruler_dyn);
-            probe_alliance_truce(ruler, h, hi.is_allied, hi.is_truced);
-            hi.already_at_war = actor_at_war_opposing(rc, hid);
-            // Top-liege independence: a target whose top realm ruler is someone
-            // else is a SUB-VASSAL — county_conquest needs an independent holder
-            // (the engine kind_relation cull). top_liege == hid => independent top.
-            hi.top_liege_measured = (hi.top_liege != 0);
-            hi.top_liege_independent = hi.top_liege_measured && hi.top_liege == hid;
+            hi.own_realm = claim_holder_in_realm(hid, ruler_id);
+            hi.war_target = hi.own_realm ? 0 : claim_war_defender_for(rc, hid);
+            void* t = hi.war_target ? lookup_character(hi.war_target) : nullptr;
+            if (t && !is_sentinel(t)) {
+                probe_alliance_truce(ruler, t, hi.is_allied, hi.is_truced);
+                hi.already_at_war = actor_at_war_opposing(rc, hi.war_target);
+            }
+        } else if (hid) {
+            read_gaps::unread("the holder of a county");
         }
         return holder_cache.emplace(hid, hi).first->second;
     };
@@ -13990,7 +13696,7 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
         CandMeta cm;
         uintptr_t dobj = title_at(did);
         if (!dobj) return cm;
-        cm.kingdom_id = safe_read<uint32_t>(dobj + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
+        cm.kingdom_id = dejure_up(dobj);
         if (cm.kingdom_id) cm.kingdom_key = kingdom_key(cm.kingdom_id);
         return cm;
     };
@@ -14016,7 +13722,7 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
         std::vector<uint32_t> stack;
         std::set<uint32_t> seen_titles;
         if (toward_tier == 2) {
-            uint32_t dj = safe_read<uint32_t>(tobj + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
+            uint32_t dj = dejure_up(tobj);
             if (dj) stack.push_back(dj);
         } else {
             stack.push_back(toward_id);
@@ -14025,7 +13731,7 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
             uint32_t t = stack.back(); stack.pop_back();
             if (!seen_titles.insert(t).second) continue;
             uintptr_t o = title_at(t);
-            if (!o) continue;
+            if (!o) { read_gaps::unread("the titles"); continue; }
             int tier = get_title_tier(o);
             if (tier == 3) {
                 duchy_seen++;
@@ -14038,7 +13744,7 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
             if (tier < 3) continue;
             uintptr_t sub_arr = safe_read<uintptr_t>(o + ck3::title_obj::SUB_TITLE_ARRAY);
             int32_t sub_cnt = safe_read<int32_t>(o + ck3::title_obj::SUB_TITLE_COUNT);
-            if (sub_cnt < 0 || sub_cnt > 400) sub_cnt = 0;
+            sub_cnt = read_gaps::count(sub_cnt, 400, "the titles under a title");
             if (!sub_arr || !is_mapped(sub_arr)) continue;
             for (int32_t i = 0; i < sub_cnt; i++) {
                 uint32_t c = safe_read<uint32_t>(sub_arr + i * 4) & 0xFFFFFF;
@@ -14054,23 +13760,26 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
         std::set<uint32_t> adj_duchies;
         for (uint32_t cid : reach_county_tids) {
             uintptr_t cobj = title_at(cid);
-            if (!cobj || get_title_tier(cobj) != 2) continue;
-            uint32_t dj = safe_read<uint32_t>(cobj + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
+            if (!cobj) { read_gaps::unread("the titles"); continue; }
+            if (get_title_tier(cobj) != 2) continue;
+            uint32_t dj = dejure_up(cobj);
             if (dj) adj_duchies.insert(dj);
         }
         for (uint32_t did : adj_duchies) {
             uintptr_t dobj = title_at(did);
-            if (!dobj || get_title_tier(dobj) != 3) continue;
+            if (!dobj) { read_gaps::unread("the titles"); continue; }
+            if (get_title_tier(dobj) != 3) continue;
             if (candidate_duchies.count(did)) continue;   // already partial / toward
             bool frontier = false;
             uintptr_t sub_arr = safe_read<uintptr_t>(dobj + ck3::title_obj::SUB_TITLE_ARRAY);
             int32_t sub_cnt = safe_read<int32_t>(dobj + ck3::title_obj::SUB_TITLE_COUNT);
-            if (sub_cnt < 0 || sub_cnt > 200) sub_cnt = 0;
+            sub_cnt = read_gaps::count(sub_cnt, 200, "the titles under a title");
             if (sub_arr && is_mapped(sub_arr)) {
                 for (int32_t i = 0; i < sub_cnt && !frontier; i++) {
                     uint32_t cid = safe_read<uint32_t>(sub_arr + i * 4) & 0xFFFFFF;
                     uintptr_t cobj = title_at(cid);
-                    if (!cobj || get_title_tier(cobj) != 2) continue;
+                    if (!cobj) { read_gaps::unread("the titles"); continue; }
+                    if (get_title_tier(cobj) != 2) continue;
                     uintptr_t cd = resolve_county_data(cid);
                     if (cd && reach_frontier.count(cd)) frontier = true;
                 }
@@ -14085,12 +13794,13 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
     for (const auto& cand : candidate_duchies) {
         uint32_t m = cand.first;
         uintptr_t dtobj = title_at(m);
-        if (!dtobj || get_title_tier(dtobj) != 3) continue;   // duchies only
+        if (!dtobj) { read_gaps::unread("the titles"); continue; }
+        if (get_title_tier(dtobj) != 3) continue;   // duchies only
         scanned++;
 
         uintptr_t sub_arr = safe_read<uintptr_t>(dtobj + ck3::title_obj::SUB_TITLE_ARRAY);
         int32_t sub_cnt = safe_read<int32_t>(dtobj + ck3::title_obj::SUB_TITLE_COUNT);
-        if (sub_cnt < 0 || sub_cnt > 200) sub_cnt = 0;
+        sub_cnt = read_gaps::count(sub_cnt, 200, "the titles under a title");
         if (!sub_arr || !is_mapped(sub_arr) || sub_cnt == 0) continue;
 
         // ---- PASS 1: candidacy (CHEAP — no string reads). Collect remaining
@@ -14102,7 +13812,8 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
         for (int32_t i = 0; i < sub_cnt; i++) {
             uint32_t cid = safe_read<uint32_t>(sub_arr + i * 4) & 0xFFFFFF;
             uintptr_t cobj = title_at(cid);
-            if (!cobj || get_title_tier(cobj) != 2) continue;
+            if (!cobj) { read_gaps::unread("the titles"); continue; }
+            if (get_title_tier(cobj) != 2) continue;
             d_total++;
             uint32_t holder = safe_read<uint32_t>(cobj + ck3::title_obj::HOLDER_CHAR_ID) & 0xFFFFFF;
             bool ruler_holds = (holder == ruler_id) || held_counties.count(cid);
@@ -14134,16 +13845,16 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
         {
             uintptr_t dtype = safe_read<uintptr_t>(dtobj + ck3::title_obj::TITLE_TYPE_PTR);
             if (dtype && is_mapped(dtype)) dr.key = ad_read_std_string(dtype + ck3::db_object::NAME_KEY);
-            dr.name = ad_read_std_string(dtobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+            dr.name = title_display_name(dtobj);
         }
         for (const auto& rr : rem_raw) {
             uintptr_t cobj = title_at(rr.cid);
-            if (!cobj) continue;
+            if (!cobj) { read_gaps::unread("the titles"); continue; }
             CountyTarget ct;
             ct.county_id = rr.cid;
             uintptr_t ctype = safe_read<uintptr_t>(cobj + ck3::title_obj::TITLE_TYPE_PTR);
             if (ctype && is_mapped(ctype)) ct.key = ad_read_std_string(ctype + ck3::db_object::NAME_KEY);
-            ct.name = ad_read_std_string(cobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+            ct.name = title_display_name(cobj);
             ct.holder_id = rr.holder;
             ct.duchy_id = m; ct.duchy_key = dr.key;
             ct.adjacent = rr.adj;
@@ -14165,48 +13876,16 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
         return a.remaining.size() < b.remaining.size();          // fewer remaining
     });
 
-    // --- 4. Authoritative engine county_conquest_cb check on top candidates ---
-    // Collect candidate (holder) ids in priority order; verify up to the cap.
-    //
-    // The bridge's
-    // `adjacent` flag comes from the county `NEIGHBOR_ARRAY` (CCountyData neighbors),
-    // which is sea-INCLUSIVE only for SHORT STRAITS (core-dump: c_galloway lists
-    // c_ulster + c_isle_of_man across the North Channel) but does NOT model the wider
-    // Viking longboat reach. CK3's ACTUAL conquest-CB neighbor rule
-    // (`county_conquest_cb.valid_to_start` → `neighboring_county_or_viking_conquest_trigger`
-    // in the game files) is, for a viking-invasion-capable attacker
-    // (`can_use_viking_invasion_cbs_trigger`: culture has innovation_longboats, faith
-    // has tenet_warmonger, realm has a coastal county, etc.), satisfied by
-    // `is_coastal_county = yes` + realm sea-CONNECTIVITY — far wider than the
-    // short-strait neighbor graph. So a coastal Irish/Welsh county that the engine
-    // WOULD grant a Viking ruler was being HIDDEN here as `not_adjacent` and never
-    // engine-checked. That was the over-restriction.
-    //
-    // Fix: the engine `CB_VALIDITY_CHECK` (which evaluates that very trigger,
-    // including coastal + viking sea-connectivity) is the AUTHORITY — exactly the
-    // legitimacy posture of the steered WRITE path (re_conquest_adjacency_domain_vs_realm_121.md).
-    // So we gate engine verification on the cheap RELATION pre-filter ONLY
-    // (independent top-liege, non-kin, non-allied, non-truced, not already at war —
-    // all genuine engine rejections regardless of geography) and let the ENGINE
-    // decide adjacency/sea-reach. We still PRIORITISE short-strait-adjacent targets
-    // (pass 1) before non-adjacent coastal/expansion ones (pass 2) so the bounded
-    // engine-check budget is spent on the most likely candidates first.
-    std::map<uint32_t, int> engine_verdict;   // holder_id -> 1 pass / 0 fail / -1 unrun
-    // holder_id -> every CB the engine says the ruler may use against him (cbs family
-    // view: any family), so a far target the conquest CB cannot reach still shows the
-    // invasion / claim / holy war / de jure CB that can.
+    // --- 4. The game's own check of a conquest war, one per ruler a war would be declared on ---
+    // The game decides who may be attacked and from where (land, sea, a longboat's reach): kin, an ally, a ruler in a
+    // truce and a vassal's liege are asked like any other. Not asked: land of the asking ruler's own realm, and a
+    // ruler he already fights, which the declaration's window does not offer.
+    std::map<uint32_t, int> engine_verdict;   // war target -> 1 the game takes a conquest war on him, 0 not, -1 no answer
+    // war target -> every cause of war of a player's kind the game takes against him, so a far target the conquest
+    // cannot reach still shows the invasion, claim, holy war or de jure war that can.
     std::map<uint32_t, std::vector<std::string>> engine_valid_cbs;
     int engine_checks_done = 0;
-    // RELATION gate only — NO adjacency (the engine owns the geography rule).
-    auto relation_ok = [&](const HolderInfo& hi) -> bool {
-        return hi.independent && hi.top_liege_measured && hi.top_liege_independent && !hi.is_kin
-               && !hi.is_allied && !hi.is_truced && !hi.already_at_war;
-    };
-    // Legacy heuristic (relation + short-strait adjacency) — the conservative
-    // fallback when the engine check did NOT run (cap exhausted / paused thread).
-    auto heuristic_now = [&](const HolderInfo& hi, bool adjacent) -> bool {
-        return adjacent && relation_ok(hi);
-    };
+    auto askable = [&](const HolderInfo& hi) -> bool { return hi.war_target != 0 && !hi.already_at_war; };
     auto run_engine_check = [&](uint32_t holder_id) {
         if (engine_verdict.count(holder_id)) return;
         CBStrictSummary summary{};
@@ -14228,17 +13907,8 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
         }
         engine_verdict[holder_id] = verdict;
     };
-    // Pass 1: short-strait-adjacent, relation-OK candidates (most likely to pass).
-    // Pass 2: non-adjacent but relation-OK candidates (the cross-sea targets) —
-    // the engine decides whether the Viking coastal rule grants them. Both passes
-    // share the single bounded budget; duchy ordering already front-loads the most
-    // actionable duchies.
-    // A named `toward` title goes first (pass 0, adjacent or not): the player asked
-    // about those holders, and the engine is the one that knows whether they reach.
-    // the checks run on the game thread holding the
-    // session mutex, so they stop at kGameThreadEvalBudgetMs; the holders a check
-    // would have reached past the budget are listed (engine_checks_remaining) and
-    // their rows keep the heuristic verdict.
+    // Pass 0: the named `toward` title, near or far. Pass 1: counties beside the realm. Pass 2: the others. The checks
+    // run on the game thread, so they stop at kGameThreadEvalBudgetMs; the rulers past it are listed.
     const auto budget_start = std::chrono::steady_clock::now();
     bool budget_stopped = false;
     std::vector<uint32_t> budget_remaining;
@@ -14252,17 +13922,16 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
                 if (engine_checks_done >= max_engine_checks) break;
                 if (ct.holder_id == 0 || ct.holder_id == ruler_id) continue;
                 if (pass > 0 && ct.adjacent != want_adjacent) continue;
-                if (engine_verdict.count(ct.holder_id)) continue;
                 HolderInfo& hi = probe_holder(ct.holder_id);
-                if (!relation_ok(hi)) continue;
+                if (!askable(hi) || engine_verdict.count(hi.war_target)) continue;
                 if (budget_stopped || game_thread_budget_spent(budget_start)) {
                     budget_stopped = true;
                     if (std::find(budget_remaining.begin(), budget_remaining.end(),
-                                  ct.holder_id) == budget_remaining.end())
-                        budget_remaining.push_back(ct.holder_id);
+                                  hi.war_target) == budget_remaining.end())
+                        budget_remaining.push_back(hi.war_target);
                     continue;
                 }
-                run_engine_check(ct.holder_id);
+                run_engine_check(hi.war_target);
             }
         }
     }
@@ -14308,92 +13977,71 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
                     if (!hn.empty()) { r.key("holder_name"); r.value_string(hn.c_str(), hn.size()); }
                 }
             }
-            if (hi.top_liege_measured) {
-                r.key("holder_top_liege_id");          r.value_uint(hi.top_liege);
-                r.key("holder_top_liege_independent"); r.value_bool(hi.top_liege_independent);
-            } else {
-                r.key("holder_top_liege_unresolved");  r.value_bool(true);
+            if (hi.top_liege) { r.key("holder_top_liege_id"); r.value_uint(hi.top_liege); }
+            else              { r.key("holder_top_liege_unresolved"); r.value_bool(true); }
+            if (hi.war_target) { r.key("war_target_id"); r.value_uint(hi.war_target); }
+            if (hi.read) {
+                r.key("is_independent"); r.value_bool(hi.independent);
+                r.key("is_kin");         r.value_bool(hi.is_kin);
             }
-            r.key("is_independent"); r.value_bool(hi.independent);
-            r.key("is_kin");         r.value_bool(hi.is_kin);
-            r.key("is_allied");      r.value_bool(hi.is_allied);
-            r.key("is_truced");      r.value_bool(hi.is_truced);
-            r.key("already_at_war_opposing"); r.value_bool(hi.already_at_war);
+            if (hi.war_target) {
+                r.key("is_allied");      r.value_bool(hi.is_allied);
+                r.key("is_truced");      r.value_bool(hi.is_truced);
+                r.key("already_at_war_opposing"); r.value_bool(hi.already_at_war);
+            }
             r.key("adjacent"); r.value_bool(ct.adjacent);
 
-            bool heur = heuristic_now(hi, ct.adjacent);
-            bool conquerable_now = heur;
-            const char* src = "heuristic";
-            bool engine_ran = false;
-            auto ev = engine_verdict.find(ct.holder_id);
-            if (ev != engine_verdict.end() && ev->second >= 0) {
-                conquerable_now = (ev->second == 1);
-                src = "engine_county_conquest_cb";
-                engine_ran = true;
-            }
-            r.key("conquerable_now"); r.value_bool(conquerable_now);
-            r.key("conquerable_now_source"); r.value_string(src);
+            // The game's answer, or null with why it was not asked; false without it only where no war can be declared at all
+            const auto ev = engine_verdict.find(hi.war_target);
+            const bool engine_ran = hi.war_target && ev != engine_verdict.end() && ev->second >= 0;
+            const bool barred = hi.own_realm || hi.already_at_war;
+            const bool conquerable_now = engine_ran && !barred && ev->second == 1;
+            r.key("conquerable_now");
+            if (engine_ran || barred) r.value_bool(conquerable_now); else r.value_null();
             if (engine_ran) {
+                r.key("conquerable_now_source"); r.value_string("engine_county_conquest_cb");
                 r.key("engine_valid_cbs"); r.begin_array();
-                for (const auto& nm : engine_valid_cbs[ct.holder_id])
-                    r.value_string(nm.c_str(), nm.size());
+                for (const auto& nm : engine_valid_cbs[hi.war_target]) r.value_string(nm.c_str(), nm.size());
                 r.end_array();
             }
+            if (barred) {
+                r.key("block_reason"); r.value_string(hi.own_realm ? "in_your_own_realm" : "already_at_war_opposing");
+            } else if (!engine_ran) {
+                r.key("not_asked");
+                r.value_string(!ct.holder_id ? "the game was not asked: nobody is read as holding this county"
+                               : !hi.read ? "the game was not asked: its holder did not read"
+                               : !hi.war_target ? "the game was not asked: whom a war for it is declared on did not read"
+                               : ev != engine_verdict.end() ? "the game was asked and gave no answer in time"
+                               : "the game was not asked: this read asks of few rulers at a time; cbs(target_id) asks of one");
+            } else if (!conquerable_now) {
+                r.key("block_reason"); r.value_string("engine_cb_invalid");
+            }
             if (conquerable_now) conquerable_count++;
-            if (!conquerable_now) {
-                // Relation gates first (definitive engine rejections), then the
-                // ENGINE verdict (authoritative for geography incl. coastal/viking
-                // sea-reach), then the heuristic-only signals. A non-adjacent target
-                // the engine REJECTED is `engine_cb_invalid` (honest), not the blanket
-                // `not_adjacent`. A non-adjacent target we could NOT engine-check
-                // (cap or time budget) is `not_adjacent_unverified` — the agent can
-                // raise max_engine_checks or ask cbs(target_id) for the authoritative
-                // verdict instead of treating short-strait non-adjacency as a hard block.
-                const char* reason =
-                    (!hi.independent)              ? "holder_not_independent" :
-                    (!hi.top_liege_measured)       ? "holder_top_liege_unresolved" :
-                    (!hi.top_liege_independent)    ? "holder_is_subvassal" :
-                    (hi.is_kin)                    ? "holder_is_kin" :
-                    (hi.is_allied)                 ? "holder_allied" :
-                    (hi.is_truced)                 ? "holder_truced" :
-                    (hi.already_at_war)            ? "already_at_war_opposing" :
-                    (engine_ran)                   ? "engine_cb_invalid" :
-                    (!ct.adjacent)                 ? "not_adjacent_unverified" : "blocked";
-                r.key("block_reason"); r.value_string(reason);
-            } else {
-                // The actionable lever for the agent (mirrors the conquest write gates).
-                // Legacy single `declare` = the county_conquest option (back-compat
-                // with existing harness scenarios / consumers).
-                r.key("declare"); r.begin_object();
-                r.key("type"); r.value_string("war");
-                r.key("method"); r.value_string("steered");
-                r.key("casus_belli"); r.value_string("county_conquest_cb");
-                r.key("target_id"); r.value_uint(ct.holder_id);
-                r.key("cb_title_id"); r.value_uint(ct.county_id);
-                r.end_object();
-
-                // declare_options[] (re_warplanner_enumeration.md): each carries the
-                // EXPLICIT cb_title_id so do(declare_war, declare_args=opt) is
-                // declare-FIRST-TRY. county_conquest takes ONE county (ct.county_id);
-                // duchy_conquest takes the WHOLE de-jure duchy (dr.duchy_id) and is
-                // offered when the duchy is at least partially held / a foothold so
-                // the agent can choose "one county" vs "the whole duchy".
+            if (hi.war_target && !barred && (!engine_ran || conquerable_now)) {
+                if (conquerable_now) {
+                    r.key("declare"); r.begin_object();
+                    r.key("type"); r.value_string("war");
+                    r.key("method"); r.value_string("steered");
+                    r.key("casus_belli"); r.value_string("county_conquest_cb");
+                    r.key("target_id"); r.value_uint(hi.war_target);
+                    r.key("cb_title_id"); r.value_uint(ct.county_id);
+                    r.end_object();
+                }
+                // Each names the ruler the war is declared on and the title it is for: the county, or its whole de jure
+                // duchy. Without the game's answer they are what to put to it.
                 r.key("declare_options"); r.begin_array();
                 r.begin_object();
                 r.key("casus_belli"); r.value_string("county_conquest_cb");
                 r.key("scope"); r.value_string("county");
-                r.key("target_id"); r.value_uint(ct.holder_id);
+                r.key("target_id"); r.value_uint(hi.war_target);
                 r.key("cb_title_id"); r.value_uint(ct.county_id);
                 r.end_object();
                 if (dr.duchy_id) {
                     r.begin_object();
                     r.key("casus_belli"); r.value_string("duchy_conquest_cb");
                     r.key("scope"); r.value_string("duchy");
-                    r.key("target_id"); r.value_uint(ct.holder_id);
+                    r.key("target_id"); r.value_uint(hi.war_target);
                     r.key("cb_title_id"); r.value_uint(dr.duchy_id);
-                    r.key("note"); r.value_string(
-                        "takes the whole de-jure duchy; pre-validate via query_cbs_for_target "
-                        "(duchy_conquest has stricter gates than county_conquest)");
                     r.end_object();
                 }
                 r.end_array();
@@ -14418,10 +14066,7 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
     r.key("conquerable_count");  r.value_int(conquerable_count);
     r.key("engine_checks_done"); r.value_int(engine_checks_done);
     r.key("max_engine_checks");  r.value_int(max_engine_checks);
-    // ★ SECTION-A: truncation flag. When engine_checks_done hit the cap there may be
-    // relation-OK candidates whose conquerable_now is HEURISTIC-only (unverified). The
-    // agent can raise max_engine_checks or re-query a specific target via
-    // query_cbs_for_target for the authoritative verdict on those.
+    // True when rulers may be left whom the game was not asked about.
     r.key("engine_checks_truncated"); r.value_bool(engine_checks_done >= max_engine_checks ||
                                                    budget_stopped);
     // stopped by the game-thread time budget, and the
@@ -14437,21 +14082,12 @@ bool do_query_conquest_targets(const char* params_json, std::string* out) {
         "list every de-jure duchy under that title, anywhere on the map (in_toward=true, "
         "listed first); without it the duchies are the ones you partly hold "
         "(partially_held=true) and the ones bordering your realm (expansion_target=true). "
-        "Each remaining county names its holder and his INDEPENDENT top liege "
-        "(holder_top_liege_id: the one to war), the relation gates (independent, kin, "
-        "allied, truced, already at war) and conquerable_now. conquerable_now comes from "
-        "the engine's own county_conquest_cb check (conquerable_now_source="
-        "engine_county_conquest_cb), which carries the game's neighbour and sea-reach rules; "
-        "engine_valid_cbs lists every other CB the engine accepts against that holder "
-        "(invasion, claim, holy war, de jure...), so a county too far for a conquest war "
-        "can still show the war that reaches it: weigh them with cbs(target_id). Without "
-        "an engine check the verdict is the relation gates plus the county neighbour graph "
-        "(conquerable_now_source=heuristic) and block_reason=not_adjacent_unverified marks "
-        "the counties the check did not reach: raise max_engine_checks (<=16, default 3, "
-        "~0.8 s each) for more. A conquerable county carries a declare block for "
-        "declare_war (county_conquest_cb, cb_title_id = the county) and a duchy_conquest_cb "
-        "option for the whole duchy. The engine checks run on the game thread in either "
-        "clock state.");
+        "Each remaining county names its holder, his top liege and war_target_id, the ruler a war for it is declared on; "
+        "is_allied, is_truced and already_at_war_opposing are with that ruler, is_kin is the holder's. conquerable_now is "
+        "the game's own check of a conquest war on that ruler; null is not asked, and not_asked says why. An alliance or a "
+        "truce bars a war only to rulers of some cultures: the game's answer has that in it, and kinship bars none. "
+        "engine_valid_cbs lists every cause of war the game takes against that ruler. At most max_engine_checks (<=16, "
+        "default 3) rulers are asked in one read.");
     r.end_object();
     if (out) *out = r.take();
     return true;
@@ -14546,7 +14182,7 @@ bool do_query_cb_options(const char* params_json, std::string* out) {
     uintptr_t option_array_ptr = safe_read<uintptr_t>(idef + ck3::interaction_def::OPTION_ARRAY_PTR);
     int32_t option_count = safe_read<int32_t>(idef + ck3::interaction_def::OPTION_COUNT);
 
-    ADLOG("query_cb_options: idef=0x%lx option_array=0x%lx option_count=%d\n",
+    ADLOG("query_cb_options: idef=0x%" PRIxPTR " option_array=0x%" PRIxPTR " option_count=%d\n",
           idef, option_array_ptr, option_count);
 
     if (!option_array_ptr || !is_mapped(option_array_ptr) ||
@@ -14577,7 +14213,7 @@ bool do_query_cb_options(const char* params_json, std::string* out) {
     }
 
     // --- Build temporary cmd_buf ---
-    alignas(16) uint8_t cmd_buf[ck3::interaction_cmd::CMD_BUF_SIZE] = {};
+    alignas(16) uint8_t cmd_buf[win_anchor::buffer_size(ck3::interaction_cmd::CMD_BUF_SIZE)] = {};
 
     // SIGSEGV protection for BUILD_SEND_INTERACTION_CMD
     bool build_ok = false;
@@ -14598,7 +14234,7 @@ bool do_query_cb_options(const char* params_json, std::string* out) {
     }
 
     try {
-        build_interaction_cmd(cmd_buf, interaction, actor_id, target_id, 0, 1);
+        build_interaction_cmd(cmd_buf, interaction, engine_char_id(actor_id), engine_char_id(target_id), 0, 1);
         build_ok = true;
     } catch (...) {
         ADLOG("query_cb_options: BUILD_SEND_INTERACTION_CMD threw exception\n");
@@ -14612,8 +14248,8 @@ bool do_query_cb_options(const char* params_json, std::string* out) {
     }
 
     // --- Set war_target and claimant ---
-    *reinterpret_cast<uint32_t*>(cmd_buf + ck3::interaction_ctx::WAR_TARGET_REF) = target_id;
-    *reinterpret_cast<uint32_t*>(cmd_buf + ck3::interaction_ctx::CLAIMANT_REF) = claimant_id;
+    *reinterpret_cast<uint32_t*>(cmd_buf + ck3::interaction_ctx::WAR_TARGET_REF) = engine_char_id(target_id);
+    *reinterpret_cast<uint32_t*>(cmd_buf + ck3::interaction_ctx::CLAIMANT_REF) = engine_char_id(claimant_id);
 
     ADLOG("query_cb_options: cmd_buf built, war_target=%u claimant=%u\n",
           target_id, claimant_id);
@@ -14654,7 +14290,7 @@ bool do_query_cb_options(const char* params_json, std::string* out) {
     int32_t sel_count = safe_read<int32_t>(
         reinterpret_cast<uintptr_t>(cmd_buf) + ck3::interaction_ctx::OPTION_SELECTION_COUNT);
 
-    ADLOG("query_cb_options: selections_ptr=0x%lx sel_count=%d populated=%d\n",
+    ADLOG("query_cb_options: selections_ptr=0x%" PRIxPTR " sel_count=%d populated=%d\n",
           selections_ptr, sel_count, populated);
 
     // --- Build response ---
@@ -14763,7 +14399,6 @@ static const GlobalEntry g_global_table[] = {
     {"COMMAND_DISPATCH_MGR", ck3::globals::COMMAND_DISPATCH_MGR},
     {"COMMAND_DISPATCH_GATE", ck3::globals::COMMAND_DISPATCH_GATE},
     {"LANDED_TITLE_DB",     ck3::globals::LANDED_TITLE_DB},
-    {"COUNCIL_TYPE_DB",     ck3::globals::COUNCIL_TYPE_DB},
     {"CASUS_BELLI_DB",      ck3::globals::CASUS_BELLI_DB},
     {"WAR_DB",              ck3::globals::WAR_DB},
     {"ARMY_DB",             ck3::globals::ARMY_DB},
@@ -15152,7 +14787,7 @@ bool do_query_trait_db(const char* /*params_json*/, std::string* out) {
     int32_t max_id = safe_read<int32_t>(tdb + ck3::trait_db::ARRAY_COUNT);
     uintptr_t trait_table = safe_read<uintptr_t>(tdb + ck3::trait_db::ARRAY_PTR);
     if (!trait_table || max_id <= 0 || max_id > 1000) {
-        if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] query_trait_db: invalid table ptr=%lx count=%d\n",
+        if (g_logfile) fprintf(g_logfile, "[CK3-Bridge] query_trait_db: invalid table ptr=%" PRIxPTR " count=%d\n",
                 trait_table, max_id);
         return false;
     }
@@ -15164,7 +14799,8 @@ bool do_query_trait_db(const char* /*params_json*/, std::string* out) {
 
     for (int32_t id = 0; id < max_id; id++) {
         uintptr_t te = safe_read<uintptr_t>(trait_table + id * 8);
-        if (!te || (!te || !is_mapped(te))) continue;
+        if (!te) continue;
+        if (!is_mapped(te)) { read_gaps::unread("the traits"); continue; }
 
         r.begin_object();
         r.key("id"); r.value_uint(id);
@@ -15217,14 +14853,8 @@ bool do_query_trait_db(const char* /*params_json*/, std::string* out) {
             r.key("maximum_age"); r.value_int(safe_read<int32_t>(te + ck3::trait_entry::MAXIMUM_AGE));
         }
 
-        // Group name
-        std::string group = ad_read_std_string(te + ck3::trait_entry::GROUP_NAME);
-        if (!group.empty()) {
-            r.key("group"); r.value_string(group.c_str());
-        }
-
         // Level tracks (commander traits)
-        uint32_t lt_count = safe_read<uint32_t>(te + ck3::trait_entry::LEVEL_TRACK_PACKED);
+        uint32_t lt_count = safe_read<uint32_t>(te + ck3::trait_entry::LEVEL_TRACK_COUNT);
         if (lt_count > 0 && lt_count < 100) {
             r.key("level_track_count"); r.value_uint(lt_count);
         }
@@ -15276,52 +14906,34 @@ bool do_query_trait_compatibility(const char* params_json, std::string* out) {
         r.key("trait_name"); r.value_string(name, name_len);
     }
 
-    // Compatibility map at CTrait+0x194
-    // CK3 hash map format: ptr at +0x194 points to bucket array
-    // Each bucket entry is 0x18 bytes: [+0] key_hash, [+4] trait_id, [+8] value (int32), [+0xC] next_ptr...
-    // The hash map at +0x194 is embedded in the struct (not a pointer to a separate allocation)
-    // Format: { ptr_to_buckets at +0, bucket_count_mask at +0xC }
-    uintptr_t compat_base = te + ck3::trait_entry::COMPATIBILITY_MAP;
-    uintptr_t buckets_ptr = safe_read<uintptr_t>(compat_base);
-    uint32_t bucket_mask = safe_read<uint32_t>(compat_base + 0xC);  // hash map header's bucket mask, not a CPdxArray
-
+    // The other traits this one likes or dislikes, and by how much (trait_compat.h: the array the
+    // game itself adds up)
     r.key("compatibilities"); r.begin_array();
-
-    if (buckets_ptr && (buckets_ptr && is_mapped(buckets_ptr)) && bucket_mask > 0 && bucket_mask < 0x10000) {
-        uint32_t bucket_count = bucket_mask + 1;
-        for (uint32_t b = 0; b < bucket_count; b++) {
-            // Each bucket slot is 0x18 bytes
-            uintptr_t entry = buckets_ptr + b * 0x18;
-            // Check if slot is occupied: first 8 bytes are the key (trait ref)
-            uintptr_t key_ref = safe_read<uintptr_t>(entry);
-            if (!key_ref || key_ref == 0xFFFFFFFFFFFFFFFF) continue;
-
-            // The value is a CFixedPoint (int32 / 1000 or similar) at offset +0x10
-            int32_t compat_value = safe_read<int32_t>(entry + 0x10);
-
-            // Try to resolve the target trait from the key reference
-            // The key is likely a CJominiDbRef or direct trait pointer
-            uint32_t target_id = safe_read<uint32_t>(entry + 0x08);
-
-            r.begin_object();
-            r.key("target_trait_id"); r.value_uint(target_id);
-
-            // Try to resolve target trait name
-            if (target_id < static_cast<uint32_t>(max_id)) {
-                uintptr_t target_te = safe_read<uintptr_t>(trait_table + target_id * 8);
-                if (target_te && (target_te && is_mapped(target_te))) {
-                    const char* tname = nullptr;
-                    size_t tname_len = 0;
-                    if (read_db_obj_name(target_te, tname, tname_len)) {
-                        r.key("target_trait_name"); r.value_string(tname, tname_len);
-                    }
-                }
-            }
-
-            r.key("value"); r.value_int(compat_value);
-            r.end_object();
+    const uintptr_t arr = safe_read<uintptr_t>(te + ck3::trait_entry::COMPATIBILITY_ARRAY);
+    int32_t n = safe_read<int32_t>(te + ck3::trait_entry::COMPATIBILITY_ARRAY + pdx_array::COUNT);
+    n = read_gaps::list(is_mapped(arr), n, 1000, "the trait's likes and dislikes");
+    struct Mem {
+        uint64_t ptr_at(uintptr_t a) const { return safe_read<uint64_t>(a); }
+        int32_t int_at(uintptr_t a) const { return safe_read<int32_t>(a); }
+        uint8_t byte_at(uintptr_t a) const { return safe_read<uint8_t>(a); }
+    };
+    bridge::trait_compat::walk(Mem{}, arr, n, [&](uintptr_t other, int32_t opinion) {
+        const char* tname = nullptr;
+        size_t tname_len = 0;
+        if (!is_mapped(other) || !read_db_obj_name(other, tname, tname_len)) {
+            read_gaps::unread("the trait's likes and dislikes");
+            return;
         }
-    }
+        r.begin_object();
+        for (int32_t id = 0; id < max_id && id < 5000; ++id)      // its number: its place in the trait table
+            if (safe_read<uintptr_t>(trait_table + id * 8) == other) {
+                r.key("target_trait_id"); r.value_int(id);
+                break;
+            }
+        r.key("target_trait_name"); r.value_string(tname, tname_len);
+        r.key("value"); r.value_int(opinion);
+        r.end_object();
+    });
 
     r.end_array();
     r.end_object();
@@ -15357,7 +14969,8 @@ bool do_query_realm_laws(const char* params_json, std::string* out) {
     uintptr_t law_arr_ptr = safe_read<uintptr_t>(title_data + ck3::title_realm_laws::ACTIVE_LAW_ARRAY);
     uint32_t law_count = safe_read<uint32_t>(title_data + ck3::title_realm_laws::ACTIVE_LAW_COUNT);
 
-    if (!law_arr_ptr || (!law_arr_ptr || !is_mapped(law_arr_ptr)) || law_count == 0 || law_count > 200) {
+    law_count = read_gaps::list(is_mapped(law_arr_ptr), law_count, 2000, "the laws in force");
+    if (law_count == 0) {
         r.key("active_laws"); r.begin_array(); r.end_array();
         r.key("law_count"); r.value_int(0);
         r.end_object();
@@ -15370,7 +14983,7 @@ bool do_query_realm_laws(const char* params_json, std::string* out) {
     uint32_t actual_law_count = 0;
     for (uint32_t i = 0; i < law_count; i++) {
         uintptr_t law_ptr = safe_read<uintptr_t>(law_arr_ptr + i * 8);
-        if (!law_ptr || (!law_ptr || !is_mapped(law_ptr))) continue;
+        if (!law_ptr || !is_mapped(law_ptr)) { read_gaps::unread("the laws in force"); continue; }
 
         r.begin_object();
 
@@ -15449,10 +15062,10 @@ bool do_query_law_groups(const char* /*params_json*/, std::string* out) {
 
     for (uint32_t i = 0; i < law_count; i++) {
         uintptr_t law_ptr = safe_read<uintptr_t>(law_arr + i * 8);
-        if (!law_ptr || (!law_ptr || !is_mapped(law_ptr))) continue;
+        if (!law_ptr || !is_mapped(law_ptr)) { read_gaps::unread("the laws"); continue; }
 
         uintptr_t group_ptr = safe_read<uintptr_t>(law_ptr + ck3::realm_law_entry::LAW_GROUP_PTR);
-        if (!group_ptr || (!group_ptr || !is_mapped(group_ptr))) continue;
+        if (!group_ptr || !is_mapped(group_ptr)) { read_gaps::unread("the laws"); continue; }
 
         if (groups.find(group_ptr) == groups.end()) {
             GroupInfo gi;
@@ -15464,10 +15077,10 @@ bool do_query_law_groups(const char* /*params_json*/, std::string* out) {
             // Read members in order from the group's own member array
             uint32_t mc = safe_read<uint32_t>(group_ptr + ck3::law_group::MEMBER_COUNT);
             uintptr_t ma = safe_read<uintptr_t>(group_ptr + ck3::law_group::MEMBER_LAW_ARRAY);
-            if (ma && (ma && is_mapped(ma)) && mc > 0 && mc <= 100) {
+            if (read_gaps::list(is_mapped(ma), mc, 500, "the laws of a group") > 0) {
                 for (uint32_t m = 0; m < mc; m++) {
                     uintptr_t ml = safe_read<uintptr_t>(ma + m * 8);
-                    if (!ml || (!ml || !is_mapped(ml))) continue;
+                    if (!ml || !is_mapped(ml)) { read_gaps::unread("the laws"); continue; }
                     uint32_t mid = safe_read<uint32_t>(ml + ck3::realm_law_entry::LAW_ID);
                     auto mname = ad_read_std_string(ml + ck3::realm_law_entry::LAW_NAME);
                     gi.members.push_back({mid, mname});
@@ -15536,13 +15149,13 @@ bool do_query_available_law_changes(const char* params_json, std::string* out) {
     r.key("character_id"); r.value_uint(char_get_id(character) & 0xFFFFFF);
     r.key("groups"); r.begin_array();
 
-    if (law_arr_ptr && (law_arr_ptr && is_mapped(law_arr_ptr)) && law_count > 0 && law_count <= 200) {
+    if (read_gaps::list(is_mapped(law_arr_ptr), law_count, 2000, "the laws in force") > 0) {
         for (uint32_t i = 0; i < law_count; i++) {
             uintptr_t law_ptr = safe_read<uintptr_t>(law_arr_ptr + i * 8);
-            if (!law_ptr || (!law_ptr || !is_mapped(law_ptr))) continue;
+            if (!law_ptr || !is_mapped(law_ptr)) { read_gaps::unread("the laws in force"); continue; }
 
             uintptr_t group_ptr = safe_read<uintptr_t>(law_ptr + ck3::realm_law_entry::LAW_GROUP_PTR);
-            if (!group_ptr || (!group_ptr || !is_mapped(group_ptr))) continue;
+            if (!group_ptr || !is_mapped(group_ptr)) { read_gaps::unread("the laws in force"); continue; }
 
             auto current_name = ad_read_std_string(law_ptr + ck3::realm_law_entry::LAW_NAME);
             auto group_name = ad_read_std_string(group_ptr + ck3::law_group::GROUP_NAME);
@@ -15559,10 +15172,11 @@ bool do_query_available_law_changes(const char* params_json, std::string* out) {
             uint32_t mc = safe_read<uint32_t>(group_ptr + ck3::law_group::MEMBER_COUNT);
             uintptr_t ma = safe_read<uintptr_t>(group_ptr + ck3::law_group::MEMBER_LAW_ARRAY);
             r.key("options"); r.begin_array();
-            if (ma && (ma && is_mapped(ma)) && mc > 0 && mc <= 100) {
+            if (read_gaps::list(is_mapped(ma), mc, 500, "the laws to change to") > 0) {
                 for (uint32_t m = 0; m < mc; m++) {
                     uintptr_t ml = safe_read<uintptr_t>(ma + m * 8);
-                    if (!ml || (!ml || !is_mapped(ml)) || ml == law_ptr) continue;
+                    if (!ml || !is_mapped(ml)) { read_gaps::unread("the laws to change to"); continue; }
+                    if (ml == law_ptr) continue;
                     auto mname = ad_read_std_string(ml + ck3::realm_law_entry::LAW_NAME);
                     if (!mname.empty()) {
                         r.begin_object();
@@ -15608,7 +15222,7 @@ bool do_query_building_types(const char* /*params_json*/, std::string* out) {
 
     r.key("building_types"); r.begin_array();
     int emitted = 0;
-    for (uint32_t i = 0; i < entry_count && emitted < 2000; i++) {
+    for (uint32_t i = 0; i < entry_count; i++) {
         uintptr_t btype = safe_read<uintptr_t>(entry_table + i * 8);
         if ((!btype || !is_mapped(btype))) continue;
 
@@ -15620,6 +15234,22 @@ bool do_query_building_types(const char* /*params_json*/, std::string* out) {
         r.key("index"); r.value_uint(i);
         r.key("name"); r.value_string(name.c_str(), name.size());
 
+#ifdef CK3_TARGET_1_21_2
+        namespace dd = bridge::districts;
+        const dd::GameReader rd;
+        r.key("level"); r.value_int(dd::level_of(rd, btype));
+        r.key("construction_days"); r.value_int(safe_read<int32_t>(btype + ck3::building_type::CONSTRUCTION_DAYS));
+        r.key("category"); r.value_int(safe_read<int32_t>(btype + dd::BT_KIND));
+        const uint64_t founds = rd.ptr(btype + dd::BT_PRIMARY_OF), next = rd.ptr(btype + dd::BT_NEXT);
+        if (dd::is_type(rd, founds)) {
+            const std::string n = ad_read_std_string(founds + ck3::db_object::NAME_KEY);
+            r.key("founds_district"); r.value_string(n.c_str(), n.size());
+        }
+        if (dd::is_type(rd, next)) {
+            const std::string n = ad_read_std_string(next + ck3::building_type::NAME_PTR);
+            r.key("next_level"); r.value_string(n.c_str(), n.size());
+        }
+#else
         int32_t level = safe_read<int32_t>(btype + ck3::building_type::LEVEL);
         if (level >= 0 && level <= 20) {
             r.key("level"); r.value_int(level);
@@ -15651,6 +15281,7 @@ bool do_query_building_types(const char* /*params_json*/, std::string* out) {
                 r.key("next_level"); r.value_string(next_name.c_str(), next_name.size());
             }
         }
+#endif
 
         r.end_object();
         emitted++;
@@ -15707,17 +15338,17 @@ bool do_query_election_state(const char* params_json, std::string* out) {
         // Find highest-tier title with election succession
         uintptr_t title_arr_ptr = safe_read<uintptr_t>(title_data + ck3::title_realm::TITLE_ARRAY_PTR);
         int32_t title_arr_count = safe_read<int32_t>(title_data + ck3::title_realm::TITLE_ARRAY_COUNT);
-        if (title_arr_count < 0 || title_arr_count > 200) title_arr_count = 0;
+        title_arr_count = read_gaps::count(title_arr_count, 200, "the held titles");
 
         int best_tier = -1;
         for (int32_t i = 0; i < title_arr_count && title_arr_ptr; i++) {
             uint32_t tid = safe_read<uint32_t>(title_arr_ptr + i * sizeof(uint32_t));
             uintptr_t tptr = lookup_title_obj(tid & 0xFFFFFF);
-            if (!tptr) continue;
+            if (!tptr) { read_gaps::unread("the held titles"); continue; }
             uint8_t order = title_succ_rule(tptr).order;
             if (order != 1) continue;  // only election titles
             uintptr_t type_ptr = safe_read<uintptr_t>(tptr + ck3::title_obj::TITLE_TYPE_PTR);
-            if (!type_ptr) continue;
+            if (!type_ptr) { read_gaps::unread("the held titles"); continue; }
             int tier = safe_read<int32_t>(type_ptr + ck3::title_obj::TITLE_TYPE_TIER);
             if (tier > best_tier) {
                 best_tier = tier;
@@ -15745,7 +15376,7 @@ bool do_query_election_state(const char* params_json, std::string* out) {
 
     // Emit title info
     r.key("title_id"); r.value_uint(title_id);
-    auto display_name = ad_read_std_string(tobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+    auto display_name = title_display_name(tobj);
     if (!display_name.empty()) {
         r.key("title_name"); r.value_string(display_name.c_str(), display_name.size());
     }
@@ -15790,7 +15421,7 @@ bool do_query_election_state(const char* params_json, std::string* out) {
     // Read candidate array
     uintptr_t cand_arr = safe_read<uintptr_t>(estate_ptr + ck3::election_state::CANDIDATE_ARRAY);
     int32_t cand_count = safe_read<int32_t>(estate_ptr + ck3::election_state::CANDIDATE_COUNT);
-    if (cand_count < 0 || cand_count > 200) cand_count = 0;
+    cand_count = read_gaps::list(is_mapped(cand_arr), cand_count, 5000, "the candidates");
 
     r.key("candidate_count"); r.value_int(cand_count);
     r.key("candidates"); r.begin_array();
@@ -15803,10 +15434,7 @@ bool do_query_election_state(const char* params_json, std::string* out) {
             r.key("character_id"); r.value_uint(clean_cid);
             void* cchar = lookup_character(cid);
             if (cchar && !is_sentinel(cchar)) {
-                std::string cname = ad_read_char_name(reinterpret_cast<uintptr_t>(cchar));
-                if (!cname.empty()) {
-                    r.key("name"); r.value_string(cname.c_str(), cname.size());
-                }
+                emit_char_name(r, reinterpret_cast<uintptr_t>(cchar));
             }
             r.end_object();
         }
@@ -15816,7 +15444,7 @@ bool do_query_election_state(const char* params_json, std::string* out) {
     // Read elector array
     uintptr_t elec_arr = safe_read<uintptr_t>(estate_ptr + ck3::election_state::ELECTOR_ARRAY);
     int32_t elec_count = safe_read<int32_t>(estate_ptr + ck3::election_state::ELECTOR_COUNT);
-    if (elec_count < 0 || elec_count > 200) elec_count = 0;
+    elec_count = read_gaps::list(is_mapped(elec_arr), elec_count, 5000, "the electors");
 
     r.key("elector_count"); r.value_int(elec_count);
     r.key("electors"); r.begin_array();
@@ -15829,10 +15457,7 @@ bool do_query_election_state(const char* params_json, std::string* out) {
             r.key("character_id"); r.value_uint(clean_eid);
             void* echar = lookup_character(eid);
             if (echar && !is_sentinel(echar)) {
-                std::string ename = ad_read_char_name(reinterpret_cast<uintptr_t>(echar));
-                if (!ename.empty()) {
-                    r.key("name"); r.value_string(ename.c_str(), ename.size());
-                }
+                emit_char_name(r, reinterpret_cast<uintptr_t>(echar));
             }
             r.end_object();
         }
@@ -15842,7 +15467,7 @@ bool do_query_election_state(const char* params_json, std::string* out) {
     // Read vote array (SVoteEntry, 12-byte stride)
     uintptr_t vote_arr = safe_read<uintptr_t>(estate_ptr + ck3::election_state::VOTE_ARRAY);
     int32_t vote_count = safe_read<int32_t>(estate_ptr + ck3::election_state::VOTE_COUNT);
-    if (vote_count < 0 || vote_count > 500) vote_count = 0;
+    vote_count = read_gaps::list(is_mapped(vote_arr), vote_count, 5000, "the votes");
 
     r.key("vote_count"); r.value_int(vote_count);
     r.key("votes"); r.begin_array();
@@ -15871,10 +15496,7 @@ bool do_query_election_state(const char* params_json, std::string* out) {
             if (voter_ref > 0) {
                 void* vc = lookup_character(static_cast<uint32_t>(voter_ref));
                 if (vc && !is_sentinel(vc)) {
-                    std::string vname = ad_read_char_name(reinterpret_cast<uintptr_t>(vc));
-                    if (!vname.empty()) {
-                        r.key("voter_name"); r.value_string(vname.c_str(), vname.size());
-                    }
+                    emit_char_name_as(r, "voter_name", "voter_name_key", reinterpret_cast<uintptr_t>(vc));
                 }
             }
 
@@ -15902,10 +15524,7 @@ bool do_query_election_state(const char* params_json, std::string* out) {
         r.key("total_score"); r.value_int(score);
         void* cc = lookup_character(cid);
         if (cc && !is_sentinel(cc)) {
-            std::string cname = ad_read_char_name(reinterpret_cast<uintptr_t>(cc));
-            if (!cname.empty()) {
-                r.key("name"); r.value_string(cname.c_str(), cname.size());
-            }
+            emit_char_name(r, reinterpret_cast<uintptr_t>(cc));
         }
         r.end_object();
     }
@@ -15941,6 +15560,8 @@ bool do_query_diplomatic_range(const char* params_json, std::string* out) {
 
     // Helper lambda: resolve character → capital barony → province → template coordinates
     // For unlanded characters, walk up the liege chain to find a landed character.
+    // The seat of a camp, a horde or an office is a title of no land: its province is 0, at 0,0 of the map, and it put its
+    // ruler out of everybody's range. It is no place; without another the reply says that it could not place him.
     auto get_capital_coords = [](void* character, int32_t& out_x, int32_t& out_y,
                                  uint32_t& out_prov_id, uint32_t& out_barony_id) -> bool {
         uintptr_t c = reinterpret_cast<uintptr_t>(character);
@@ -15956,7 +15577,7 @@ bool do_query_diplomatic_range(const char* params_json, std::string* out) {
                         uintptr_t province = safe_read<uintptr_t>(barony + ck3::title_obj::PROVINCE_PTR);
                         if ((province && is_mapped(province))) {
                             uintptr_t tmpl = safe_read<uintptr_t>(province + ck3::province::TEMPLATE_PTR);
-                            if ((tmpl && is_mapped(tmpl))) {
+                            if (tmpl && is_mapped(tmpl) && safe_read<uint32_t>(tmpl + ck3::province_template::PROVINCE_ID) != 0) {
                                 out_x = safe_read<int32_t>(tmpl + ck3::province_template::CENTER_X);
                                 out_y = safe_read<int32_t>(tmpl + ck3::province_template::CENTER_Y);
                                 out_prov_id = safe_read<uint32_t>(tmpl + ck3::province_template::PROVINCE_ID);
@@ -15973,17 +15594,17 @@ bool do_query_diplomatic_range(const char* params_json, std::string* out) {
                 // province→template, and use that as the location proxy.
                 uintptr_t held_arr = safe_read<uintptr_t>(title_realm + ck3::title_realm::TITLE_ARRAY_PTR);
                 int32_t held_cnt = safe_read<int32_t>(title_realm + ck3::title_realm::TITLE_ARRAY_COUNT);
-                if (held_cnt < 0 || held_cnt > 500) held_cnt = 0;
+                held_cnt = read_gaps::count(held_cnt, 500, "the held titles");
                 if (held_arr && is_mapped(held_arr)) {
                     for (int32_t i = 0; i < held_cnt; i++) {
                         uint32_t htid = safe_read<uint32_t>(held_arr + i * 4);
                         if (htid == 0 || htid == 0xFFFFFFFF) continue;
                         uintptr_t hobj = lookup_title_obj(htid);
-                        if (!hobj) continue;
+                        if (!hobj) { read_gaps::unread("the held titles"); continue; }
                         uintptr_t hprov = safe_read<uintptr_t>(hobj + ck3::title_obj::PROVINCE_PTR);
                         if (!hprov || !is_mapped(hprov)) continue;  // only barony-tier titles have a province
                         uintptr_t htmpl = safe_read<uintptr_t>(hprov + ck3::province::TEMPLATE_PTR);
-                        if (!htmpl || !is_mapped(htmpl)) continue;
+                        if (!htmpl || !is_mapped(htmpl) || safe_read<uint32_t>(htmpl + ck3::province_template::PROVINCE_ID) == 0) continue;
                         out_x = safe_read<int32_t>(htmpl + ck3::province_template::CENTER_X);
                         out_y = safe_read<int32_t>(htmpl + ck3::province_template::CENTER_Y);
                         out_prov_id = safe_read<uint32_t>(htmpl + ck3::province_template::PROVINCE_ID);
@@ -15991,10 +15612,10 @@ bool do_query_diplomatic_range(const char* params_json, std::string* out) {
                         return true;
                     }
                 }
-                // Still nothing — try liege via title_realm.
-                uintptr_t liege_ptr = safe_read<uintptr_t>(title_realm + ck3::title_realm::LIEGE_PTR);
-                if ((liege_ptr && is_mapped(liege_ptr))) {
-                    c = liege_ptr;
+                // Still nothing: his liege's.
+                const uint32_t liege = get_liege_id_from_addr(c);
+                if (void* up = liege ? lookup_character(liege) : nullptr; up && !is_sentinel(up)) {
+                    c = reinterpret_cast<uintptr_t>(up);
                     continue;
                 }
                 return false;
@@ -16033,7 +15654,7 @@ bool do_query_diplomatic_range(const char* params_json, std::string* out) {
     if (!got_a || !got_b) {
         r.key("error"); r.value_string(!got_a ? "could not resolve capital for character_a"
                                               : "could not resolve capital for character_b");
-        r.key("in_range"); r.value_bool(false);
+        r.key("in_range"); r.value_null();
         r.end_object();
         if (out) *out = r.take();
         return true;
@@ -16087,7 +15708,7 @@ bool do_query_dynasty(const char* params_json, std::string* out) {
         void* who = cid > 0 ? lookup_character(static_cast<uint32_t>(cid)) : get_controlled_character();
         if (who && !is_sentinel(who)) {
             const uint32_t d = char_dynasty_id(reinterpret_cast<uintptr_t>(who));
-            if (d) dynasty_id = static_cast<int>(d);
+            if (bridge::is_dynasty(d)) dynasty_id = static_cast<int>(d);
         }
         if (dynasty_id < 0) {
             if (out) *out = "{\"error\":\"missing dynasty_id and no controlled character dynasty\"}";
@@ -16143,15 +15764,14 @@ bool do_query_dynasty(const char* params_json, std::string* out) {
         r.key("renown_accumulated"); r.value_float(static_cast<double>(prestige_raw) / 100000.0);
     }
 
-    // Prestige level (0-10)
-    uint32_t prestige_level = safe_read<uint32_t>(dynasty + dynasty_obj::PRESTIGE_LEVEL);
-    if (prestige_level > 10) prestige_level = 0;  // sanity clamp
-    r.key("prestige_level"); r.value_uint(prestige_level);
+    // The dynasty's level is not told: the game counts it from the accumulated renown and its own table of
+    // thresholds (functions::DYNASTY_GET_PRESTIGE_LEVEL); +0x160 is only a cap on it, -1 for none.
 
     // Legacy perks count
     int32_t perks_count = safe_read<int32_t>(dynasty + dynasty_obj::LEGACY_PERKS_COUNT);
-    if (perks_count < 0 || perks_count > 100) perks_count = 0;  // sanity clamp
-    r.key("legacy_perks_count"); r.value_int(perks_count);
+    const bool perks_read = perks_count >= 0 && perks_count <= 100;
+    perks_count = read_gaps::count(perks_count, 100, "the legacies");
+    r.key("legacy_perks_count"); if (perks_read) r.value_int(perks_count); else r.value_null();
 
     // FIX #dynasty_house: legacies[] — walk LEGACY_PERKS_ARRAY (array of 8-byte perk ptrs)
     // and surface each unlocked perk by key, parsed into track + rank. Plus a tracks{} aggregate
@@ -16160,12 +15780,12 @@ bool do_query_dynasty(const char* params_json, std::string* out) {
         uintptr_t perks_ptr = safe_read<uintptr_t>(dynasty + dynasty_obj::LEGACY_PERKS_ARRAY);
         std::map<std::string, int> track_max;
         r.key("legacies"); r.begin_array();
-        if (perks_ptr && is_mapped(perks_ptr) && perks_count > 0) {
+        if (read_gaps::list(is_mapped(perks_ptr), perks_count, 100, "the legacies") > 0) {
             for (int32_t i = 0; i < perks_count; i++) {
                 uintptr_t perk_obj = safe_read<uintptr_t>(perks_ptr + static_cast<uintptr_t>(i) * 8);
-                if (!perk_obj || !is_mapped(perk_obj)) continue;
+                if (!perk_obj || !is_mapped(perk_obj)) { read_gaps::unread("the legacies"); continue; }
                 std::string key = ad_read_std_string(perk_obj + dynasty_legacy_perk::NAME_KEY);
-                if (key.empty()) continue;
+                if (key.empty()) { read_gaps::unread("the legacies"); continue; }
                 // Parse '<track>_legacy_<N>' — find last "_legacy_".
                 std::string track; int rank = 0; bool parsed = false;
                 size_t pos = key.rfind("_legacy_");
@@ -16200,17 +15820,15 @@ bool do_query_dynasty(const char* params_json, std::string* out) {
 
     // Houses count
     int32_t houses_count = safe_read<int32_t>(dynasty + dynasty_obj::HOUSES_COUNT);
-    if (houses_count < 0 || houses_count > 1000) houses_count = 0;  // sanity clamp
-    r.key("houses_count"); r.value_int(houses_count);
+    r.key("houses_count");
+    if (houses_count >= 0 && houses_count <= 100000) r.value_int(houses_count);
+    else { r.value_null(); read_gaps::unread("the houses"); }
 
     // Head character name (if resolvable)
     if (head_id != 0 && head_id != 0xFFFFFF) {
         void* head_char = lookup_character(head_id);
         if (head_char && !is_sentinel(head_char)) {
-            std::string head_name = ad_read_char_name(reinterpret_cast<uintptr_t>(head_char));
-            if (!head_name.empty()) {
-                r.key("head_character_name"); r.value_string(head_name.c_str(), head_name.size());
-            }
+            emit_char_name_as(r, "head_character_name", "head_character_name_key", reinterpret_cast<uintptr_t>(head_char));
         }
     }
 
@@ -16240,82 +15858,108 @@ bool do_query_levy_readiness(const char* params_json, std::string* out) {
     uintptr_t c = reinterpret_cast<uintptr_t>(character);
     uintptr_t tr = safe_read<uintptr_t>(c + ck3::character::TITLE_REALM_DATA);
 
-    int32_t mil_current = 0, mil_max = 0, mil_hireable = 0;
-    int32_t mil_without_hires = 0, mil_own_domain_max = 0;
+    int32_t mil_current = 0, mil_max = 0, mil_max_without_hires = 0;
     int64_t quality_current = 0, quality_max = 0;
 
     if (tr && is_mapped(tr)) {
         mil_current       = safe_read<int32_t>(tr + ck3::title_realm::MIL_CURRENT);
         mil_max           = safe_read<int32_t>(tr + ck3::title_realm::MIL_MAX);
-        mil_hireable      = safe_read<int32_t>(tr + ck3::title_realm::MIL_HIREABLE);
-        mil_without_hires = safe_read<int32_t>(tr + ck3::title_realm::MIL_WITHOUT_HIRES);
-        mil_own_domain_max = safe_read<int32_t>(tr + ck3::title_realm::MIL_OWN_DOMAIN_MAX);
+        // strength_without_hires in the save, men-at-arms and all: not his levy. The two numbers before it in the
+        // record (+0x2F8, +0x2FC) went out as "hireable" and "without hires"; the second cannot be what this one is,
+        // and nothing shows what either is, so neither is told.
+        mil_max_without_hires = safe_read<int32_t>(tr + ck3::title_realm::MIL_OWN_DOMAIN_MAX);
         quality_current   = safe_read<int64_t>(tr + ck3::title_realm::MIL_QUALITY_CURRENT_I64);
         quality_max       = safe_read<int64_t>(tr + ck3::title_realm::MIL_QUALITY_MAX_I64);
     }
 
-    r.key("military_current");      r.value_int(mil_current);
-    r.key("military_max");          r.value_int(mil_max);
-    r.key("military_hireable");     r.value_int(mil_hireable);
-    r.key("military_without_hires"); r.value_int(mil_without_hires);
-    r.key("levy_own_domain_max");   r.value_int(mil_own_domain_max);
-    r.key("quality_current");       r.value_int(quality_current);
-    r.key("quality_max");           r.value_int(quality_max);
+    const bool realm_read = tr && is_mapped(tr);
+    if (!realm_read) read_gaps::unread("the soldiers of the realm");
+    auto count = [&](int64_t v) {
+        if (realm_read) r.value_int(v); else r.value_null();
+    };
+    r.key("military_current"); count(mil_current);
+    r.key("military_max"); count(mil_max);
+    r.key("military_max_without_hires"); count(mil_max_without_hires);
+    r.key("quality_current"); count(quality_current);
+    r.key("quality_max"); count(quality_max);
 
-    // Computed: readiness percentage (clamped 0-100)
-    int readiness_pct = 0;
-    if (mil_max > 0) {
-        readiness_pct = static_cast<int>((static_cast<int64_t>(mil_current) * 100) / mil_max);
-        if (readiness_pct < 0) readiness_pct = 0;
-        if (readiness_pct > 100) readiness_pct = 100;
-    }
-    r.key("readiness_pct"); r.value_int(readiness_pct);
+    // The share of the full number that stands now (0-100); null when either did not read or there is none to have
+    r.key("readiness_pct");
+    if (realm_read && mil_max > 0 && mil_current >= 0)
+        r.value_int(std::min<int64_t>(100, static_cast<int64_t>(mil_current) * 100 / mil_max));
+    else
+        r.value_null();
 
-    // Base reinforcement rate: 15% of max per month (CK3 game define)
-    r.key("reinforcement_rate_base_pct"); r.value_int(15);
-
-    // Estimated days to full: (max - current) * 30 / (max * 0.15)
-    // Simplified: (max - current) * 200 / max
-    int est_days = 0;
-    if (mil_max > 0 && mil_current < mil_max) {
-        est_days = static_cast<int>((static_cast<int64_t>(mil_max - mil_current) * 200) / mil_max);
-    }
-    r.key("est_days_to_full"); r.value_int(est_days);
-
+    // No time until the levies are full: no window shows one. A regiment of men-at-arms has its own below.
     // Per-regiment MaA breakdown: iterate personal + title MaA regiment arrays.
-    // FIX 2026-06-19: the MaA regiment arrays (PERSONAL_MAA_PTR 0x108, TITLE_MAA_REG_PTR
-    // 0x2A8, ...) are sub-offsets of TITLE_REALM_DATA (0x1b8), NOT REALM_DATA (0x1a8).
-    // The prior base (REALM_DATA) read count=0 → recruited MaA never surfaced (no
-    // regiment_id for stationing). Verified live: char+0x1b8+0x108 count=5 with valid refs.
+    // The arrays are sub-offsets of TITLE_REALM_DATA (0x1b8), not of REALM_DATA (0x1a8).
     uintptr_t ruler_data = safe_read<uintptr_t>(c + ck3::character::TITLE_REALM_DATA);
     r.key("regiments");
     r.begin_array();
     int reg_emitted = 0;
 
     if (ruler_data && is_mapped(ruler_data)) {
-        // Regiment arrays to scan: personal (0x108), title (0x2A8)
-        struct RegSource {
-            size_t offset;
-            const char* source_name;
+        // His own men-at-arms and his horde's riders (arrays of regiments), and those of the companies he has hired (an array of
+        // COMPANIES, whose own arrays hold the regiments: their ids were looked up among the regiments before, and the
+        // rows were garrisons of other rulers' baronies), those of a holy order he has hired, his special soldiers,
+        // and of a captain or the head of an order the regiments he leads, hired or not
+        struct Reg { uint32_t ref; const char* source; bool his; std::string host = {}; };
+        std::vector<Reg> regs;
+        auto refs = [](uintptr_t at, const char* what, auto&& each) {
+            const uintptr_t data = safe_read<uintptr_t>(at);
+            const int32_t n = safe_read<int32_t>(at + pdx_array::COUNT);
+            if (read_gaps::list(is_mapped(data), n, 5000, what) <= 0) return;
+            for (int32_t i = 0; i < n; ++i) {
+                const uint32_t ref = safe_read<uint32_t>(data + static_cast<uintptr_t>(i) * 4);
+                if (ref != 0xFFFFFFFF) each(ref);
+            }
         };
-        RegSource sources[] = {
-            {ck3::title_realm::PERSONAL_MAA_PTR, "personal"},
-            {ck3::title_realm::TITLE_MAA_REG_PTR, "title"},
-            {ck3::title_realm::MERC_REGIMENT_PTR, "mercenary"},
-            {ck3::title_realm::HOLY_ORDER_REG_PTR, "holy_order"},
+        refs(ruler_data + ck3::title_realm::PERSONAL_MAA_PTR, "the regiments", [&](uint32_t x) { regs.push_back({x, "personal", true}); });
+        refs(ruler_data + ck3::title_realm::HORDE_REGIMENTS_PTR, "the regiments", [&](uint32_t x) { regs.push_back({x, "horde", false}); });
+        refs(ruler_data + ck3::title_realm::MERC_COMPANIES_PTR, "the hired companies", [&](uint32_t x) {
+            const uintptr_t company = ad_db_lookup(ck3::globals::MERC_COMPANY_DB, x);
+            if (!company || !is_mapped(company)) { read_gaps::unread("the hired companies"); return; }
+            refs(company + ::merc_company::REGIMENT_IDS, "the hired companies", [&](uint32_t y) { regs.push_back({y, "mercenary", false}); });
+        });
+        refs(ruler_data + ck3::title_realm::HOLY_ORDERS_PTR, "the hired holy orders", [&](uint32_t x) {
+            const uintptr_t order = ad_db_lookup(ck3::globals::HOLY_ORDER_DB, x);
+            if (!order || !is_mapped(order)) { read_gaps::unread("the hired holy orders"); return; }
+            refs(order + ::holy_order::REGIMENT_IDS, "the hired holy orders", [&](uint32_t y) { regs.push_back({y, "holy_order", false}); });
+        });
+        const std::string rule = read_government_key(character);
+        auto led = [&](size_t db_global, size_t title, size_t regiments, const char* source) {
+            const uintptr_t db = safe_read<uintptr_t>(g_base_addr + db_global);
+            const uintptr_t table = db ? safe_read<uintptr_t>(db + ck3::hash_map::TABLE_PTR) : 0;
+            const uint32_t cap = db ? safe_read<uint32_t>(db + ck3::hash_map::CAPACITY) : 0;
+            if (read_gaps::list(is_mapped(table), cap, 100000, "the regiments he leads") == 0) return;
+            for (uint32_t i = 0; i < cap; ++i) {
+                const uintptr_t e = safe_read<uintptr_t>(table + ck3::hash_map::ENTRY_HEADER_SIZE + static_cast<uintptr_t>(i) * ck3::hash_map::ENTRY_STRIDE);
+                if (!e || !is_mapped(e) || (safe_read<uint32_t>(e + ck3::hash_map::ENTRY_KEY_REF) & 0xFFFFFF) != i) continue;
+                const uintptr_t t = lookup_title_obj(safe_read<uint32_t>(e + title) & 0xFFFFFF);
+                if (!t || (safe_read<uint32_t>(t + ck3::title_obj::HOLDER_CHAR_ID) & 0xFFFFFF) != (char_id & 0xFFFFFF)) continue;
+                refs(e + regiments, "the regiments he leads", [&](uint32_t y) {
+                    if (std::none_of(regs.begin(), regs.end(), [&](const Reg& g) { return g.ref == y; })) regs.push_back({y, source, false});
+                });
+            }
         };
+        if (rule == "mercenary_government") led(ck3::globals::MERC_COMPANY_DB, ::merc_company::TITLE_ID, ::merc_company::REGIMENT_IDS, "mercenary");
+        if (rule == "holy_order_government") led(ck3::globals::HOLY_ORDER_DB, ::holy_order::TITLE_ID, ::holy_order::REGIMENT_IDS, "holy_order");
+        // The military window's special soldiers: a list of groups, each with its name and its regiments
+        const uintptr_t groups = safe_read<uintptr_t>(ruler_data + ck3::title_realm::EVENT_TROOPS);
+        const int32_t group_count = safe_read<int32_t>(ruler_data + ck3::title_realm::EVENT_TROOPS + pdx_array::COUNT);
+        if (read_gaps::list(is_mapped(groups), group_count, 1000, "the special soldiers") > 0) {
+            for (int32_t i = 0; i < group_count; ++i) {
+                const uintptr_t g = groups + static_cast<uintptr_t>(i) * ::event_troop::STRIDE;
+                const std::string host = ad_read_std_string(g + ::event_troop::NAME);
+                refs(g + ::event_troop::REGIMENT_IDS, "the special soldiers", [&](uint32_t x) { regs.push_back({x, "event", false, host}); });
+            }
+        }
 
-        for (auto& src : sources) {
-            uintptr_t arr_ptr = safe_read<uintptr_t>(ruler_data + src.offset);
-            int32_t arr_count = safe_read<int32_t>(ruler_data + src.offset + pdx_array::COUNT);
-            if (arr_count <= 0 || arr_count > 500 || !arr_ptr || !is_mapped(arr_ptr)) continue;
-
-            for (int32_t i = 0; i < arr_count; ++i) {
-                uint32_t reg_ref = safe_read<uint32_t>(arr_ptr + i * 4);
-                if (reg_ref == 0 || reg_ref == 0xFFFFFFFF) continue;
-
+        {
+            for (const Reg& src : regs) {
+                const uint32_t reg_ref = src.ref;
                 uintptr_t reg_ptr = ad_db_lookup(ck3::globals::REGIMENT_DB, reg_ref);
-                if (!reg_ptr || !is_mapped(reg_ptr)) continue;
+                if (!reg_ptr || !is_mapped(reg_ptr)) { read_gaps::unread("the regiments"); continue; }
 
                 int32_t max_count = safe_read<int32_t>(reg_ptr + ::regiment::MAX_COUNT);
                 if (max_count <= 0) continue;
@@ -16344,11 +15988,13 @@ bool do_query_levy_readiness(const char* params_json, std::string* out) {
 
                 r.begin_object();
                 r.key("regiment_id"); r.value_uint(reg_ref & 0xFFFFFF);
-                r.key("source"); r.value_string(src.source_name);
+                r.key("source"); r.value_string(src.source);
+                if (!src.host.empty()) { r.key("host"); r.value_string(src.host.c_str(), src.host.size()); }
                 if (type_name && type_name_len > 0) {
                     r.key("type"); r.value_string(type_name, type_name_len);
                 } else {
-                    r.key("type"); r.value_string("levy");
+                    r.key("type"); r.value_null();   // a company's, an order's or a host's levy is of no type
+                    if (src.his) read_gaps::unread("a regiment's type");
                 }
                 r.key("current"); r.value_int(alive);
                 r.key("max"); r.value_int(max_count);
@@ -16356,13 +16002,24 @@ bool do_query_levy_readiness(const char* params_json, std::string* out) {
                 if (pct < 0) pct = 0;
                 if (pct > 100) pct = 100;
                 r.key("strength_pct"); r.value_int(pct);
-                // Stationing (playbook: MaA must be STATIONED in their bonus holding).
-                uint32_t station_tid = safe_read<uint32_t>(reg_ptr + ::regiment::STATION_TITLE_ID) & 0xFFFFFF;
-                if (station_tid != 0 && station_tid != 0xFFFFFF) {
+                // His own men-at-arms: how long the window's "Full strength in" has at least to run
+                if (src.his) {
+                    const int days = bridge::game_defines::days_to_full(alive, max_count);
+                    r.key("est_days_to_full");
+                    if (days >= 0) r.value_int(days); else { r.value_null(); read_gaps::unread("a regiment's strength"); }
+                }
+                // Stationing (playbook: MaA must be STATIONED in their bonus holding): the barony of the regiment's province.
+                // Hired and special soldiers are stationed nowhere (a host's levy keeps the province it came from there).
+                const uintptr_t prov = src.his ? safe_read<uintptr_t>(reg_ptr + ::regiment::PROVINCE_PTR) : 0;
+                if (!src.his) {
+                } else if (!prov || !is_mapped(prov)) {
+                    read_gaps::unread("where a regiment is stationed");
+                } else if (safe_read<uint32_t>(prov + ck3::province::ID) != 0) {
+                    const uint32_t station_tid = safe_read<uint32_t>(prov + ck3::province::BARONY_TITLE_ID) & 0xFFFFFF;
                     r.key("stationed_title_id"); r.value_uint(station_tid);
-                    uintptr_t st = ad_db_lookup(ck3::globals::LANDED_TITLE_DB, station_tid);
+                    uintptr_t st = lookup_title_obj(station_tid);
                     if (st && is_mapped(st)) {
-                        std::string sn = ad_read_std_string(st + ck3::title_obj::TITLE_DISPLAY_NAME);
+                        std::string sn = title_display_name(st);
                         if (!sn.empty()) { r.key("stationed_title"); r.value_string(sn.c_str(), sn.size()); }
                     }
                 } else {
@@ -16381,6 +16038,7 @@ bool do_query_levy_readiness(const char* params_json, std::string* out) {
 
     r.end_array();
     r.key("regiment_count"); r.value_int(reg_emitted);
+    r.key("note"); r.value_string("est_days_to_full: at least about that many days at the game's base rate, 10% of its full strength a month; modifiers are not read, and a raised regiment does not reinforce at it.");
 
     r.end_object();
     *out = r.take();
@@ -16388,13 +16046,373 @@ bool do_query_levy_readiness(const char* params_json, std::string* out) {
 }
 
 
+// ─────────────────────────────────────────────────────────────────────────────
+// The split of a ruler's titles at his death, for query_partition_preview and query_succession_simulation alike.
+// Under a partition law the answer is computed as the game computes it (partition_share.h) from what is true now; the
+// game's own last answer stands beside it: the first heir of each title's stored line (title+0x290), which the game
+// writes with the same rule and may not have rewritten since a birth, a death or a change of law. A title on which the
+// two differ, or whose heir hangs on a step not read, is not `settled`. Pure reads.
+// ─────────────────────────────────────────────────────────────────────────────
+struct SplitTitle {
+    uint32_t id = 0;
+    uintptr_t ptr = 0;
+    int tier = 0;
+    uint8_t order = 9, division = 2;
+    bool own_law = false;      // the title carries a succession law of its own
+    bool made = false;         // not held: created at the death
+    int have = 0, of = 0;      // made: its de jure counties, his and his vassals', and all
+    uint32_t heir = 0;         // 0: not read
+    uint32_t stored = 0;       // the first heir of the game's stored line, 0: none
+    const char* why_open = nullptr;   // not settled: why
+    std::string key, name;
+};
+
+struct Split {
+    const char* error = nullptr;        // no answer at all: why
+    const char* unread = nullptr;       // the sharing could not be computed: why (the stored lines answer instead)
+    bool partition = false;
+    EffSuccRule rule{};                 // the ruler's own rule (his realm laws)
+    uint32_t primary = 0, player_heir = 0;
+    int primary_tier = 0;
+    std::vector<uint32_t> line;         // the primary title's line
+    std::vector<uint32_t> heirs;        // who shares, the player heir first
+    std::vector<uint32_t> dead_unread;  // dead children whose own record did not resolve
+    std::vector<SplitTitle> titles;     // the held ones in the game's order, then the created ones
+    std::vector<SplitTitle> maybe;      // unheld titles whose creation hangs on his legitimacy: left out of the split
+};
+
+// The counties a ruler and his vassals (at any depth) hold.
+static void split_realm_counties(uint32_t char_id, std::vector<uint32_t>& out, int depth = 0) {
+    void* ch = lookup_character(char_id);
+    if (!ch || is_sentinel(ch) || depth > 8 || out.size() > 4000) return;
+    const uintptr_t tr = resolve_title_realm(reinterpret_cast<uintptr_t>(ch));
+    if (!tr || !is_mapped(tr)) return;
+    const uintptr_t arr = safe_read<uintptr_t>(tr + ck3::title_realm::TITLE_ARRAY_PTR);
+    const int32_t n = safe_read<int32_t>(tr + ck3::title_realm::TITLE_ARRAY_COUNT);
+    if (arr && is_mapped(arr) && n > 0 && n <= 500)
+        for (int32_t i = 0; i < n; i++) {
+            const uint32_t t = safe_read<uint32_t>(arr + static_cast<uintptr_t>(i) * 4) & 0xFFFFFF;
+            if (get_title_tier(lookup_title_obj(t)) == bridge::partition_share::COUNTY) out.push_back(t);
+        }
+    for (uint32_t v : direct_vassal_ids(tr, char_id)) split_realm_counties(v, out, depth + 1);
+}
+
+// Every county that lies in a title de jure (the title itself when it is one).
+static void split_counties_in(uint32_t title, std::vector<uint32_t>& out, int depth = 0) {
+    const uintptr_t t = lookup_title_obj(title);
+    if (!t || !is_mapped(t)) { read_gaps::unread("the titles under a title"); return; }
+    if (depth > 6) return;
+    const int tier = get_title_tier(t);
+    if (tier == bridge::partition_share::COUNTY) { out.push_back(title); return; }
+    if (tier < bridge::partition_share::COUNTY) return;
+    const uintptr_t arr = safe_read<uintptr_t>(t + ck3::title_obj::DE_JURE_CHILDREN_ARRAY);
+    const int32_t n = safe_read<int32_t>(t + ck3::title_obj::DE_JURE_CHILDREN_COUNT);
+    if (read_gaps::list(is_mapped(arr), n, 5000, "the titles under a title") <= 0) return;
+    for (int32_t i = 0; i < n; i++)
+        split_counties_in(safe_read<uint32_t>(arr + static_cast<uintptr_t>(i) * 4) & 0xFFFFFF, out, depth + 1);
+}
+
+static uint32_t split_parent(uintptr_t t) {
+    const uint32_t p = safe_read<uint32_t>(t + ck3::title_obj::DE_JURE_PARENT);
+    return p == 0xFFFFFFFF ? bridge::partition_share::NO_TITLE : (p & 0xFFFFFF);
+}
+
+// The title and its de jure lieges, as the sharing reads them.
+static void split_add_title(bridge::partition_share::Titles& all, uint32_t id) {
+    for (int depth = 0; depth < 8 && id != bridge::partition_share::NO_TITLE && !all.count(id); depth++) {
+        const uintptr_t t = lookup_title_obj(id);
+        if (!t || !is_mapped(t)) return;
+        bridge::partition_share::Title x;
+        x.tier = get_title_tier(t);
+        x.parent = split_parent(t);
+        x.kept_out = safe_read<uint8_t>(t + ck3::title_obj::TITLE_PARTITION_FLAG_31) != 0;
+        if (x.tier > bridge::partition_share::COUNTY) {
+            std::vector<uint32_t> c;
+            split_counties_in(id, c);
+            x.landless = c.empty();
+        } else if (x.tier == bridge::partition_share::COUNTY) {
+            x.landless = safe_read<int32_t>(t + ck3::title_obj::DE_JURE_CHILDREN_COUNT) <= 0;
+        }
+        all[id] = x;
+        id = x.parent;
+    }
+}
+
+// A character and, for a dead one, his children: a living heir takes the share of his whole branch.
+static bridge::partition_share::Person split_person(uint32_t id, std::vector<uint32_t>& dead_unread, int depth = 0) {
+    bridge::partition_share::Person p;
+    p.id = id;
+    void* ch = lookup_character(id);
+    if (!ch || is_sentinel(ch)) { dead_unread.push_back(id); return p; }
+    const uintptr_t c = reinterpret_cast<uintptr_t>(ch);
+    p.alive = safe_read<uintptr_t>(c + ck3::character::DEATH_DATE) == 0;
+    p.female = safe_read<uint8_t>(c + ck3::character::IS_FEMALE) != 0;
+    p.birth = safe_read<int32_t>(c + ck3::character::BIRTH_DATE);
+    p.barred = char_barred_from_inheriting(c) || (p.alive && char_is_realm_priest(c));
+    if (p.alive || depth > 5) return p;
+    for (uint32_t k : char_children(c)) p.children.push_back(split_person(k, dead_unread, depth + 1));
+    return p;
+}
+
+static Split read_split(void* character) {
+    namespace ps = bridge::partition_share;
+    Split s;
+    const uintptr_t c = reinterpret_cast<uintptr_t>(character);
+    const uint32_t me = char_get_id(character) & 0xFFFFFF;
+    const uintptr_t tr = resolve_title_realm(c);
+    if (!tr || !is_mapped(tr)) { s.error = "character is unlanded"; return s; }
+    const uintptr_t arr = safe_read<uintptr_t>(tr + ck3::title_realm::TITLE_ARRAY_PTR);
+    const int32_t n = safe_read<int32_t>(tr + ck3::title_realm::TITLE_ARRAY_COUNT);
+    if (n < 0 || n > 5000 || (n > 0 && !is_mapped(arr))) { s.error = "the held titles did not read"; return s; }
+    if (n == 0) { s.error = "no held titles"; return s; }
+
+    s.rule = realm_succ_rule(tr);
+    bool own_laws = false;
+    auto describe = [](SplitTitle& t) {
+        const uintptr_t type = safe_read<uintptr_t>(t.ptr + ck3::title_obj::TITLE_TYPE_PTR);
+        if (type && is_mapped(type)) t.key = ad_read_std_string(type + ck3::db_object::NAME_KEY);
+        t.name = title_display_name(t.ptr);
+    };
+    auto stored_head = [](uintptr_t t) {
+        const std::vector<uint32_t> l = cached_heir_line(t);
+        return l.empty() ? 0u : l[0];
+    };
+    for (int32_t i = 0; i < n; i++) {
+        SplitTitle t;
+        t.id = safe_read<uint32_t>(arr + static_cast<uintptr_t>(i) * 4) & 0xFFFFFF;
+        t.ptr = lookup_title_obj(t.id);
+        if (!t.ptr || !is_mapped(t.ptr)) { read_gaps::unread("the held titles"); continue; }
+        t.tier = get_title_tier(t.ptr);
+        if (t.tier < ps::COUNTY) continue;   // a barony follows its county
+        if (safe_read<uint8_t>(t.ptr + ck3::title_obj::TITLE_SKIP_FLAG_2D)) continue;
+        t.own_law = safe_read<int32_t>(t.ptr + ck3::title_obj::SUCC_LAW_VECTOR_COUNT) > 0;
+        const EffSuccRule r = title_succ_rule(t.ptr);
+        t.order = r.order;
+        t.division = r.division;
+        t.stored = stored_head(t.ptr);
+        own_laws = own_laws || t.own_law;
+        describe(t);
+        s.titles.push_back(std::move(t));
+    }
+    if (s.titles.empty()) { s.error = "no primary title found"; return s; }
+    // the game's primary title: the first of its held titles, which it keeps in order of rank
+    size_t top = 0;
+    for (size_t i = 1; i < s.titles.size(); i++)
+        if (s.titles[i].tier > s.titles[top].tier) top = i;
+    std::rotate(s.titles.begin(), s.titles.begin() + static_cast<long>(top), s.titles.begin() + static_cast<long>(top) + 1);
+    s.primary = s.titles[0].id;
+    s.primary_tier = s.titles[0].tier;
+    s.partition = s.titles[0].order < 2 && s.titles[0].division == 1;
+    s.line = title_line(s.titles[0].ptr).line;
+    if (s.line.empty()) { s.error = "no heirs found on primary title"; return s; }
+    s.player_heir = s.line[0];
+    s.heirs = {s.player_heir};
+
+    auto from_lines = [&](const char* why) {
+        for (SplitTitle& t : s.titles) {
+            const TitleLine l = title_line(t.ptr);
+            t.heir = l.line.empty() ? 0 : l.line[0];
+            if (why && !t.own_law && t.id != s.primary) t.why_open = why;
+            if (!t.heir && !t.why_open) t.why_open = "no_line_read";
+        }
+    };
+    if (!s.partition) { from_lines(nullptr); return s; }
+
+    // Who shares: the ruler's children by branch. A designated heir comes first.
+    std::vector<ps::Person> kids;
+    for (uint32_t k : char_children(c)) kids.push_back(split_person(k, s.dead_unread));
+    const uint32_t chosen_ref = safe_read<uint32_t>(tr + ck3::title_realm::DESIGNATED_HEIR_REF);
+    const uint32_t chosen = chosen_ref == 0xFFFFFFFF ? 0 : (chosen_ref & 0xFFFFFF);
+    if (chosen && std::none_of(kids.begin(), kids.end(), [&](const ps::Person& p) { return p.id == chosen; }))
+        kids.push_back(split_person(chosen, s.dead_unread));
+    if (s.rule.gender > ps::FEMALE_ONLY) { s.unread = "gender_law_unread"; from_lines(s.unread); return s; }
+    const std::vector<uint32_t> branch = ps::branch_heirs(kids, s.rule.gender, s.rule.rank == 1, chosen);
+    if (branch.empty()) {
+        // No child's branch can inherit: the game shares nothing, the whole realm goes to the head of the line.
+        for (SplitTitle& t : s.titles) t.heir = s.player_heir;
+        if (own_laws) from_lines("a_title_has_its_own_law");
+        return s;
+    }
+    s.heirs = branch;
+    s.player_heir = branch[0];
+    // A title with a law of its own is settled apart, and the titles that lie in it may go with it.
+    if (own_laws) { s.unread = "a_title_has_its_own_law"; from_lines(s.unread); return s; }
+
+    ps::Case in;
+    in.own = safe_read<int32_t>(bridge::game_fn(ck3::funcs::PARTITION_DEJURE_OWN_WEIGHT));
+    in.other = safe_read<int32_t>(bridge::game_fn(ck3::funcs::PARTITION_DEJURE_OTHER_WEIGHT));
+    if (in.own <= 0 || in.other <= 0) { s.unread = "scores_unread"; from_lines(s.unread); return s; }
+    in.minimum_share = s.rule.minimum_share;
+    const uint32_t cap_ref = safe_read<uint32_t>(tr + ck3::title_realm::CAPITAL_BARONY_ID);
+    if (cap_ref != 0xFFFFFFFF) {
+        const uintptr_t cap = lookup_title_obj(cap_ref & 0xFFFFFF);
+        const int cap_tier = cap ? get_title_tier(cap) : 0;
+        if (cap_tier == 1) in.capital = split_parent(cap);
+        if (cap_tier == ps::COUNTY) in.capital = cap_ref & 0xFFFFFF;
+    }
+    if (in.capital == ps::NO_TITLE) { s.unread = "capital_unread"; from_lines(s.unread); return s; }
+    for (const SplitTitle& t : s.titles) in.held.push_back(t.id);
+    split_realm_counties(me, in.realm_counties);
+
+    // The titles made at the death: unheld, of the primary title's rank, over a county he holds or a vassal's.
+    if (s.rule.creates && s.primary_tier >= ps::DUCHY) {
+        std::vector<uint32_t> base;
+        for (const SplitTitle& t : s.titles)
+            if (t.tier == ps::COUNTY) base.push_back(t.id);
+        for (const auto& [vassal, contract] : vassal_contracts(tr, me))
+            if (safe_read<int32_t>(contract + ::subject_contract::ALLEGIANCE) == -1)
+                split_realm_counties(vassal, base);
+        std::set<uint32_t> seen;
+        const std::set<uint32_t> mine(base.begin(), base.end());
+        for (uint32_t county : base) {
+            uint32_t up = county;
+            uintptr_t t = lookup_title_obj(up);
+            for (int d = 0; d < 8 && t && is_mapped(t) && get_title_tier(t) < s.primary_tier; d++) {
+                up = split_parent(t);
+                t = up == ps::NO_TITLE ? 0 : lookup_title_obj(up);
+            }
+            if (!t || !is_mapped(t) || get_title_tier(t) != s.primary_tier || !seen.insert(up).second) continue;
+            if (safe_read<uint32_t>(t + ck3::title_obj::HOLDER_CHAR_ID) != 0xFFFFFFFF) continue;
+            SplitTitle m;
+            m.id = up;
+            m.ptr = t;
+            m.tier = s.primary_tier;
+            m.order = 0;
+            m.division = 1;
+            m.made = true;
+            std::vector<uint32_t> all;
+            split_counties_in(up, all);
+            m.of = static_cast<int>(all.size());
+            for (uint32_t x : all) m.have += mine.count(x) ? 1 : 0;
+            m.stored = stored_head(t);
+            // The game writes a line on the unheld titles it would create too: that answers for the legitimacy level
+            // (not read here) and for a title's own conditions.
+            const bool written = std::find(branch.begin(), branch.end(), m.stored) != branch.end();
+            const ps::Creation can = ps::creation(m.tier, m.have, m.of);
+            if (can == ps::Creation::no) continue;
+            if (can == ps::Creation::depends && !written) {   // his legitimacy decides; the split leaves it out and says so
+                describe(m);
+                s.maybe.push_back(std::move(m));
+                continue;
+            }
+            if (!written) m.why_open = "its_creation_is_not_confirmed";
+            describe(m);
+            s.titles.push_back(std::move(m));
+        }
+    }
+    for (uint32_t id : branch) {
+        ps::Heir h;
+        h.id = id;
+        void* hc = lookup_character(id);
+        const uintptr_t ht = hc && !is_sentinel(hc) ? resolve_title_realm(reinterpret_cast<uintptr_t>(hc)) : 0;
+        if (ht && is_mapped(ht)) {
+            const uintptr_t ha = safe_read<uintptr_t>(ht + ck3::title_realm::TITLE_ARRAY_PTR);
+            const int32_t hn = safe_read<int32_t>(ht + ck3::title_realm::TITLE_ARRAY_COUNT);
+            if (ha && is_mapped(ha) && hn > 0 && hn <= 500)
+                for (int32_t i = 0; i < hn; i++) {
+                    const uint32_t t = safe_read<uint32_t>(ha + static_cast<uintptr_t>(i) * 4) & 0xFFFFFF;
+                    h.titles.push_back(t);
+                    h.tier = std::max(h.tier, get_title_tier(lookup_title_obj(t)));
+                }
+            split_realm_counties(id, h.counties);
+            uint32_t up = id;
+            for (int d = 0; d < 8 && !h.in_realm; d++) {
+                void* u = lookup_character(up);
+                const uint32_t l = u && !is_sentinel(u) ? get_liege_id_from_addr(reinterpret_cast<uintptr_t>(u)) & 0xFFFFFF : 0;
+                if (!l || l == 0xFFFFFF || l == up) break;
+                h.in_realm = l == me;
+                up = l;
+            }
+        }
+        in.heirs.push_back(std::move(h));
+    }
+    for (uint32_t t : in.held) split_add_title(in.titles, t);
+    for (uint32_t t : in.realm_counties) split_add_title(in.titles, t);
+    for (const ps::Heir& h : in.heirs) {
+        for (uint32_t t : h.titles) split_add_title(in.titles, t);
+        for (uint32_t t : h.counties) split_add_title(in.titles, t);
+    }
+    bool open_creation = false;
+    for (const SplitTitle& t : s.titles)
+        if (t.made) {
+            in.created.push_back(t.id);
+            split_add_title(in.titles, t.id);
+            open_creation = open_creation || t.why_open;
+        }
+    const std::map<uint32_t, uint32_t> got = ps::share(in);
+    if (got.empty()) { s.unread = "a_title_unread"; from_lines(s.unread); return s; }
+    std::map<uint32_t, uint32_t> without = got;   // the same with only the titles whose creation is confirmed
+    if (open_creation) {
+        in.created.clear();
+        for (const SplitTitle& t : s.titles)
+            if (t.made && !t.why_open) in.created.push_back(t.id);
+        without = ps::share(in);
+    }
+    for (SplitTitle& t : s.titles) {
+        t.heir = got.count(t.id) ? got.at(t.id) : 0;
+        if (t.why_open) continue;
+        if (!t.heir) t.why_open = "not_read";
+        else if (without.count(t.id) && without.at(t.id) != t.heir) t.why_open = "hangs_on_a_title_the_law_may_create";
+        else if (t.stored && t.stored != t.heir) t.why_open = "the_games_stored_line_names_another";
+    }
+    return s;
+}
+
+// The kind of partition: what sets the laws apart is what they do, not SSuccessionRule's rank byte (oldest or youngest).
+static const char* partition_kind(const EffSuccRule& r) {
+    return r.creates ? "confederate" : r.minimum_share > 0 ? "minimum_share" : "regular";
+}
+
+static void emit_split_title(ResponseBuilder& r, const SplitTitle& t) {
+    r.key("title_id"); r.value_uint(t.id);
+    r.key("tier"); r.value_int(t.tier);
+    if (!t.key.empty()) { r.key("key"); r.value_string(t.key.c_str(), t.key.size()); }
+    if (!t.name.empty()) { r.key("name"); r.value_string(t.name.c_str(), t.name.size()); }
+    if (t.made) {
+        r.key("created_at_death"); r.value_bool(true);
+        r.key("counties_held"); r.value_int(t.have);
+        r.key("counties_total"); r.value_int(t.of);
+    }
+    r.key("settled"); r.value_bool(!t.why_open);
+}
+
+// The titles whose heir is not settled: the heir computed now, the one of the game's stored line, and why.
+static void emit_split_open(ResponseBuilder& r, const Split& s) {
+    r.key("not_settled"); r.begin_array();
+    for (const SplitTitle& t : s.titles) {
+        if (!t.why_open) continue;
+        r.begin_object();
+        r.key("title_id"); r.value_uint(t.id);
+        if (!t.key.empty()) { r.key("key"); r.value_string(t.key.c_str(), t.key.size()); }
+        r.key("why"); r.value_string(t.why_open);
+        r.key("heir_id"); if (t.heir) r.value_uint(t.heir); else r.value_null();
+        r.key("stored_line_heir_id"); if (t.stored) r.value_uint(t.stored); else r.value_null();
+        r.end_object();
+    }
+    r.end_array();
+    if (s.unread) { r.key("split_unread"); r.value_string(s.unread); }
+    if (!s.maybe.empty()) {
+        r.key("may_be_created"); r.begin_array();
+        for (const SplitTitle& t : s.maybe) {
+            r.begin_object();
+            r.key("title_id"); r.value_uint(t.id);
+            if (!t.key.empty()) { r.key("key"); r.value_string(t.key.c_str(), t.key.size()); }
+            r.key("counties_held"); r.value_int(t.have);
+            r.key("counties_total"); r.value_int(t.of);
+            r.key("why"); r.value_string("hangs_on_his_legitimacy");
+            r.end_object();
+        }
+        r.end_array();
+    }
+}
+
+static std::string split_heir_name(uint32_t id) {
+    void* h = lookup_character(id);
+    return h && !is_sentinel(h) ? ad_read_char_name(reinterpret_cast<uintptr_t>(h)) : std::string("?");
+}
+
 // =============================================================================
-// query_partition_preview: predict post-death title distribution for a character
-// Simulates the tier-descending greedy partition algorithm mapped in
-// re/findings/re_succession_partition.md.
-//
-// Returns {heir_id: [title_ids]} mapping showing which heir gets which titles.
-// Uses the primary title's heir list and iterates held titles tier-descending.
+// query_partition_preview: who gets which title at a ruler's death (read_split)
 // =============================================================================
 bool do_query_partition_preview(const char* params_json, std::string* out) {
     FaultScope fault_scope("query_partition_preview", out);
@@ -16403,284 +16421,44 @@ bool do_query_partition_preview(const char* params_json, std::string* out) {
         if (out) *out = "{\"error\":\"character not found\"}";
         return false;
     }
-
-    uintptr_t c = reinterpret_cast<uintptr_t>(character);
-    uint32_t char_id = char_get_id(character) & 0xFFFFFF;
-
-    // Get title_realm data
-    uintptr_t title_data = resolve_title_realm(c);
-    if (!title_data || !is_mapped(title_data)) {
-        if (out) *out = "{\"error\":\"character is unlanded\"}";
+    const Split s = read_split(character);
+    if (s.error) {
+        if (out) *out = std::string("{\"error\":\"") + s.error + "\"}";
         return false;
     }
-
-    // Get held title array
-    uintptr_t title_arr_ptr = safe_read<uintptr_t>(title_data + ck3::title_realm::TITLE_ARRAY_PTR);
-    int32_t title_arr_count = safe_read<int32_t>(title_data + ck3::title_realm::TITLE_ARRAY_COUNT);
-    if (title_arr_count < 0 || title_arr_count > 500) title_arr_count = 0;
-
-    if (!title_arr_ptr || !is_mapped(title_arr_ptr) || title_arr_count == 0) {
-        if (out) *out = "{\"error\":\"no held titles\"}";
-        return false;
-    }
-
-    // Collect held titles with their info (skip baronies, tier <= 1)
-    struct TitleInfo {
-        uint32_t id;
-        uintptr_t ptr;
-        int tier;
-        uint32_t de_jure_parent;
-        uint8_t division;
-    };
-    std::vector<TitleInfo> held_titles;
-    held_titles.reserve(title_arr_count);
-
-    int best_tier = -1;
-    uint32_t primary_title_id = 0;
-    uintptr_t primary_title_ptr = 0;
-
-    for (int32_t i = 0; i < title_arr_count; i++) {
-        uint32_t tid = safe_read<uint32_t>(title_arr_ptr + i * sizeof(uint32_t));
-        uintptr_t tptr = lookup_title_obj(tid);
-        if (!tptr || !is_mapped(tptr)) continue;
-
-        int tier = get_title_tier(tptr);
-        if (tier <= 1) continue;  // skip baronies
-
-        uint32_t dejure = safe_read<uint32_t>(tptr + ck3::title_obj::DE_JURE_PARENT);
-        uint8_t division = title_succ_rule(tptr).division;
-        uint8_t skip_flag = safe_read<uint8_t>(tptr + ck3::title_obj::TITLE_SKIP_FLAG_2D);
-        if (skip_flag) continue;
-
-        held_titles.push_back({tid & 0xFFFFFF, tptr, tier, dejure & 0xFFFFFF, division});
-
-        if (tier > best_tier) {
-            best_tier = tier;
-            primary_title_id = tid & 0xFFFFFF;
-            primary_title_ptr = tptr;
-        }
-    }
-
-    if (!primary_title_ptr) {
-        if (out) *out = "{\"error\":\"no primary title found\"}";
-        return false;
-    }
-
-    // Check if primary title uses partition
-    uint8_t primary_division = title_succ_rule(primary_title_ptr).division;
-    bool is_partition = (primary_division == 1);
-
-    // Get heir list from primary title. The line with the holder's children first (title_line)
-    struct HeirInfo {
-        uint32_t char_id;
-        std::string name;
-    };
-    std::vector<HeirInfo> heirs;
-    for (uint32_t hcid : title_line(primary_title_ptr).line) {
-        void* heir_char = lookup_character(hcid);
-        if (!heir_char || is_sentinel(heir_char)) continue;
-        std::string hname = ad_read_char_name(reinterpret_cast<uintptr_t>(heir_char));
-        heirs.push_back({hcid, std::move(hname)});
-    }
-
-    // Build the result
+    int held = 0;
+    for (const SplitTitle& t : s.titles) held += t.made ? 0 : 1;
     ResponseBuilder r;
     r.begin_object();
     r.key("action"); r.value_string("query_partition_preview");
-    r.key("character_id"); r.value_uint(char_id);
-    r.key("primary_title_id"); r.value_uint(primary_title_id);
-    r.key("primary_title_tier"); r.value_int(best_tier);
-    r.key("is_partition"); r.value_bool(is_partition);
-    r.key("heir_count"); r.value_int(static_cast<int>(heirs.size()));
-    r.key("title_count"); r.value_int(static_cast<int>(held_titles.size()));
+    r.key("character_id"); r.value_uint(char_get_id(character) & 0xFFFFFF);
+    r.key("primary_title_id"); r.value_uint(s.primary);
+    r.key("primary_title_tier"); r.value_int(s.primary_tier);
+    r.key("is_partition"); r.value_bool(s.partition);
+    r.key("heir_count"); r.value_int(static_cast<int>(s.heirs.size()));
+    r.key("title_count"); r.value_int(held);
+    emit_split_open(r, s);
 
-    if (heirs.empty()) {
-        r.key("error"); r.value_string("no heirs found on primary title");
-        r.key("distribution"); r.begin_object(); r.end_object();
-        r.end_object();
-        if (out) *out = r.take();
-        return true;
-    }
-
-    // --- Partition simulation ---
-    std::map<uint32_t, std::vector<uint32_t>> distribution;
-    for (auto& h : heirs) distribution[h.char_id] = {};
-
-    if (!is_partition || heirs.size() <= 1) {
-        // Single heir or non-partition: all titles go to primary heir
-        for (auto& t : held_titles) {
-            distribution[heirs[0].char_id].push_back(t.id);
-        }
-    } else {
-        // Partition: tier-descending greedy with de jure scoring
-        uint32_t primary_heir = heirs[0].char_id;
-        std::set<uint32_t> assigned;
-
-        // Pre-assign primary title
-        distribution[primary_heir].push_back(primary_title_id);
-        assigned.insert(primary_title_id);
-
-        // Pre-assign de jure children of primary title to primary heir
-        if (primary_title_ptr) {
-            int32_t djc_count = safe_read<int32_t>(primary_title_ptr + ck3::title_obj::DE_JURE_CHILDREN_COUNT);
-            uintptr_t djc_arr = safe_read<uintptr_t>(primary_title_ptr + ck3::title_obj::DE_JURE_CHILDREN_ARRAY);
-            if (djc_count > 0 && djc_count < 200 && djc_arr && is_mapped(djc_arr)) {
-                for (int32_t di = 0; di < djc_count; di++) {
-                    uint32_t child_tid = safe_read<uint32_t>(djc_arr + static_cast<uintptr_t>(di) * 4) & 0xFFFFFF;
-                    for (auto& t : held_titles) {
-                        if (t.id == child_tid && assigned.find(child_tid) == assigned.end()) {
-                            distribution[primary_heir].push_back(child_tid);
-                            assigned.insert(child_tid);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        // Read de jure scoring weights
-        int32_t own_weight = safe_read<int32_t>(bridge::game_fn(ck3::funcs::PARTITION_DEJURE_OWN_WEIGHT));
-        int32_t other_weight = safe_read<int32_t>(bridge::game_fn(ck3::funcs::PARTITION_DEJURE_OTHER_WEIGHT));
-        if (own_weight == 0) own_weight = 100;
-        if (other_weight == 0) other_weight = 50;
-
-        auto is_dejure_related = [&](uint32_t title_a, uint32_t title_b) -> bool {
-            for (auto& t : held_titles) {
-                if (t.id == title_a && t.de_jure_parent == title_b) return true;
-                if (t.id == title_b && t.de_jure_parent == title_a) return true;
-            }
-            uintptr_t ptr_a = lookup_title_obj(title_a);
-            uintptr_t ptr_b = lookup_title_obj(title_b);
-            if (ptr_a && is_mapped(ptr_a) && ptr_b && is_mapped(ptr_b)) {
-                uint32_t parent_a = safe_read<uint32_t>(ptr_a + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
-                uint32_t parent_b = safe_read<uint32_t>(ptr_b + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
-                if (parent_a == title_b || parent_b == title_a) return true;
-                if (parent_a != 0 && parent_a == parent_b) return true;
-            }
-            return false;
-        };
-
-        // Tier-descending distribution
-        for (int tier = best_tier; tier >= 2; tier--) {
-            std::vector<uint32_t> unassigned_at_tier;
-            for (auto& t : held_titles) {
-                if (t.tier == tier && assigned.find(t.id) == assigned.end()) {
-                    unassigned_at_tier.push_back(t.id);
-                }
-            }
-            if (unassigned_at_tier.empty()) continue;
-
-            std::map<uint32_t, int> heir_title_count;
-            for (auto& h : heirs) {
-                heir_title_count[h.char_id] = 0;
-                for (auto& tid : distribution[h.char_id]) {
-                    for (auto& t : held_titles) {
-                        if (t.id == tid && t.tier == tier) {
-                            heir_title_count[h.char_id]++;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            while (!unassigned_at_tier.empty()) {
-                // Pick least-titled heir
-                uint32_t chosen_heir = heirs[0].char_id;
-                int min_count = heir_title_count[chosen_heir];
-                for (size_t hi = 1; hi < heirs.size(); hi++) {
-                    int cnt = heir_title_count[heirs[hi].char_id];
-                    if (cnt < min_count) {
-                        min_count = cnt;
-                        chosen_heir = heirs[hi].char_id;
-                    }
-                }
-
-                // Score each unassigned title for chosen heir
-                int best_score = -999999;
-                size_t best_idx = 0;
-                for (size_t ti = 0; ti < unassigned_at_tier.size(); ti++) {
-                    uint32_t tid = unassigned_at_tier[ti];
-                    int own_matches = 0, other_matches = 0;
-
-                    for (auto& atid : distribution[chosen_heir]) {
-                        if (is_dejure_related(tid, atid)) own_matches++;
-                    }
-                    for (auto& h : heirs) {
-                        if (h.char_id == chosen_heir) continue;
-                        for (auto& atid : distribution[h.char_id]) {
-                            if (is_dejure_related(tid, atid)) other_matches++;
-                        }
-                    }
-
-                    int score = own_matches * own_weight - other_matches * other_weight;
-                    if (score > best_score) {
-                        best_score = score;
-                        best_idx = ti;
-                    }
-                }
-
-                // Assign best title to chosen heir
-                uint32_t assigned_tid = unassigned_at_tier[best_idx];
-                distribution[chosen_heir].push_back(assigned_tid);
-                assigned.insert(assigned_tid);
-                heir_title_count[chosen_heir]++;
-                unassigned_at_tier.erase(unassigned_at_tier.begin() + best_idx);
-
-                // Cascade: assign de jure children to same heir
-                uintptr_t atptr = lookup_title_obj(assigned_tid);
-                if (atptr) {
-                    int32_t djc_count = safe_read<int32_t>(atptr + ck3::title_obj::DE_JURE_CHILDREN_COUNT);
-                    uintptr_t djc_arr = safe_read<uintptr_t>(atptr + ck3::title_obj::DE_JURE_CHILDREN_ARRAY);
-                    if (djc_count > 0 && djc_count < 200 && djc_arr && djc_arr >= 0x10000) {
-                        for (int32_t di = 0; di < djc_count; di++) {
-                            uint32_t child_tid = safe_read<uint32_t>(djc_arr + static_cast<uintptr_t>(di) * 4) & 0xFFFFFF;
-                            for (auto it = unassigned_at_tier.begin(); it != unassigned_at_tier.end(); ++it) {
-                                if (*it == child_tid) {
-                                    distribution[chosen_heir].push_back(child_tid);
-                                    assigned.insert(child_tid);
-                                    heir_title_count[chosen_heir]++;
-                                    unassigned_at_tier.erase(it);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Emit distribution
+    std::vector<uint32_t> ids = {s.player_heir};
+    for (const SplitTitle& t : s.titles)
+        if (t.heir && std::find(ids.begin(), ids.end(), t.heir) == ids.end()) ids.push_back(t.heir);
     r.key("distribution"); r.begin_object();
-    for (auto& h : heirs) {
-        auto& titles = distribution[h.char_id];
-        if (titles.empty()) continue;
-
+    for (uint32_t id : ids) {
+        int count = 0;
+        for (const SplitTitle& t : s.titles) count += t.heir == id ? 1 : 0;
+        if (!count) continue;
         char key_buf[32];
-        snprintf(key_buf, sizeof(key_buf), "%u", h.char_id);
+        snprintf(key_buf, sizeof(key_buf), "%u", id);
+        const std::string name = split_heir_name(id);
         r.key(key_buf); r.begin_object();
-        r.key("name"); r.value_string(h.name.c_str(), h.name.size());
-        r.key("is_primary_heir"); r.value_bool(h.char_id == heirs[0].char_id);
-        r.key("title_count"); r.value_int(static_cast<int>(titles.size()));
+        r.key("name"); r.value_string(name.c_str(), name.size());
+        r.key("is_primary_heir"); r.value_bool(id == s.player_heir);
+        r.key("title_count"); r.value_int(count);
         r.key("titles"); r.begin_array();
-        for (auto tid : titles) {
+        for (const SplitTitle& t : s.titles) {
+            if (t.heir != id) continue;
             r.begin_object();
-            r.key("title_id"); r.value_uint(tid);
-            uintptr_t tptr = lookup_title_obj(tid);
-            if (tptr) {
-                r.key("tier"); r.value_int(get_title_tier(tptr));
-                uintptr_t type_ptr = safe_read<uintptr_t>(tptr + ck3::title_obj::TITLE_TYPE_PTR);
-                if (type_ptr) {
-                    std::string tname = ad_read_std_string(type_ptr + ck3::db_object::NAME_KEY);
-                    if (!tname.empty()) {
-                        r.key("key"); r.value_string(tname.c_str(), tname.size());
-                    }
-                }
-                std::string dname = ad_read_std_string(tptr + ck3::title_obj::TITLE_DISPLAY_NAME);
-                if (!dname.empty()) {
-                    r.key("name"); r.value_string(dname.c_str(), dname.size());
-                }
-            }
+            emit_split_title(r, t);
             r.end_object();
         }
         r.end_array();
@@ -16696,6 +16474,52 @@ bool do_query_partition_preview(const char* params_json, std::string* out) {
 
 
 
+// The era a culture is in: the last whose progress is full (the game adds progress to the era AFTER the one it is in,
+// re_innovation_progress.md), 0 before any is; -1 when the eras do not read.
+static int culture_current_era(uintptr_t culture_obj) {
+    const uintptr_t eras = safe_read<uintptr_t>(culture_obj + culture::ERA_ENTRIES_PTR);
+    const int32_t n = safe_read<int32_t>(culture_obj + culture::ERA_ENTRIES_COUNT);
+    if (!eras || !is_mapped(eras) || n <= 0 || n > 64) { read_gaps::unread("the eras"); return -1; }
+    int era = 0;
+    for (int32_t i = 0; i < n; i++) {
+        const uintptr_t entry = eras + static_cast<uintptr_t>(i) * culture_era::STRIDE;
+        if (!is_mapped(entry)) { read_gaps::unread("the eras"); return -1; }
+        if (safe_read<int64_t>(entry + culture_era::FASCINATION_PROGRESS) >= 10000000) era = i;
+    }
+    return era;
+}
+
+// The culture's era types in its own order; an innovation's era is its place among them (innovation_era.h).
+static std::vector<uintptr_t> culture_eras(uintptr_t culture_obj) {
+    std::vector<uintptr_t> out;
+    const uintptr_t eras = safe_read<uintptr_t>(culture_obj + culture::ERA_ENTRIES_PTR);
+    const int32_t n = safe_read<int32_t>(culture_obj + culture::ERA_ENTRIES_COUNT);
+    if (read_gaps::list(is_mapped(eras), n, 8, "the eras") <= 0) return out;
+    for (int32_t i = 0; i < n; i++)
+        out.push_back(safe_read<uintptr_t>(eras + static_cast<uintptr_t>(i) * culture_era::STRIDE + culture_era::ERA_TYPE_PTR));
+    return out;
+}
+
+// The innovation a culture is drawn to, or that spreads to it. A culture without one holds the game's empty type, whose
+// key is empty: 0 then, and nothing unread (its era was asked, and told as unread).
+static uintptr_t chosen_innovation(uintptr_t at) {
+    const uintptr_t t = safe_read<uintptr_t>(at);
+    return t && is_mapped(t) && !ad_read_std_string(t + innovation_type::NAME_KEY).empty() ? t : 0;
+}
+
+static int innovation_era_of(uintptr_t type_ptr, const std::vector<uintptr_t>& eras) {
+    const int e = bridge::innovation_era::index_of(safe_read<uintptr_t>(type_ptr + innovation_type::ERA_REF), eras);
+    if (e < 0) read_gaps::unread("an innovation's era");
+    return e;
+}
+
+// The culture asked for by its id. 0 is a culture too (the first of the game's files), but the inspect builder sends
+// culture_id 0 beside a character_id when none is meant: 0 counts only where no character is named.
+static bool culture_asked(const char* params_json, int culture_id) {
+    if (culture_id != 0) return culture_id > 0;
+    return json_has_key(params_json, "culture_id") && !json_has_key(params_json, "character_id");
+}
+
 // =============================================================================
 // query_innovation_progress — Read innovation spread progress for a culture
 // Takes culture_id (from character's culture) or character_id (resolves culture).
@@ -16706,7 +16530,7 @@ bool do_query_innovation_progress(const char* params_json, std::string* out) {
     int culture_id_param = json_get_int(params_json, "culture_id");
     uintptr_t culture_obj = 0;
 
-    if (culture_id_param > 0) {
+    if (culture_asked(params_json, culture_id_param)) {
         culture_obj = ad_db_lookup(ck3::globals::CULTURE_INDEXED_DB,
                                    static_cast<uint32_t>(culture_id_param));
     } else {
@@ -16717,7 +16541,7 @@ bool do_query_innovation_progress(const char* params_json, std::string* out) {
         }
         uintptr_t c = reinterpret_cast<uintptr_t>(character);
         uint32_t cid = safe_read<uint32_t>(c + ck3::character::CULTURE_ID_DIRECT);
-        if (cid == 0 || cid == 0xFFFFFFFF) {
+        if (!bridge::is_culture_or_faith(cid)) {
             if (out) *out = R"({"error":"character has no culture"})";
             return false;
         }
@@ -16732,11 +16556,10 @@ bool do_query_innovation_progress(const char* params_json, std::string* out) {
 
     // FIX #culture_name: read NAME (+0x260) not +0x10 (uint32 ID); add culture_key (+0x1C8).
     std::string culture_name = ad_read_std_string(culture_obj + culture::NAME);
-    std::string culture_key  = ad_read_std_string(culture_obj + culture::SCRIPT_KEY);
+    std::string culture_key  = culture_script_key(culture_obj);
 
     // FIX #innovations: build an era index->name map (mirrors do_query_fascination_progress
-    // walk). Used to label per-innovation era and the era_summary. era_name_for() returns
-    // "regional" for era_index >= era_count (e.g. MaA innovations carry era_index=4).
+    // walk). Used to label per-innovation era and the era_summary.
     std::string era_names[8];
     int era_name_count = 0;
     {
@@ -16755,8 +16578,9 @@ bool do_query_innovation_progress(const char* params_json, std::string* out) {
     }
     auto era_name_for = [&](int32_t idx) -> std::string {
         if (idx >= 0 && idx < era_name_count && !era_names[idx].empty()) return era_names[idx];
-        return "regional";  // era_index >= era_count (MaA/regional innovations)
+        return std::string();
     };
+    const std::vector<uintptr_t> eras = culture_eras(culture_obj);
 
     // Innovation flat array: base at culture + INNOVATION_ARRAY, stride = 0x210
     uintptr_t innov_array = safe_read<uintptr_t>(culture_obj + culture::INNOVATION_ARRAY);
@@ -16764,37 +16588,38 @@ bool do_query_innovation_progress(const char* params_json, std::string* out) {
     // Known innovations CPdxArray: data_ptr at +0x00, count at +0x0C
     uintptr_t known_data = safe_read<uintptr_t>(culture_obj + culture::KNOWN_INNOVATIONS);
     int32_t known_count = safe_read<int32_t>(culture_obj + culture::KNOWN_INNOVATIONS + pdx_array::COUNT);
-    if (known_count < 0 || known_count > 500) known_count = 0;
+    known_count = read_gaps::count(known_count, 500, "the innovations known");
 
     // Build a set of known innovation type ptrs for lookup
     std::vector<uintptr_t> known_type_ptrs;
-    if ((known_data && is_mapped(known_data)) && known_count > 0) {
+    if (read_gaps::list(is_mapped(known_data), known_count, 500, "the innovations known") > 0) {
         known_type_ptrs.reserve(known_count);
         // The elements ARE the types (CPdxArray<CCultureInnovationType*>, as the header
         // says): before P5 this read elem+0x10 as an instance's type pointer, which on
         // Linux is the type's key-string data, so era bins counted text bytes.
         for (int32_t k = 0; k < known_count; k++) {
             uintptr_t type_ptr = safe_read<uintptr_t>(known_data + k * 8);
-            if (type_ptr && is_mapped(type_ptr)) known_type_ptrs.push_back(type_ptr);
+            if (!type_ptr || !is_mapped(type_ptr)) read_gaps::unread("the innovations known");
+            // a culture made in play holds some twice: each counts once
+            else if (std::find(known_type_ptrs.begin(), known_type_ptrs.end(), type_ptr) == known_type_ptrs.end()) known_type_ptrs.push_back(type_ptr);
         }
+        known_count = static_cast<int32_t>(known_type_ptrs.size());
     }
 
     // FIX #fascination: PRIMARY/ACTIVE fascination is at +0x6F0 (FASCINATION_PTR), NOT the
     // bonus-marker +0x6D8. is_fascination is compared against this primary.
-    uintptr_t fascination_ptr = safe_read<uintptr_t>(culture_obj + culture::FASCINATION_PTR);
-    uintptr_t bonus_fasc_ptr   = safe_read<uintptr_t>(culture_obj + culture::BONUS_FASCINATION_PTR);
+    uintptr_t fascination_ptr = chosen_innovation(culture_obj + culture::FASCINATION_PTR);
+    uintptr_t bonus_fasc_ptr   = chosen_innovation(culture_obj + culture::BONUS_FASCINATION_PTR);
 
     // FIX #innovations: per-era known counts, binned from the authoritative KNOWN list
     // (NOT culture_era +0x44, which is a GLOBAL era static identical across all cultures).
     int era_known[8] = {0};
-    bool any_regional_known = false;
     for (const auto& ktp : known_type_ptrs) {
-        int32_t e = safe_read<int32_t>(ktp + innovation_type::ERA_INDEX);
+        const int e = innovation_era_of(ktp, eras);
         if (e >= 0 && e < 8) era_known[e]++;
-        else any_regional_known = true;
     }
-    // Per-era TOTAL denominator: read the era-struct INNOVATION_TOTAL (+0x40), the correct
-    // global per-era count (42 tribal, etc.). Indexed alongside the era-name walk.
+    // Per-era TOTAL denominator: read the era-struct INNOVATION_TOTAL (+0x44), the
+    // era's own count (38 tribal, 23 early medieval); +0x40 is the list's capacity. Indexed alongside the era-name walk.
     int era_total[8] = {0};
     {
         uintptr_t era_ptr0 = safe_read<uintptr_t>(culture_obj + culture::ERA_ENTRIES_PTR);
@@ -16806,6 +16631,8 @@ bool do_query_innovation_progress(const char* params_json, std::string* out) {
             }
         }
     }
+
+    const int current_era = culture_current_era(culture_obj);
 
     ResponseBuilder r;
     r.begin_object();
@@ -16820,26 +16647,26 @@ bool do_query_innovation_progress(const char* params_json, std::string* out) {
     if (fascination_ptr && is_mapped(fascination_ptr)) {
         std::string fn = ad_read_std_string(fascination_ptr + innovation_type::NAME_KEY);
         if (!fn.empty()) { r.key("fascination_name"); r.value_string(fn.c_str(), fn.size()); }
-        int32_t fe = safe_read<int32_t>(fascination_ptr + innovation_type::ERA_INDEX);
-        r.key("fascination_era"); r.value_int(fe);
-        std::string fen = era_name_for(fe);
-        r.key("fascination_era_name"); r.value_string(fen.c_str(), fen.size());
+        const int fe = innovation_era_of(fascination_ptr, eras);
+        if (fe >= 0) { r.key("fascination_era"); r.value_int(fe); }
+        const std::string fen = era_name_for(fe);
+        if (!fen.empty()) { r.key("fascination_era_name"); r.value_string(fen.c_str(), fen.size()); }
     }
     r.key("known_count"); r.value_int(known_count);
     r.key("innovations"); r.begin_array();
 
     int innov_count = 0;
     int32_t innov_n = safe_read<int32_t>(culture_obj + culture::INNOVATION_COUNT);
-    if (innov_n < 0 || innov_n > 400) innov_n = 0;
-    if ((innov_array && is_mapped(innov_array))) {
+    innov_n = read_gaps::count(innov_n, 5000, "the innovations");
+    if (read_gaps::list(is_mapped(innov_array), innov_n, 5000, "the innovations") > 0) {
         for (int idx = 0; idx < innov_n; idx++) {
             uintptr_t inst = innov_array + static_cast<uintptr_t>(idx) *
                              innovation_instance::STRIDE;
-            if ((!inst || !is_mapped(inst))) break;
+            if (!inst || !is_mapped(inst)) { read_gaps::unread("the innovations"); break; }
 
             uintptr_t type_ptr = safe_read<uintptr_t>(inst +
                                                   innovation_instance::INNOVATION_TYPE_PTR);
-            if ((!type_ptr || !is_mapped(type_ptr))) continue;
+            if ((!type_ptr || !is_mapped(type_ptr))) { read_gaps::unread("the innovations"); continue; }
 
             // Skip null sentinel
             uintptr_t null_sentinel = safe_read_offset<uintptr_t>(ck3::globals::NULL_INNOVATION_TYPE);
@@ -16865,13 +16692,15 @@ bool do_query_innovation_progress(const char* params_json, std::string* out) {
             bool is_bonus_fascination = ((bonus_fasc_ptr && is_mapped(bonus_fasc_ptr)) && type_ptr == bonus_fasc_ptr);
 
             // Era index + name
-            int32_t era_index = safe_read<int32_t>(type_ptr + innovation_type::ERA_INDEX);
+            const int era_index = innovation_era_of(type_ptr, eras);
             std::string era_nm = era_name_for(era_index);
 
-            // FIX #innovations: category for cheap agent filtering.
+            // "not_known" is no more than that: an innovation tied to a region or a tradition may be barred to this
+            // culture, and that condition is not read
             const char* category = is_known ? "known"
                                  : (progress_pct > 0.0 || is_fascination) ? "researching"
-                                 : "available";
+                                 : (current_era >= 0 && era_index > current_era) ? "later_era"
+                                 : "not_known";
 
             r.begin_object();
             r.key("name"); r.value_string(innov_name.c_str(), innov_name.size());
@@ -16881,8 +16710,8 @@ bool do_query_innovation_progress(const char* params_json, std::string* out) {
             r.key("is_fascination"); r.value_bool(is_fascination);
             r.key("is_bonus_fascination"); r.value_bool(is_bonus_fascination);
             r.key("category"); r.value_string(category);
-            r.key("era"); r.value_int(era_index);
-            r.key("era_name"); r.value_string(era_nm.c_str(), era_nm.size());
+            if (era_index >= 0) { r.key("era"); r.value_int(era_index); }
+            if (!era_nm.empty()) { r.key("era_name"); r.value_string(era_nm.c_str(), era_nm.size()); }
 
             // Exposure/spread rate info (MEDIUM confidence)
             int32_t exposure = safe_read<int32_t>(inst + innovation_instance::EXPOSURE_COUNT);
@@ -16899,44 +16728,17 @@ bool do_query_innovation_progress(const char* params_json, std::string* out) {
     r.key("innovation_count"); r.value_int(innov_count);
 
     // FIX #innovations: era_summary — the feudalize-gate answer (per-era known/total).
-    // current_era = highest era whose fascination_progress == 100% (10M), if derivable.
-    int current_era = -1;
     {
-        uintptr_t era_ptr0 = safe_read<uintptr_t>(culture_obj + culture::ERA_ENTRIES_PTR);
-        int32_t fe = (fascination_ptr && is_mapped(fascination_ptr))
-            ? safe_read<int32_t>(fascination_ptr + innovation_type::ERA_INDEX) : -1;
+        const int fe = (fascination_ptr && is_mapped(fascination_ptr)) ? innovation_era_of(fascination_ptr, eras) : -1;
         r.key("era_summary"); r.begin_array();
         for (int i = 0; i < era_name_count; i++) {
             r.begin_object();
             r.key("era_index"); r.value_int(i);
             std::string en = era_name_for(i);
-            r.key("era_name"); r.value_string(en.c_str(), en.size());
+            if (!en.empty()) { r.key("era_name"); r.value_string(en.c_str(), en.size()); }
             r.key("known"); r.value_int(era_known[i]);
             r.key("total"); r.value_int(era_total[i]);
             r.key("is_fascination_era"); r.value_bool(fe == i);
-            // mark current_era from fascination_progress completion
-            if (era_ptr0 && is_mapped(era_ptr0)) {
-                uintptr_t entry = era_ptr0 + static_cast<uintptr_t>(i) * culture_era::STRIDE;
-                if (entry && is_mapped(entry)) {
-                    int64_t fp = safe_read<int64_t>(entry + culture_era::FASCINATION_PROGRESS);
-                    if (fp >= 10000000) current_era = i;
-                }
-            }
-            r.end_object();
-        }
-        // regional bucket only if any known innovation has era_index >= era_count
-        if (any_regional_known) {
-            r.begin_object();
-            r.key("era_index"); r.value_int(era_name_count > 4 ? era_name_count : 4);
-            r.key("era_name"); r.value_string("regional");
-            int reg_known = 0;
-            for (const auto& ktp : known_type_ptrs) {
-                int32_t e = safe_read<int32_t>(ktp + innovation_type::ERA_INDEX);
-                if (e < 0 || e >= 8) reg_known++;
-            }
-            r.key("known"); r.value_int(reg_known);
-            r.key("total"); r.value_int(0);
-            r.key("is_fascination_era"); r.value_bool(false);
             r.end_object();
         }
         r.end_array();
@@ -16957,7 +16759,7 @@ bool do_query_fascination_progress(const char* params_json, std::string* out) {
     int culture_id_param = json_get_int(params_json, "culture_id");
     uintptr_t culture_obj = 0;
 
-    if (culture_id_param > 0) {
+    if (culture_asked(params_json, culture_id_param)) {
         culture_obj = ad_db_lookup(ck3::globals::CULTURE_INDEXED_DB,
                                    static_cast<uint32_t>(culture_id_param));
     } else {
@@ -16968,7 +16770,7 @@ bool do_query_fascination_progress(const char* params_json, std::string* out) {
         }
         uintptr_t c = reinterpret_cast<uintptr_t>(character);
         uint32_t cid = safe_read<uint32_t>(c + ck3::character::CULTURE_ID_DIRECT);
-        if (cid == 0 || cid == 0xFFFFFFFF) {
+        if (!bridge::is_culture_or_faith(cid)) {
             if (out) *out = R"({"error":"character has no culture"})";
             return false;
         }
@@ -16983,7 +16785,7 @@ bool do_query_fascination_progress(const char* params_json, std::string* out) {
 
     // FIX #culture_name: read NAME (+0x260) not +0x10; add culture_key (+0x1C8).
     std::string culture_name = ad_read_std_string(culture_obj + culture::NAME);
-    std::string culture_key  = ad_read_std_string(culture_obj + culture::SCRIPT_KEY);
+    std::string culture_key  = culture_script_key(culture_obj);
 
     ResponseBuilder r;
     r.begin_object();
@@ -16997,16 +16799,16 @@ bool do_query_fascination_progress(const char* params_json, std::string* out) {
 
     // FIX #fascination: PRIMARY/ACTIVE fascination is at +0x6F0 (FASCINATION_PTR), NOT the
     // bonus-marker +0x6D8 (which the superseded code wrongly reported as "fascination").
-    uintptr_t fascination_ptr = safe_read<uintptr_t>(culture_obj + culture::FASCINATION_PTR);
-    uintptr_t bonus_fasc_ptr   = safe_read<uintptr_t>(culture_obj + culture::BONUS_FASCINATION_PTR);
+    uintptr_t fascination_ptr = chosen_innovation(culture_obj + culture::FASCINATION_PTR);
+    uintptr_t bonus_fasc_ptr   = chosen_innovation(culture_obj + culture::BONUS_FASCINATION_PTR);
     if ((fascination_ptr && is_mapped(fascination_ptr))) {
         std::string fasc_name = ad_read_std_string(fascination_ptr +
                                                    innovation_type::NAME_KEY);
         if (!fasc_name.empty()) {
             r.key("fascination"); r.value_string(fasc_name.c_str(), fasc_name.size());
         }
-        int32_t fasc_era = safe_read<int32_t>(fascination_ptr + innovation_type::ERA_INDEX);
-        r.key("fascination_era"); r.value_int(fasc_era);
+        const int fasc_era = innovation_era_of(fascination_ptr, culture_eras(culture_obj));
+        if (fasc_era >= 0) { r.key("fascination_era"); r.value_int(fasc_era); }
     } else {
         r.key("fascination"); r.value_null();
     }
@@ -17018,7 +16820,7 @@ bool do_query_fascination_progress(const char* params_json, std::string* out) {
     // Era entries: array at culture + ERA_ENTRIES_PTR, count at ERA_ENTRIES_COUNT
     uintptr_t era_ptr = safe_read<uintptr_t>(culture_obj + culture::ERA_ENTRIES_PTR);
     int32_t era_count = safe_read<int32_t>(culture_obj + culture::ERA_ENTRIES_COUNT);
-    if (era_count < 0 || era_count > 20) era_count = 0;
+    era_count = read_gaps::count(era_count, 20, "the eras");
 
     r.key("era_count"); r.value_int(era_count);
     r.key("eras"); r.begin_array();
@@ -17052,33 +16854,23 @@ bool do_query_fascination_progress(const char* params_json, std::string* out) {
 
     r.end_array();
 
-    // FIX #fascination: eligible_fascinations — innovations the culture does not know whose era is
-    // <= current_era. current_era = first era with fascination_progress < 10M (else last).
-    // STRUCTURAL INFERENCE (MEDIUM): the engine command gate (CanBeFascination) may apply
-    // extra scripted prerequisites; treat this as a SUPERSET. Final eligibility is enforced
-    // by the set command.
+    // eligible_fascinations: the innovations the culture does not know whose era it has reached. The game's own gate may
+    // refuse one of them (a region, a tradition); the command that sets the fascination asks it.
     {
-        int32_t current_era = 0;
-        if ((era_ptr && is_mapped(era_ptr)) && era_count > 0) {
-            current_era = era_count - 1;
-            for (int32_t i = 0; i < era_count; i++) {
-                uintptr_t entry = era_ptr + static_cast<uintptr_t>(i) * culture_era::STRIDE;
-                if (!entry || !is_mapped(entry)) break;
-                int64_t fp = safe_read<int64_t>(entry + culture_era::FASCINATION_PROGRESS);
-                if (fp < 10000000) { current_era = i; break; }
-            }
-        }
-        r.key("current_era"); r.value_int(current_era);
+        const int current_era = culture_current_era(culture_obj);
+        const std::vector<uintptr_t> eras = culture_eras(culture_obj);
+        r.key("current_era"); if (current_era >= 0) r.value_int(current_era); else r.value_null();
 
         // Build known-type set
         uintptr_t known_data = safe_read<uintptr_t>(culture_obj + culture::KNOWN_INNOVATIONS);
         int32_t known_count = safe_read<int32_t>(culture_obj + culture::KNOWN_INNOVATIONS + pdx_array::COUNT);
-        if (known_count < 0 || known_count > 500) known_count = 0;
+        known_count = read_gaps::count(known_count, 500, "the innovations known");
         std::vector<uintptr_t> known_set;
-        if ((known_data && is_mapped(known_data)) && known_count > 0) {
+        if (read_gaps::list(is_mapped(known_data), known_count, 500, "the innovations known") > 0) {
             for (int32_t k = 0; k < known_count; k++) {
                 uintptr_t kp = safe_read<uintptr_t>(known_data + k * 8);
                 if (kp && is_mapped(kp)) known_set.push_back(kp);
+                else read_gaps::unread("the innovations known");
             }
         }
         auto is_known_type = [&](uintptr_t tp) {
@@ -17089,19 +16881,19 @@ bool do_query_fascination_progress(const char* params_json, std::string* out) {
         r.key("eligible_fascinations"); r.begin_array();
         uintptr_t innov_array = safe_read<uintptr_t>(culture_obj + culture::INNOVATION_ARRAY);
         int32_t innov_n = safe_read<int32_t>(culture_obj + culture::INNOVATION_COUNT);
-        if (innov_n < 0 || innov_n > 400) innov_n = 0;
+        innov_n = read_gaps::count(innov_n, 5000, "the innovations");
         uintptr_t null_sentinel = safe_read_offset<uintptr_t>(ck3::globals::NULL_INNOVATION_TYPE);
-        if (innov_array && is_mapped(innov_array)) {
+        if (read_gaps::list(is_mapped(innov_array), innov_n, 5000, "the innovations") > 0) {
             for (int idx = 0; idx < innov_n; idx++) {
                 uintptr_t inst = innov_array + static_cast<uintptr_t>(idx) * innovation_instance::STRIDE;
-                if (!inst || !is_mapped(inst)) break;
+                if (!inst || !is_mapped(inst)) { read_gaps::unread("the innovations"); break; }
                 uintptr_t type_ptr = safe_read<uintptr_t>(inst + innovation_instance::INNOVATION_TYPE_PTR);
                 if (!type_ptr || !is_mapped(type_ptr) || type_ptr == null_sentinel) continue;
                 std::string nm = ad_read_std_string(type_ptr + innovation_type::NAME_KEY);
                 if (nm.empty()) continue;
                 if (is_known_type(type_ptr)) continue;
-                int32_t e = safe_read<int32_t>(type_ptr + innovation_type::ERA_INDEX);
-                if (e < 0 || e > current_era) continue;  // era unreached
+                const int e = innovation_era_of(type_ptr, eras);
+                if (!bridge::innovation_era::reached(e, current_era)) continue;
                 int64_t prog = safe_read<int64_t>(inst + innovation_instance::SPREAD_PROGRESS);
                 r.begin_object();
                 r.key("name"); r.value_string(nm.c_str(), nm.size());
@@ -17121,14 +16913,14 @@ bool do_query_fascination_progress(const char* params_json, std::string* out) {
 
 // =============================================================================
 // query_research_speed — Read research speed modifiers for a culture
-// Returns culture's research speed modifier and global speed multipliers.
+// Returns the global speed multipliers (a culture's own rate is not read).
 // =============================================================================
 bool do_query_research_speed(const char* params_json, std::string* out) {
     FaultScope fault_scope("query_research_speed", out);
     int culture_id_param = json_get_int(params_json, "culture_id");
     uintptr_t culture_obj = 0;
 
-    if (culture_id_param > 0) {
+    if (culture_asked(params_json, culture_id_param)) {
         culture_obj = ad_db_lookup(ck3::globals::CULTURE_INDEXED_DB,
                                    static_cast<uint32_t>(culture_id_param));
     } else {
@@ -17139,7 +16931,7 @@ bool do_query_research_speed(const char* params_json, std::string* out) {
         }
         uintptr_t c = reinterpret_cast<uintptr_t>(character);
         uint32_t cid = safe_read<uint32_t>(c + ck3::character::CULTURE_ID_DIRECT);
-        if (cid == 0 || cid == 0xFFFFFFFF) {
+        if (!bridge::is_culture_or_faith(cid)) {
             if (out) *out = R"({"error":"character has no culture"})";
             return false;
         }
@@ -17154,7 +16946,7 @@ bool do_query_research_speed(const char* params_json, std::string* out) {
 
     // FIX #culture_name: read NAME (+0x260) not +0x10 (the uint32 ID); add culture_key (+0x1C8).
     std::string culture_name = ad_read_std_string(culture_obj + culture::NAME);
-    std::string culture_key  = ad_read_std_string(culture_obj + culture::SCRIPT_KEY);
+    std::string culture_key  = culture_script_key(culture_obj);
 
     ResponseBuilder r;
     r.begin_object();
@@ -17165,11 +16957,6 @@ bool do_query_research_speed(const char* params_json, std::string* out) {
     if (!culture_key.empty()) {
         r.key("culture_key"); r.value_string(culture_key.c_str(), culture_key.size());
     }
-
-    // Research speed modifier: int32 fixed-point /100000
-    int32_t research_mod = safe_read<int32_t>(culture_obj + culture::RESEARCH_SPEED_MOD);
-    r.key("research_speed_modifier"); r.value_float(static_cast<double>(research_mod) / 100000.0);
-    r.key("research_speed_raw"); r.value_int(research_mod);
 
     // Global speed multipliers (BSS — zero until the engine initializes them)
     int64_t spread_mult = safe_read_offset<int64_t>(ck3::globals::SPREAD_SPEED_MULT);
@@ -17184,10 +16971,9 @@ bool do_query_research_speed(const char* params_json, std::string* out) {
 
 
 // =============================================================================
-// query_succession_simulation: comprehensive "what happens when I die" prediction
-// Handles mixed succession types per-title: partition, single_heir, elective.
-// Uses per-title heir lists (not just primary title's) for accurate simulation.
-// Returns per-heir distribution + player_heir summary of kept/lost titles.
+// query_succession_simulation: what each heir gets at the ruler's death (read_split), title by title, whatever law each
+// title is under: per-heir distribution, and the player heir's kept and lost titles. Titles the law creates at the death
+// are apart (`titles_created`) and counted in no total of held titles.
 // =============================================================================
 bool do_query_succession_simulation(const char* params_json, std::string* out) {
     FaultScope fault_scope("query_succession_simulation", out);
@@ -17196,437 +16982,121 @@ bool do_query_succession_simulation(const char* params_json, std::string* out) {
         if (out) *out = "{\"error\":\"character not found\"}";
         return false;
     }
-
-    uintptr_t c = reinterpret_cast<uintptr_t>(character);
-    uint32_t char_id = char_get_id(character) & 0xFFFFFF;
-
-    uintptr_t title_data = resolve_title_realm(c);
-    if (!title_data || !is_mapped(title_data)) {
-        if (out) *out = "{\"error\":\"character is unlanded\"}";
+    const Split s = read_split(character);
+    if (s.error) {
+        if (out) *out = std::string("{\"error\":\"") + s.error + "\"}";
         return false;
     }
 
-    uintptr_t title_arr_ptr = safe_read<uintptr_t>(title_data + ck3::title_realm::TITLE_ARRAY_PTR);
-    int32_t title_arr_count = safe_read<int32_t>(title_data + ck3::title_realm::TITLE_ARRAY_COUNT);
-    if (title_arr_count < 0 || title_arr_count > 500) title_arr_count = 0;
-
-    if (!title_arr_ptr || !is_mapped(title_arr_ptr) || title_arr_count == 0) {
-        if (out) *out = "{\"error\":\"no held titles\"}";
-        return false;
-    }
-
-    // Collect held titles with succession info
-    struct TitleInfo {
-        uint32_t id;
-        uintptr_t ptr;
-        int tier;
-        uint32_t de_jure_parent;
-        uint8_t succ_order;   // 0=inheritance, 1=election, 2=appointment
-        uint8_t division;     // 0=single_heir, 1=partition
-        uint8_t rank;         // 0=confederate, 1=regular
-        std::string key;
-        std::string display_name;
-    };
-    std::vector<TitleInfo> held_titles;
-    held_titles.reserve(title_arr_count);
-
-    int best_tier = -1;
-    uint32_t primary_title_id = 0;
-    uintptr_t primary_title_ptr = 0;
-
-    for (int32_t i = 0; i < title_arr_count; i++) {
-        uint32_t tid = safe_read<uint32_t>(title_arr_ptr + i * sizeof(uint32_t));
-        uintptr_t tptr = lookup_title_obj(tid);
-        if (!tptr || !is_mapped(tptr)) continue;
-
-        int tier = get_title_tier(tptr);
-        if (tier <= 1) continue;  // skip baronies
-
-        uint8_t skip_flag = safe_read<uint8_t>(tptr + ck3::title_obj::TITLE_SKIP_FLAG_2D);
-        if (skip_flag) continue;
-
-        uint32_t dejure = safe_read<uint32_t>(tptr + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
-        uint8_t order = title_succ_rule(tptr).order;
-        uint8_t division = title_succ_rule(tptr).division;
-        uint8_t rank = title_succ_rule(tptr).rank;
-
-        std::string key;
-        uintptr_t type_ptr = safe_read<uintptr_t>(tptr + ck3::title_obj::TITLE_TYPE_PTR);
-        if (type_ptr && is_mapped(type_ptr)) {
-            key = ad_read_std_string(type_ptr + ck3::db_object::NAME_KEY);
-        }
-        std::string dname = ad_read_std_string(tptr + ck3::title_obj::TITLE_DISPLAY_NAME);
-
-        held_titles.push_back({tid & 0xFFFFFF, tptr, tier, dejure, order, division, rank,
-                               std::move(key), std::move(dname)});
-
-        if (tier > best_tier) {
-            best_tier = tier;
-            primary_title_id = tid & 0xFFFFFF;
-            primary_title_ptr = tptr;
-        }
-    }
-
-    if (!primary_title_ptr) {
-        if (out) *out = "{\"error\":\"no primary title found\"}";
-        return false;
-    }
-
-    // (every line read here is title_line(), the holder's children first)
-
-    // Get primary title's heir list (used for partition distribution). The line with the holder's
-    // children first (title_line), not the raw cache
-    std::vector<uint32_t> primary_heirs = title_line(primary_title_ptr).line;
-    if (primary_heirs.empty()) {
-        if (out) *out = "{\"error\":\"no heirs found on primary title\"}";
-        return false;
-    }
-
-    uint32_t player_heir = primary_heirs[0];
-
-    // A partition is shared among the late ruler's CHILDREN in the line (the line head,
-    // the game's player heir, first), never the rest of the line: grandchildren, siblings and
-    // cousins take no share (partition_heirs.h; a test run named a granddaughter for 11 years,
-    // and the ruler's brother). The gender filter is the primary title's effective law.
-    std::set<uint32_t> ruler_children;
-    {
-        uintptr_t fam = safe_read<uintptr_t>(c + ck3::character::FAMILY_DATA);
-        if (fam && is_mapped(fam)) {
-            uintptr_t child_arr = fam + ck3::family::CHILDREN_ARRAY;
-            int32_t child_count = safe_read<int32_t>(child_arr + pdx_array::COUNT);
-            uintptr_t child_data = safe_read<uintptr_t>(child_arr + 0x00);
-            if (child_count > 0 && child_count < 50 && child_data && is_mapped(child_data)) {
-                for (int32_t i = 0; i < child_count; i++) {
-                    uint32_t cid = safe_read<uint32_t>(child_data + static_cast<uintptr_t>(i) * 4) & 0xFFFFFF;
-                    if (cid != 0 && cid != 0xFFFFFF) ruler_children.insert(cid);
-                }
-            }
-        }
-    }
-    const uint8_t primary_gender = title_succ_rule(primary_title_ptr).gender;
-    const bridge::partition_heirs::Result part = bridge::partition_heirs::select(
-        primary_heirs,
-        [&](uint32_t id) { return ruler_children.count(id) > 0; },
-        [&](uint32_t id) {
-            void* hc = lookup_character(id);
-            return hc && !is_sentinel(hc) &&
-                   safe_read<uint8_t>(reinterpret_cast<uintptr_t>(hc) + ck3::character::IS_FEMALE) != 0;
-        },
-        primary_gender);
-    const std::vector<uint32_t>& partition_heirs = part.heirs;
-
-    // Resolve heir names (all unique heirs across titles)
-    std::map<uint32_t, std::string> heir_names;
-    auto ensure_name = [&](uint32_t hcid) {
-        if (heir_names.count(hcid)) return;
-        void* hchar = lookup_character(hcid);
-        if (hchar && !is_sentinel(hchar)) {
-            heir_names[hcid] = ad_read_char_name(reinterpret_cast<uintptr_t>(hchar));
-        } else {
-            heir_names[hcid] = "?";
-        }
-    };
-    for (uint32_t h : primary_heirs) ensure_name(h);
-
-    // Distribution: heir_id -> list of title indices
-    std::map<uint32_t, std::vector<size_t>> distribution;
-    for (uint32_t h : partition_heirs) distribution[h] = {};
-    std::set<uint32_t> assigned;
-
-    // --- Step 1: Handle elective and single-heir titles first ---
-    // These titles have their own heir lists independent of partition
-    for (size_t ti = 0; ti < held_titles.size(); ti++) {
-        auto& t = held_titles[ti];
-        if (t.succ_order == 1) {
-            // Elective: winner is the title's first heir
-            std::vector<uint32_t> title_heirs = title_line(t.ptr).line;
-            uint32_t winner = title_heirs.empty() ? player_heir : title_heirs[0];
-            ensure_name(winner);
-            if (!distribution.count(winner)) distribution[winner] = {};
-            distribution[winner].push_back(ti);
-            assigned.insert(t.id);
-        } else if (t.division == 0 && t.id != primary_title_id) {
-            // Single-heir (non-partition) non-primary: goes to this title's first heir
-            std::vector<uint32_t> title_heirs = title_line(t.ptr).line;
-            uint32_t winner = title_heirs.empty() ? player_heir : title_heirs[0];
-            ensure_name(winner);
-            if (!distribution.count(winner)) distribution[winner] = {};
-            distribution[winner].push_back(ti);
-            assigned.insert(t.id);
-        }
-    }
-
-    // --- Step 2: Handle partition titles ---
-    // Check primary title's division
-    uint8_t primary_division = title_succ_rule(primary_title_ptr).division;
-    bool is_partition = (primary_division == 1);
-
-    // Pre-assign primary title to primary heir
-    for (size_t ti = 0; ti < held_titles.size(); ti++) {
-        if (held_titles[ti].id == primary_title_id && assigned.find(primary_title_id) == assigned.end()) {
-            distribution[player_heir].push_back(ti);
-            assigned.insert(primary_title_id);
-            break;
-        }
-    }
-
-    if (!is_partition || partition_heirs.size() <= 1) {
-        // Non-partition or single heir: remaining unassigned go to primary heir
-        for (size_t ti = 0; ti < held_titles.size(); ti++) {
-            if (assigned.find(held_titles[ti].id) == assigned.end()) {
-                distribution[player_heir].push_back(ti);
-                assigned.insert(held_titles[ti].id);
-            }
-        }
-    } else {
-        // Partition: tier-descending greedy with de jure scoring
-        // Pre-assign de jure children of primary title to primary heir
-        int32_t djc_count = safe_read<int32_t>(primary_title_ptr + ck3::title_obj::DE_JURE_CHILDREN_COUNT);
-        uintptr_t djc_arr = safe_read<uintptr_t>(primary_title_ptr + ck3::title_obj::DE_JURE_CHILDREN_ARRAY);
-        if (djc_count > 0 && djc_count < 200 && djc_arr && is_mapped(djc_arr)) {
-            for (int32_t di = 0; di < djc_count; di++) {
-                uint32_t child_tid = safe_read<uint32_t>(djc_arr + static_cast<uintptr_t>(di) * 4) & 0xFFFFFF;
-                for (size_t ti = 0; ti < held_titles.size(); ti++) {
-                    if (held_titles[ti].id == child_tid && assigned.find(child_tid) == assigned.end()
-                        && held_titles[ti].division == 1) {
-                        distribution[player_heir].push_back(ti);
-                        assigned.insert(child_tid);
-                        break;
-                    }
-                }
-            }
-        }
-
-        // Read scoring weights
-        int32_t own_weight = safe_read<int32_t>(bridge::game_fn(ck3::funcs::PARTITION_DEJURE_OWN_WEIGHT));
-        int32_t other_weight = safe_read<int32_t>(bridge::game_fn(ck3::funcs::PARTITION_DEJURE_OTHER_WEIGHT));
-        if (own_weight == 0) own_weight = 100;
-        if (other_weight == 0) other_weight = 50;
-
-        // De jure relationship check
-        auto is_dejure_related = [&](uint32_t title_a, uint32_t title_b) -> bool {
-            uintptr_t ptr_a = lookup_title_obj(title_a);
-            uintptr_t ptr_b = lookup_title_obj(title_b);
-            if (ptr_a && is_mapped(ptr_a) && ptr_b && is_mapped(ptr_b)) {
-                uint32_t parent_a = safe_read<uint32_t>(ptr_a + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
-                uint32_t parent_b = safe_read<uint32_t>(ptr_b + ck3::title_obj::DE_JURE_PARENT) & 0xFFFFFF;
-                if (parent_a == title_b || parent_b == title_a) return true;
-                if (parent_a != 0 && parent_a == parent_b) return true;
-            }
-            return false;
-        };
-
-        // Get assigned title IDs per heir for scoring
-        auto get_heir_title_ids = [&](uint32_t heir_id) -> std::vector<uint32_t> {
-            std::vector<uint32_t> ids;
-            for (size_t ti : distribution[heir_id]) {
-                ids.push_back(held_titles[ti].id);
-            }
-            return ids;
-        };
-
-        // Tier-descending distribution of partition-eligible titles
-        for (int tier = best_tier; tier >= 2; tier--) {
-            // Collect unassigned partition titles at this tier
-            std::vector<size_t> unassigned_at_tier;
-            for (size_t ti = 0; ti < held_titles.size(); ti++) {
-                auto& t = held_titles[ti];
-                if (t.tier == tier && t.division == 1
-                    && assigned.find(t.id) == assigned.end()) {
-                    unassigned_at_tier.push_back(ti);
-                }
-            }
-            if (unassigned_at_tier.empty()) continue;
-
-            // Count per-heir titles at this tier
-            std::map<uint32_t, int> heir_tier_count;
-            for (uint32_t h : partition_heirs) {
-                heir_tier_count[h] = 0;
-                for (size_t ti : distribution[h]) {
-                    if (held_titles[ti].tier == tier) heir_tier_count[h]++;
-                }
-            }
-
-            while (!unassigned_at_tier.empty()) {
-                // Pick least-titled heir
-                uint32_t chosen = partition_heirs[0];
-                int min_count = heir_tier_count[chosen];
-                for (size_t hi = 1; hi < partition_heirs.size(); hi++) {
-                    int cnt = heir_tier_count[partition_heirs[hi]];
-                    if (cnt < min_count) {
-                        min_count = cnt;
-                        chosen = partition_heirs[hi];
-                    }
-                }
-
-                // Score unassigned titles for chosen heir
-                int best_score = -999999;
-                size_t best_idx = 0;
-                auto chosen_titles = get_heir_title_ids(chosen);
-                for (size_t ui = 0; ui < unassigned_at_tier.size(); ui++) {
-                    uint32_t tid = held_titles[unassigned_at_tier[ui]].id;
-                    int own_matches = 0, other_matches = 0;
-
-                    for (uint32_t atid : chosen_titles) {
-                        if (is_dejure_related(tid, atid)) own_matches++;
-                    }
-                    for (uint32_t h : partition_heirs) {
-                        if (h == chosen) continue;
-                        for (size_t oti : distribution[h]) {
-                            if (is_dejure_related(tid, held_titles[oti].id)) other_matches++;
-                        }
-                    }
-
-                    int score = own_matches * own_weight - other_matches * other_weight;
-                    if (score > best_score) {
-                        best_score = score;
-                        best_idx = ui;
-                    }
-                }
-
-                // Assign best title
-                size_t assigned_ti = unassigned_at_tier[best_idx];
-                distribution[chosen].push_back(assigned_ti);
-                assigned.insert(held_titles[assigned_ti].id);
-                heir_tier_count[chosen]++;
-                unassigned_at_tier.erase(unassigned_at_tier.begin() + best_idx);
-
-                // Cascade de jure children
-                uintptr_t atptr = held_titles[assigned_ti].ptr;
-                if (atptr) {
-                    int32_t cdjc = safe_read<int32_t>(atptr + ck3::title_obj::DE_JURE_CHILDREN_COUNT);
-                    uintptr_t cdja = safe_read<uintptr_t>(atptr + ck3::title_obj::DE_JURE_CHILDREN_ARRAY);
-                    if (cdjc > 0 && cdjc < 200 && cdja && cdja >= 0x10000) {
-                        for (int32_t di = 0; di < cdjc; di++) {
-                            uint32_t child_tid = safe_read<uint32_t>(cdja + static_cast<uintptr_t>(di) * 4) & 0xFFFFFF;
-                            for (auto it = unassigned_at_tier.begin(); it != unassigned_at_tier.end(); ++it) {
-                                if (held_titles[*it].id == child_tid) {
-                                    distribution[chosen].push_back(*it);
-                                    assigned.insert(child_tid);
-                                    heir_tier_count[chosen]++;
-                                    unassigned_at_tier.erase(it);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Any remaining unassigned titles go to primary heir
-        for (size_t ti = 0; ti < held_titles.size(); ti++) {
-            if (assigned.find(held_titles[ti].id) == assigned.end()) {
-                distribution[player_heir].push_back(ti);
-                assigned.insert(held_titles[ti].id);
-            }
-        }
-    }
-
-    // --- Build response ---
-    ResponseBuilder r;
-    r.begin_object();
-    r.key("action"); r.value_string("query_succession_simulation");
-    r.key("character_id"); r.value_uint(char_id);
-    r.key("primary_title_id"); r.value_uint(primary_title_id);
-    r.key("primary_title_tier"); r.value_int(best_tier);
-    r.key("total_titles"); r.value_int(static_cast<int>(held_titles.size()));
-    // Who shares a partition and who of the line does not (partition_heirs.h)
-    r.key("partition_heir_basis"); r.value_string(bridge::partition_heirs::basis_name(part.basis));
-    r.key("partition_heirs"); r.begin_array();
-    for (uint32_t h : partition_heirs) r.value_uint(h);
-    r.end_array();
-    r.key("line_not_partition_heirs"); r.begin_array();
-    for (size_t i = 0; i < part.excluded.size() && i < 8; i++) r.value_uint(part.excluded[i]);
-    r.end_array();
-
-    // Succession type summary
-    int partition_count = 0, single_count = 0, elective_count = 0;
-    for (auto& t : held_titles) {
-        if (t.succ_order == 1) elective_count++;
+    int held = 0, kept = 0, lost = 0, partition_count = 0, single_count = 0, elective_count = 0;
+    for (const SplitTitle& t : s.titles) {
+        if (t.made) continue;
+        held++;
+        if (t.heir == s.player_heir) kept++;
+        else if (t.heir) lost++;
+        if (t.order == 1) elective_count++;
         else if (t.division == 1) partition_count++;
         else single_count++;
     }
+
+    ResponseBuilder r;
+    r.begin_object();
+    r.key("action"); r.value_string("query_succession_simulation");
+    r.key("character_id"); r.value_uint(char_get_id(character) & 0xFFFFFF);
+    r.key("primary_title_id"); r.value_uint(s.primary);
+    r.key("primary_title_tier"); r.value_int(s.primary_tier);
+    r.key("total_titles"); r.value_int(held);
+    // Who shares a partition, the player heir first, and who of the line does not
+    r.key("partition_heir_basis"); r.value_string(s.heirs.size() > 1 ? "children_in_line" : "no_child_in_line");
+    r.key("partition_heirs"); r.begin_array();
+    for (uint32_t h : s.heirs) r.value_uint(h);
+    r.end_array();
+    r.key("line_not_partition_heirs"); r.begin_array();
+    int shown = 0;
+    for (uint32_t h : s.line)
+        if (shown < 8 && std::find(s.heirs.begin(), s.heirs.end(), h) == s.heirs.end()) { r.value_uint(h); shown++; }
+    r.end_array();
+    if (!s.dead_unread.empty()) {
+        r.key("children_unread"); r.begin_array();
+        for (uint32_t id : s.dead_unread) r.value_uint(id);
+        r.end_array();
+    }
+
     r.key("succession_types"); r.begin_object();
     r.key("partition"); r.value_int(partition_count);
     r.key("single_heir"); r.value_int(single_count);
     r.key("elective"); r.value_int(elective_count);
     r.end_object();
 
-    // Primary heir summary
-    auto& player_titles = distribution[player_heir];
-    int player_kept = static_cast<int>(player_titles.size());
-    int player_lost = static_cast<int>(held_titles.size()) - player_kept;
-
+    const std::string player_name = split_heir_name(s.player_heir);
     r.key("player_heir"); r.begin_object();
-    r.key("character_id"); r.value_uint(player_heir);
-    r.key("name"); r.value_string(heir_names[player_heir].c_str(), heir_names[player_heir].size());
-    r.key("titles_kept"); r.value_int(player_kept);
-    r.key("titles_lost"); r.value_int(player_lost);
-    r.key("is_partition"); r.value_bool(is_partition);
-
-    // Rank of partition (confederate vs regular)
-    uint8_t primary_rank = title_succ_rule(primary_title_ptr).rank;
-    const char* rank_str = (primary_rank == 0) ? "confederate" : (primary_rank == 1) ? "regular" : "none";
-    r.key("partition_type"); r.value_string(rank_str);
+    r.key("character_id"); r.value_uint(s.player_heir);
+    r.key("name"); r.value_string(player_name.c_str(), player_name.size());
+    r.key("titles_kept"); r.value_int(kept);
+    r.key("titles_lost"); r.value_int(lost);
+    r.key("is_partition"); r.value_bool(s.partition);
+    r.key("partition_type"); r.value_string(s.partition ? partition_kind(s.rule) : "none");
+    if (s.partition && s.rule.minimum_share > 0) {
+        r.key("primary_heir_minimum_share"); r.value_float(static_cast<double>(s.rule.minimum_share) / 100000.0);
+    }
     r.end_object();
+    emit_split_open(r, s);
 
-    // Per-heir distribution
+    // Per heir, the player heir first
+    std::vector<uint32_t> ids = {s.player_heir};
+    for (uint32_t h : s.heirs)
+        if (std::find(ids.begin(), ids.end(), h) == ids.end()) ids.push_back(h);
+    for (const SplitTitle& t : s.titles)
+        if (t.heir && std::find(ids.begin(), ids.end(), t.heir) == ids.end()) ids.push_back(t.heir);
     r.key("heirs"); r.begin_array();
-    // Primary heir first, then others
-    auto emit_heir = [&](uint32_t hcid) {
-        auto& titles = distribution[hcid];
-        if (titles.empty()) return;
-
+    for (uint32_t id : ids) {
+        int count = 0;
+        bool any = false;
+        for (const SplitTitle& t : s.titles) {
+            any = any || t.heir == id;
+            count += t.heir == id && !t.made ? 1 : 0;
+        }
+        if (!any) continue;
+        const std::string name = split_heir_name(id);
         r.begin_object();
-        r.key("character_id"); r.value_uint(hcid);
-        r.key("name"); r.value_string(heir_names[hcid].c_str(), heir_names[hcid].size());
-        r.key("is_player_heir"); r.value_bool(hcid == player_heir);
-        r.key("title_count"); r.value_int(static_cast<int>(titles.size()));
+        r.key("character_id"); r.value_uint(id);
+        r.key("name"); r.value_string(name.c_str(), name.size());
+        r.key("is_player_heir"); r.value_bool(id == s.player_heir);
+        r.key("title_count"); r.value_int(count);
         r.key("titles"); r.begin_array();
-        for (size_t ti : titles) {
-            auto& t = held_titles[ti];
+        for (const SplitTitle& t : s.titles) {
+            if (t.heir != id || t.made) continue;
             r.begin_object();
-            r.key("title_id"); r.value_uint(t.id);
-            r.key("tier"); r.value_int(t.tier);
-            if (!t.key.empty()) {
-                r.key("key"); r.value_string(t.key.c_str(), t.key.size());
-            }
-            if (!t.display_name.empty()) {
-                r.key("name"); r.value_string(t.display_name.c_str(), t.display_name.size());
-            }
-            const char* succ_type = (t.succ_order == 1) ? "elective" :
-                                    (t.division == 1) ? "partition" : "single_heir";
-            r.key("succession_type"); r.value_string(succ_type);
+            emit_split_title(r, t);
+            r.key("succession_type");
+            r.value_string(t.order == 1 ? "elective" : t.division == 1 ? "partition" : "single_heir");
+            r.end_object();
+        }
+        r.end_array();
+        // apart from the held ones: what the law would create for him
+        r.key("titles_created"); r.begin_array();
+        for (const SplitTitle& t : s.titles) {
+            if (t.heir != id || !t.made) continue;
+            r.begin_object();
+            emit_split_title(r, t);
             r.end_object();
         }
         r.end_array();
         r.end_object();
-    };
-
-    emit_heir(player_heir);
-    for (auto& [hcid, titles] : distribution) {
-        if (hcid != player_heir) emit_heir(hcid);
     }
     r.end_array();
 
-    // Titles lost (convenience list for agent decision-making)
+    // The held titles that leave the player heir
     r.key("titles_lost"); r.begin_array();
-    for (auto& [hcid, titles] : distribution) {
-        if (hcid == player_heir) continue;
-        for (size_t ti : titles) {
-            auto& t = held_titles[ti];
+    for (uint32_t id : ids) {
+        if (id == s.player_heir) continue;
+        const std::string name = split_heir_name(id);
+        for (const SplitTitle& t : s.titles) {
+            if (t.heir != id || t.made) continue;
             r.begin_object();
-            r.key("title_id"); r.value_uint(t.id);
-            r.key("tier"); r.value_int(t.tier);
-            if (!t.key.empty()) {
-                r.key("key"); r.value_string(t.key.c_str(), t.key.size());
-            }
-            if (!t.display_name.empty()) {
-                r.key("name"); r.value_string(t.display_name.c_str(), t.display_name.size());
-            }
-            r.key("heir_id"); r.value_uint(hcid);
-            r.key("heir_name"); r.value_string(heir_names[hcid].c_str(), heir_names[hcid].size());
+            emit_split_title(r, t);
+            r.key("heir_id"); r.value_uint(id);
+            r.key("heir_name"); r.value_string(name.c_str(), name.size());
             r.end_object();
         }
     }
@@ -17881,7 +17351,7 @@ static std::string read_rtti_name(uintptr_t vtable_ptr) {
 // both tables (and the Python contract) to canonical names.
 struct TriggerSlotDesc {
     const char* name;
-    uint32_t    offset;
+    uintptr_t   offset;
     const char* role;  // hard_gate, soft, conditional, effect
 };
 
@@ -17974,7 +17444,7 @@ bool do_query_trigger_slots(const char* params_json, std::string* out) {
         r.begin_object();
         r.key("name"); r.value_string(slot.name);
         {
-            char hex[12]; snprintf(hex, sizeof(hex), "0x%x", slot.offset);
+            char hex[12]; snprintf(hex, sizeof(hex), "0x%x", static_cast<unsigned>(slot.offset));
             r.key("offset"); r.value_string(hex);
         }
         r.key("role"); r.value_string(slot.role);
@@ -18050,167 +17520,6 @@ bool do_query_debug_flags(const char* /*params_json*/, std::string* out) {
         "(debug_log_scopes) in the game's log directory.");
     r.end_object();
 
-    if (out) *out = r.take();
-    return true;
-}
-
-// =============================================================================
-// query_character_memories — READ-ONLY enumeration of a character's memories.
-//
-// Read recipe (re/findings/re_character_memories.md, live-validated 2026-06-20):
-//   1. CCharacter* (resolve_character; defaults to controlled if no character_id)
-//   2. landed = *(char + 0x1b8); null => no memories (unlanded char) -> empty list
-//   3. mem-vector @ landed + char_memory::LIST_IN_LANDED (0x218):
-//        data ptr @ +0x00, count(i32) @ +0x0c, element = u32 ref-id (idx|gen<<24)
-//   4. per ref-id, resolve the pooled CCharacterMemory* through the ref-database
-//        singleton (char_memory::REFDB_GLOBAL): memobj = *(*(DB+0x20)+8+(idx)*0x10);
-//        validated by *(memobj + 0x08) == ref_id.
-//   5. per memory expose: ref_id, idx, generation, primary participant char
-//        (+0x20, with id+name), owner (+0x28), participant count (+0x70), dates
-//        (+0xa4 / +0xac), and optional scalars. The memory TYPE NAME is NOT
-//        recoverable from the pooled object on this build — confirmed negative by
-//        five methods (re_character_memories.md, an open question) — so the reply has no type
-//        field, and no per-participant {char, role} list (an open question there).
-//
-// SAFE: every dereference goes through safe_read + is_mapped; fail-open to an
-// empty/partial list. No writes. PAUSED-only (caller's responsibility, same as
-// other reads).
-// =============================================================================
-bool do_query_character_memories(const char* params_json, std::string* out) {
-    if (!out) return false;
-    FaultScope fault_scope("query_character_memories", out);   // (audit 3(iii)): nests; a caller's fault record survives this handler
-
-    void* character = resolve_character(params_json);
-    if (!character || is_sentinel(character)) {
-        *out = R"({"success":false,"error":"character not found"})";
-        return false;
-    }
-    uintptr_t c = reinterpret_cast<uintptr_t>(character);
-    uint32_t my_id = char_get_id(character) & 0xFFFFFF;
-
-    ResponseBuilder r;
-    r.begin_object();
-    r.key("success"); r.value_bool(true);
-    r.key("character_id"); r.value_uint(my_id);
-
-    // Game-date decode: raw int32 = 24 ticks/day since DATE_EPOCH. Emit "YYYY.MM.DD".
-    // Mirrors do_query_opinion_breakdown's formatter. raw<=0 => "none".
-    auto format_date = [](int32_t raw_date, char* buf, size_t bufsz) {
-        if (raw_date <= 0) { snprintf(buf, bufsz, "none"); return; }
-        ck3::game_date::format_raw(raw_date, buf, bufsz);
-    };
-
-    // Resolve the per-character memory ref-id vector. It lives on landed_data
-    // (char + 0x1b8); unlanded characters have no landed_data and thus no
-    // memory collection (engine returns a static empty sentinel — FUN_0674f780).
-    uintptr_t landed = safe_read<uintptr_t>(c + ck3::character::TITLE_REALM_DATA);
-    uintptr_t list_data = 0;
-    int32_t   list_count = 0;
-    if (landed && is_mapped(landed)) {
-        uintptr_t vec = landed + char_memory::LIST_IN_LANDED;
-        list_data  = safe_read<uintptr_t>(vec + char_memory::LIST_DATA);
-        list_count = safe_read<int32_t>(vec + char_memory::LIST_COUNT);
-    }
-
-    // Resolve the CCharacterMemory ref-database singleton (TPdxRefDatabase pattern,
-    // decompile FUN_0617ff10). The memobj pointer is at the slot BASE
-    // (array + REFDB_ENTRY_HDR + idx*stride), NOT slot+8.
-    uintptr_t refdb = safe_read_offset<uintptr_t>(char_memory::REFDB_GLOBAL);
-    uintptr_t refdb_arr = 0;
-    uint32_t  refdb_cap = 0;
-    if (refdb && is_mapped(refdb)) {
-        refdb_arr = safe_read<uintptr_t>(refdb + char_memory::REFDB_ARRAY);
-        refdb_cap = safe_read<uint32_t>(refdb + char_memory::REFDB_CAPACITY);
-    }
-
-    r.key("count"); r.value_int(list_count < 0 ? 0 : list_count);
-    r.key("memories"); r.begin_array();
-
-    int emitted = 0;
-    bool list_ok = list_data && is_mapped(list_data) && list_count > 0 && list_count < 4096
-                   && refdb_arr && is_mapped(refdb_arr) && refdb_cap > 0;
-    if (list_ok) {
-        for (int32_t i = 0; i < list_count; i++) {
-            uint32_t ref_id = safe_read<uint32_t>(list_data + (uintptr_t)i * char_memory::REFID_STRIDE);
-            uint32_t idx = ref_id & 0xFFFFFF;
-            uint32_t gen = ref_id >> 24;
-            if (idx >= refdb_cap) continue;
-
-            // CORRECTED: memobj is at slot BASE, not slot+8 (the old +8 read the
-            // freelist marker 0x00ffffff00ffffff and dropped every memory).
-            uintptr_t memobj = safe_read<uintptr_t>(
-                refdb_arr + char_memory::REFDB_ENTRY_HDR
-                + (uintptr_t)idx * char_memory::REFDB_ENTRY_STRIDE);
-            if (!memobj || !is_mapped(memobj)) continue;
-            // Generation validity: the slot must really hold THIS memory.
-            if (safe_read<uint32_t>(memobj + char_memory::OBJ_REF_ID) != ref_id) continue;
-
-            r.begin_object();
-            r.key("ref_id"); r.value_uint(ref_id);
-            r.key("index"); r.value_uint(idx);
-            r.key("generation"); r.value_uint(gen);
-
-            // Owner (+0x28) — the character this memory belongs to (== the queried
-            // character for its own list). Serializer tag 0x292d.
-            uintptr_t owner = safe_read<uintptr_t>(memobj + char_memory::OBJ_OWNER_CHAR);
-            if (owner && is_mapped(owner)) {
-                r.key("owner_id");
-                r.value_uint(safe_read<uint32_t>(owner + ck3::character::ID) & 0xFFFFFF);
-            }
-
-            // Primary/subject participant (+0x20). The "other" character in the
-            // memory (killer, lover, deceased relative, …). Serializer tag 0x29ae.
-            uintptr_t pchar = safe_read<uintptr_t>(memobj + char_memory::OBJ_PRIMARY_CHAR);
-            if (pchar && is_mapped(pchar)) {
-                uint32_t pid = safe_read<uint32_t>(pchar + ck3::character::ID) & 0xFFFFFF;
-                r.key("primary_participant_id"); r.value_uint(pid);
-                std::string pname = ad_read_char_name(pchar);
-                if (!pname.empty()) {
-                    r.key("primary_participant_name");
-                    r.value_string(pname.c_str(), pname.size());
-                }
-            }
-
-            // Participant sub-collection count (@ +0x70). Each element is a
-            // script-scope object, not a flat {id, role} pair, so only the count
-            // is read (re_character_memories.md, an open question).
-            int32_t   pcnt  = safe_read<int32_t>(memobj + char_memory::OBJ_PART_COUNT);
-            r.key("participant_count"); r.value_int((pcnt > 0 && pcnt < 256) ? pcnt : 0);
-
-            // Dates (corrected offsets, serializer tags 0x6b5 / 0x3b04; both decode
-            // to sane game years). Emit both raw + formatted.
-            int32_t d_creation = safe_read<int32_t>(memobj + char_memory::OBJ_DATE_CREATION);
-            int32_t d_end      = safe_read<int32_t>(memobj + char_memory::OBJ_DATE_END);
-            char dbuf[24];
-            r.key("creation_date_raw"); r.value_int(d_creation);
-            format_date(d_creation, dbuf, sizeof(dbuf));
-            r.key("creation_date"); r.value_string(dbuf);
-            r.key("end_date_raw"); r.value_int(d_end);
-            format_date(d_end, dbuf, sizeof(dbuf));
-            r.key("end_date"); r.value_string(dbuf);
-
-            // Optional scalar fields.
-            int32_t var_int = safe_read<int32_t>(memobj + char_memory::OBJ_VAR_INT);
-            if (var_int != -1) { r.key("var_int"); r.value_int(var_int); }
-            int64_t relevance = safe_read<int64_t>(memobj + char_memory::OBJ_RELEVANCE);
-            if (relevance != -100000) { r.key("relevance_raw"); r.value_int(relevance); }
-
-            r.end_object();
-            emitted++;
-        }
-    }
-    r.end_array();
-    r.key("emitted"); r.value_int(emitted);
-
-    if (!landed || !is_mapped(landed)) {
-        r.key("note"); r.value_string("character is unlanded (no memory collection)");
-    } else if (refdb && (!refdb_arr || refdb_cap == 0)) {
-        r.key("note"); r.value_string("memory ref-database not populated (empty refdb)");
-    }
-
-    if (safe_read_had_fault()) emit_degraded(r, "query_character_memories");
-
-    r.end_object();
     if (out) *out = r.take();
     return true;
 }

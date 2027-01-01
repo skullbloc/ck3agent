@@ -122,6 +122,7 @@ int main() {
     ROW("15b event key refuses braces", !er::event_key_ok("a = { x }"));
     ROW("15c event key refuses empty", !er::event_key_ok(""));
     ROW("15d option key ok", er::option_key_ok("FACTION_DEMAND_REFUSE") && er::option_key_ok("court_chaplain_task.0301.a"));
+    ROW("15d2 option key with a hyphen", er::option_key_ok("stewardship_duty.4011-4.b") && !er::event_key_ok("a-b.1"));
     ROW("15e option key refuses space", !er::option_key_ok("a b"));
     // 16. the kill switch reads only "0" as off.
     ROW("16a kill switch 0", er::kill_switch_off("0"));

@@ -18,6 +18,7 @@ infers whether a key is MANDATORY: the bridge decides that and answers with
 from __future__ import annotations
 
 import ast
+import functools
 import pathlib
 import re
 
@@ -43,6 +44,9 @@ DEDICATED: dict = {
 import army_orders as _army_orders  # noqa: E402
 if _army_orders.listed():
     DEDICATED["army"] = (pathlib.Path(__file__).resolve().parent / "army_orders.py", ("do_army",), "a")
+import reopened as _reopened  # noqa: E402
+#: Keys read only while their switch is on, and named only then.
+SWITCHED = {("take_decision", "option"): _reopened.ACTS}
 
 
 def _arg_keys(node: ast.AST, var: str = "a") -> list[tuple[str, bool]]:
@@ -60,11 +64,23 @@ def _arg_keys(node: ast.AST, var: str = "a") -> list[tuple[str, bool]]:
     return out
 
 
+@functools.lru_cache(maxsize=16)
+def _top(src: str) -> tuple[dict, tuple]:
+    """({name: function} of this module's functions the tables read, the module's assignments of INTENT_TO_ACT).
+    A server start reads the largest source file for several intents: it is parsed once, only its top level is gone
+    through, and only these parts of it are kept."""
+    wanted = {FUNC, *(f for m in (DEDICATED, ACCEPT_ONLY) for _, funcs, _ in m.values() for f in funcs)}
+    body = ast.parse(src).body
+    return ({n.name: n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in wanted},
+            tuple(n for n in body if isinstance(n, (ast.Assign, ast.AnnAssign))
+                  and any(isinstance(t, ast.Name) and t.id == "INTENT_TO_ACT"
+                          for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))))
+
+
 def _declared_intents(src: str) -> list[str]:
     """The keys of INTENT_TO_ACT plus the three dedicated-branch intents."""
-    tree = ast.parse(src)
     out: list[str] = []
-    for n in ast.walk(tree):
+    for n in _top(src)[1]:
         # AnnAssign, not Assign: the declaration is annotated
         # (`INTENT_TO_ACT: dict[str, dict[str, Any]] = {...}`), and matching only
         # ast.Assign silently found nothing — which rendered an EMPTY table that
@@ -89,10 +105,7 @@ def _declared_intents(src: str) -> list[str]:
 
 def extract(src: str) -> dict[str, list[str]]:
     """{intent: [keys]} from the dispatch function's own branches."""
-    tree = ast.parse(src)
-    fn = next((n for n in ast.walk(tree)
-               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-               and n.name == FUNC), None)
+    fn = _top(src)[0].get(FUNC)
     if fn is None:
         raise SystemExit(f"{FUNC} is absent from {REDESIGN} — the generator's "
                          "source has moved and this table cannot be trusted")
@@ -120,6 +133,9 @@ def extract(src: str) -> dict[str, list[str]]:
                 for k in keys:
                     if k not in table[i]:
                         table[i].append(k)
+    for (i, k), word in SWITCHED.items():
+        if k in table.get(i, ()) and not _reopened.on(word):
+            table[i].remove(k)
     return table
 
 
@@ -128,9 +144,7 @@ def extract_dedicated() -> dict[str, list[str]]:
     A listed function that is gone is an error, never an empty row."""
     table: dict[str, list[str]] = {}
     for intent, (path, funcs, var) in DEDICATED.items():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        found = {n.name: n for n in ast.walk(tree)
-                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in funcs}
+        found = {n: f for n, f in _top(path.read_text(encoding="utf-8"))[0].items() if n in funcs}
         missing = set(funcs) - set(found)
         if missing:
             raise SystemExit(f"{sorted(missing)} absent from {path.name}: the args of "
@@ -153,19 +167,18 @@ ACCEPT_ONLY: dict = {
     "cancel_pending": (REDESIGN, ("_do_cancel_pending",), "a"),
     "army": (pathlib.Path(__file__).resolve().parent / "army_orders.py", ("do_army",), "a"),
 }
-PATH_EXTRA: dict = {"interact": ("confirm_leaves_realm",)}
-_ACCEPTED: dict = {}
+PATH_EXTRA: dict = {"interact": ("confirm_leaves_realm", "confirm_ends_scheme")}
+_ACCEPTED: dict = {}          # by which SWITCHED keys are open: a table kept from before a switch would refuse its key
 
 
 def accepted() -> dict[str, tuple]:
     """{intent: (accepted arg names, in the listing's order)} for every intent do_impl answers."""
-    if not _ACCEPTED:
+    state = tuple(_reopened.on(w) for w in SWITCHED.values())
+    if state not in _ACCEPTED:
         table = extract(REDESIGN.read_text(encoding="utf-8"))
         table.update(extract_dedicated())
         for intent, (path, funcs, var) in ACCEPT_ONLY.items():
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            found = [n for n in ast.walk(tree)
-                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in funcs]
+            found = [f for n, f in _top(path.read_text(encoding="utf-8"))[0].items() if n in funcs]
             if len(found) != len(funcs):
                 raise SystemExit(f"{funcs} absent from {path.name}: the args of intent {intent!r} cannot be read")
             keys = table.setdefault(intent, [])
@@ -174,8 +187,8 @@ def accepted() -> dict[str, tuple]:
         for intent, extra in PATH_EXTRA.items():
             table.setdefault(intent, [])
             table[intent] += [k for k in extra if k not in table[intent]]
-        _ACCEPTED.update({i: tuple(k) for i, k in table.items()})
-    return _ACCEPTED
+        _ACCEPTED[state] = {i: tuple(k) for i, k in table.items()}
+    return _ACCEPTED[state]
 
 
 def unknown_args(intent: str, args) -> tuple[list, list]:
@@ -212,7 +225,7 @@ def arg_values() -> dict[tuple[str, str], tuple]:
         ("event_rule", "answer"): tuple(seat_events.EVENT_ANSWERS),
         ("event_rule", "currency"): tuple(seat_events.EVENT_CURRENCIES),
         ("ai_veto", "what"): tuple(seat_events.AI_VETO_WHATS) + tuple(seat_events.AI_VETO_PRESETS),
-        ("host_activity", "activity"): tuple(activities.ACTIVITIES) + (activities.LEAVE,),
+        ("host_activity", "activity"): tuple(activities.ACTIVITIES),
         **({("army", "action"): _army_orders.listed_actions()} if _army_orders.listed() else {}),
     }
 

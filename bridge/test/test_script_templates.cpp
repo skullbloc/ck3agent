@@ -24,6 +24,11 @@
 
 using namespace bridge::script_tpl;
 
+// A price of two values for every row: what stands in the game's files is test_cb_price_file's.
+static CbPriceText told(const CbPrice& row) {
+    return {true, std::string("{ value = 5 add = ") + row.cb + " }", "{ value = 0 }"};
+}
+
 #ifdef SCRIPT_TPL_RAW_CONTROL
 // The probe's verb: whatever the caller sent is the script.
 static Composed compose_raw(Template, const Slots& s) {
@@ -50,6 +55,7 @@ static Slots base() {
 }
 
 int main() {
+    g_price_source.store(&told);
     // ── 1. the templates ────────────────────────────────────────────────────
     {
         Slots s = base();
@@ -58,9 +64,13 @@ int main() {
         Composed c = compose(Template::kDeclareWar, s);
         CHECK(c.ok, "declare_war composes");
         CHECK(c.script ==
-              "title:c_leinster.holder = { if = { limit = { can_declare_war = { defender = "
-              "title:d_meath.holder casus_belli = claim_cb target_titles = { title:d_meath } } } "
-              "start_war = { cb = claim_cb target = title:d_meath.holder target_title = title:d_meath } "
+              std::string("title:c_leinster.holder = { if = { limit = { can_declare_war = { defender = "
+              "title:d_meath.holder casus_belli = claim_cb target_titles = { title:d_meath } } "
+              "NOT = { has_variable = conqueror } NOT = { has_government = landless_adventurer_government } "
+              "save_temporary_scope_as = actor title:d_meath.holder = { save_temporary_scope_as = recipient } "
+              "war_declarer_needs_hook_on_liege = no } "
+              "start_war = { cb = claim_cb target = title:d_meath.holder target_title = title:d_meath }") +
+              declared_war_effects("title:d_meath.holder") + " "
               "info_log = \"SACT_7_RAN\" } else = { "
               "if = { limit = { has_raised_armies = yes } info_log = \"SACT_7_WHY_RAISED_ARMIES\" } "
               "if = { limit = { is_in_debt = yes } info_log = \"SACT_7_WHY_IN_DEBT\" } "
@@ -76,6 +86,7 @@ int main() {
               "if = { limit = { NOT = { has_any_display_cb_on = title:d_meath.holder } } "
               "info_log = \"SACT_7_WHY_NO_DISPLAY_CB\" } "
               "if = { limit = { prestige < 0 } info_log = \"SACT_7_WHY_PRESTIGE_BELOW_0\" } "
+              "if = { limit = { has_variable = conqueror } info_log = \"SACT_7_WHY_CONQUEROR_PRICE\" } "
               // The rest of the interaction's script conditions (the defender's side among them)
               "if = { limit = { culture = { has_cultural_parameter = cannot_attack_allies } is_allied_to = "
               "title:d_meath.holder } info_log = \"SACT_7_WHY_ALLIED_NO_ATTACK\" } "
@@ -95,6 +106,8 @@ int main() {
               "info_log = \"SACT_7_WHY_TARGET_YOUR_PRISONER\" } "
               "if = { limit = { title:d_meath.holder = { is_playable_character = no } } "
               "info_log = \"SACT_7_WHY_TARGET_NOT_PLAYABLE\" } "
+              "if = { limit = { save_temporary_scope_as = actor title:d_meath.holder = { save_temporary_scope_as = recipient } "
+              "war_declarer_needs_hook_on_liege = yes } info_log = \"SACT_7_WHY_LIEGE_HOOK\" } "
               // The casus belli's part, probed by the game
               "info_log = \"SACT_7_PROBED\" if = { limit = { NOT = { has_cb_on = { target = title:d_meath.holder casus_belli = claim_cb } } } "
               "info_log = \"SACT_7_WHY_NO_CB_ON\" } "
@@ -104,7 +117,10 @@ int main() {
               "target_titles = { title:d_meath } } } info_log = \"SACT_7_PROBE_TITLE_OK\" }" +
               // The casus belli's own price in the refused branch (claim_cb with its title)
               price_scopes("title:d_meath.holder", "", "title:d_meath") +
-              price_block(kCbPrices[cb_price_index("claim_cb")], "SACT_7", "COST", true) +
+              price_block(price_text(kCbPrices[cb_price_index("claim_cb")]), "SACT_7", "COST", true) +
+              // What the casus belli asks of a player and not of an AI's ruler
+              " if = { limit = { NOT = { NOT = { has_government = landless_adventurer_government } } } "
+              "info_log = \"SACT_7_WHY_LANDLESS_CLAIM\" }" +
               " info_log = \"SACT_7_REFUSED\" } }",
               "declare_war: the probe's guarded start_war, token in both branches; the refused "
               "branch asks the game each condition of declare_war_interaction's is_valid; its CB probes; the "
@@ -138,10 +154,83 @@ int main() {
               c.script.find("target = title:d_meath.holder claimant = title:k_ireland.holder target_title") !=
                   std::string::npos,
               "declare_war: a claimant goes to the guard and to start_war");
+        // a courtier has no title to be named by: found among the title's claimants, one who fits and no other
+        {
+            Slots k = s;
+            k.cb = "claim_cb"; k.claimant_title.clear(); k.war_title = "c_oriel"; k.court_claimant = {true, 34, false};
+            const std::string A = holder_ref(k.actor_title);
+            const std::string is = "is_ruler = no is_courtier_of = " + A + " age >= 33 age <= 35 is_female = no";
+            const std::string found = " title:c_oriel = { if = { limit = { any_claimant = { count = 1 " + is +
+                                      " } } random_claimant = { limit = { " + is + " } save_scope_as = ck3a_claimant } } }";
+            const std::string w = compose(Template::kDeclareWar, k).script;
+            CHECK(w.rfind(A + " = {" + found + " if = { limit = { exists = scope:ck3a_claimant can_declare_war = ", 0) == 0 &&
+                      w.find("casus_belli = claim_cb claimant = scope:ck3a_claimant target_titles") != std::string::npos &&
+                      w.find("target = title:d_meath.holder claimant = scope:ck3a_claimant target_title = title:c_oriel }") !=
+                          std::string::npos &&
+                      w.find("SACT_7_WHY_CLAIMANT_NOT_FOUND") != std::string::npos,
+                  "declare_war: a courtier's claim, he found first, the guard refusing without him");
+            Slots p = k; p.price_cbs = {"claim_cb"};
+            const std::string q = compose(Template::kCbPrices, p).script;
+            CHECK(q.rfind(A + " = {" + found, 0) == 0 &&
+                      q.find("scope:ck3a_claimant = { save_scope_as = claimant }") != std::string::npos,
+                  "cb_prices: priced for the courtier's claim, not for the ruler's own");
+            Slots m = k;
+            m.wars = {{"claim_cb", "c_oriel", "", true, {true, 34, false}}, {"claim_cb", "c_oriel", "", true, {true, 9, true}}};
+            const std::string x = compose(Template::kWarCheck, m).script;
+            CHECK(x.find("claimant = scope:ck3a_claimant_0 ") != std::string::npos &&
+                      x.find("age >= 8 age <= 10 is_female = yes } save_scope_as = ck3a_claimant_1") != std::string::npos &&
+                      x.find("exists = scope:ck3a_claimant_1 can_declare_war") != std::string::npos,
+                  "war_check: each courtier in a scope of his own");
+            k.war_title.clear();
+            CHECK(!compose(Template::kDeclareWar, k).ok, "declare_war: a courtier with no title named is refused");
+        }
         s.claimant_title.clear(); s.war_title.clear();
         c = compose(Template::kDeclareWar, s);
-        CHECK(c.ok && c.script.find("target_title") == std::string::npos,
+        CHECK(c.ok && c.script.find("target_title = title:") == std::string::npos &&
+                  c.script.find("target_titles = {") == std::string::npos,
               "declare_war: a CB without a title names none");
+        s.cb = "vassalization_cb";
+        c = compose(Template::kDeclareWar, s);
+        const size_t yes = c.script.find("} else = {");
+        CHECK(c.ok && c.script.substr(0, yes).find("casus_belli = vassalization_cb } NOT = { has_variable = conqueror } any_neighboring_top_liege_realm_owner = "
+                                                   "{ this = title:d_meath.holder } save_temporary_scope_as = actor title:d_meath.holder = { save_temporary_scope_as = recipient } "
+                                                   "war_declarer_needs_hook_on_liege = no } start_war") != std::string::npos &&
+                  c.script.find("SACT_7_WHY_NOT_BORDERING", yes) != std::string::npos,
+              "declare_war: the border a player's vassalization war needs is asked beside the game's own check");
+        s.cb = "county_conquest_cb";
+        c = compose(Template::kDeclareWar, s);
+        CHECK(c.ok && c.script.find("any_neighboring_top_liege") == std::string::npos, "declare_war: no other CB is asked it");
+        CHECK(is_ai_term_cb("norman_conquest_cb") && is_ai_term_cb("debug_war") && !is_ai_term_cb("claim_cb"),
+              "a war only a script starts is refused as one of the AI's is");
+        for (const char* cb : kAiTermCbs) {
+            s.cb = cb;
+            c = compose(Template::kDeclareWar, s);
+            CHECK(!c.ok && c.why == "cb_terms_for_ai" && c.script.empty(), "declare_war: a CB on an AI ruler's terms is refused");
+            s.as_played = true;
+            CHECK(!compose(Template::kDeclareWar, s).ok, "and asked as played too, while those acts are not switched on");
+            s.played_open = true;
+            CHECK(compose(Template::kDeclareWar, s).ok == is_played_cb(cb), "switched on: open only where the terms are all in the asking");
+            s.as_played = s.played_open = false;
+        }
+        for (const char* cb : kPlayedCbs) {
+            CHECK(is_ai_term_cb(cb), "a casus belli open as a played ruler's only is one of the closed ones");
+            CHECK(!cb_price_of(cb, false), "and has no price row while those acts are switched off");
+            s.cb = cb;
+            s.played_open = true;
+            c = compose(Template::kDeclareWar, s);
+            CHECK(!c.ok && c.why == "asked_as_played_unavailable" && c.script.empty(), "declare_war: refused while nothing asks him as played");
+            s.as_played = true;
+            c = compose(Template::kDeclareWar, s);
+            CHECK(c.ok && c.script.find("has_variable = conqueror") == std::string::npos, "declare_war: open when he is asked as played");
+            s.as_played = s.played_open = false;
+        }
+        s.cb = "vassalization_cb";
+        s.as_played = true;
+        c = compose(Template::kDeclareWar, s);
+        CHECK(c.ok && c.script.substr(0, c.script.find("} else = {")).find("any_neighboring_top_liege") == std::string::npos &&
+                  c.script.find("CONQUEROR") == std::string::npos && c.script.find("SACT_7_WHY_NOT_BORDERING") != std::string::npos,
+              "declare_war as played: the game asks the player's terms itself, and a refusal still names them");
+        s.as_played = false;
     }
     {
         Composed g = compose(Template::kGift, base());
@@ -211,10 +300,19 @@ int main() {
         Slots s = base();
         s.peace_terms = "we_win";
         Composed c = compose(Template::kEndWar, s);
-        CHECK(c.ok && c.script.rfind("title:c_leinster.holder = { if = { limit = { any_character_war = { " +
+        const std::string folds = "if = { limit = { any_character_war = { primary_attacker = title:c_leinster.holder "
+            "primary_defender = title:d_meath.holder attacker_war_score < 100 title:d_meath.holder = { has_variable = "
+            "conqueror } } } info_log = \"SACT_7_CONQUEROR_FOLDS\" } ";
+        CHECK(c.ok && c.script.rfind("title:c_leinster.holder = { " + folds + "if = { limit = { any_character_war = { " +
                                      between + " } } random_character_war = { limit = { " + between +
                                      " } info_log = \"SACT_7_LEADS\"", 0) == 0,
               "end_war: inside the war both lead, LEADS first");
+        Slots far = s;
+        far.enemy_landless = true;
+        far.target_title.clear();
+        CHECK(compose(Template::kEndWar, far).script.find("primary_defender = { has_variable = conqueror } } } info_log = "
+                                                          "\"SACT_7_CONQUEROR_FOLDS\"") != std::string::npos,
+              "end_war: a landless conqueror is asked about too");
         CHECK(c.ok && c.script.find("if = { limit = { " + we_win + " } info_log = \"SACT_7_OPEN_WE_WIN\" }") !=
                           std::string::npos &&
                   c.script.find("if = { limit = { " + white + " } info_log = \"SACT_7_OPEN_WHITE_PEACE\" }") !=
@@ -302,7 +400,8 @@ int main() {
         CHECK(template_by_name("effect") == Template::kNone && template_by_name("run") == Template::kNone &&
               template_by_name("raw") == Template::kNone,
               "no template passes raw script");
-        CHECK(sizeof(kTemplates) / sizeof(kTemplates[0]) == 15, "the enumerated set is fifteen templates (activity, claim_price_facts, cb_prices)");
+        CHECK(template_by_name("test_fact") == Template::kNone, "a public build knows no template that puts a fact into the world");
+        CHECK(sizeof(kTemplates) / sizeof(kTemplates[0]) == 30, "the enumerated set is thirty templates (scheme_window, activity, claim_price_facts, cb_prices, declare_check, war_check, own_standing; the eleven demo_* of test_demo_templates.cpp)");
     }
 
     // ── 5. every line of ours is INFO ──────────────────────────
@@ -314,6 +413,11 @@ int main() {
     {
         CHECK(std::string(kLogEffect) == "info_log", "the log effect is info_log");
         for (const auto& tn : kTemplates) {
+            // demo_letter_text is native (demo_text_store.h): compose refuses it, it writes no script at all.
+            if (tn.t == Template::kDemoLetterText) {
+                CHECK(compose(tn.t, base()).why == "native_template", "demo_letter_text: never a script");
+                continue;
+            }
             Slots s = base();
             s.cb = "claim_cb"; s.war_title = "d_meath";
             s.seat = "councillor_spymaster"; s.task = "task_find_secrets";
@@ -323,7 +427,20 @@ int main() {
                                                                    : proposal_answer_code("accept");
             s.proposal_by = proposal_by_code("seat"); s.proposal_id = 12;
             s.peace_terms = "white_peace"; s.reserve_gold = 200;
-            s.price_cbs = {"vassalization_cb"};
+            s.price_cbs = {"vassalization_cb"}; s.wars = {{"claim_cb", "d_meath", ""}};
+            s.scheme = "befriend_interaction";
+            // The demo templates (test_demo_templates.cpp): the player's title, runtime keys.
+            if (is_demo_template(tn.t)) {
+                s.player_title = "c_ossory"; s.demo_on = true;
+                s.demo_body_key = tn.t == Template::kDemoToast || tn.t == Template::kDemoMark ? "" : "ck3demo_rt_b";
+                s.demo_title_key = tn.t == Template::kDemoLetter || tn.t == Template::kDemoVerdict ? "ck3demo_rt_t" : "";
+                if (tn.t == Template::kDemoSeatPlayer) { s.demo_body_key.clear(); s.demo_seat_title = "c_ossory"; }
+                // demo_pact takes typed terms and demo_book counts, no runtime keys
+                if (tn.t == Template::kDemoPact || tn.t == Template::kDemoBook || tn.t == Template::kDemoFlag) { s.demo_body_key.clear(); s.demo_title_key.clear(); }
+                if (tn.t == Template::kDemoPact) { s.demo_pact_no = 1; s.demo_truce_years = 2; }
+                if (tn.t == Template::kDemoFlag) s.demo_flag = "ck3demo_flag_a";
+                if (tn.t == Template::kDemoBook) { s.demo_book_pages = 1; s.demo_book_letters = 0; s.demo_note_ix = -1; }
+            }
             const Composed c = compose(tn.t, s);
             const std::string what = std::string(tn.name) + ": composes, writes info_log, no debug_log";
             CHECK(c.ok && c.script.find("info_log = \"") != std::string::npos &&
@@ -341,8 +458,10 @@ int main() {
               "if = { limit = { short_term_gold > 0 } move_budget_gold = { gold = short_term_gold from = budget_short_term to = budget_reserved } } "
               "if = { limit = { long_term_gold > 0 } move_budget_gold = { gold = long_term_gold from = budget_long_term to = budget_reserved } } "
               "if = { limit = { war_chest_gold > 0 } move_budget_gold = { gold = war_chest_gold from = budget_war_chest to = budget_reserved } } "
+              "if = { limit = { short_term_gold < low_skill_court_physician_cost reserved_gold >= low_skill_court_physician_cost } "
+              "move_budget_gold = { gold = low_skill_court_physician_cost from = budget_reserved to = budget_short_term } } "
               "info_log = \"SACT_7_RAN\" }",
-              "gold_reserve: the maximum, then the gold held moved in (short term, long term, war chest)");
+              "gold_reserve: the maximum, then the gold held moved in (short term, long term, war chest), a physician's price left out");
         s.reserve_move = false;
         c = compose(Template::kGoldReserve, s);
         CHECK(c.ok && c.script == "title:c_leinster.holder = { set_reserved_gold_maximum = 200 info_log = \"SACT_7_RAN\" }",
@@ -380,7 +499,7 @@ int main() {
                             "{ combined_building_level <= 4 } } info_log = \"SACT_7_BF_LEDGER\" }") != std::string::npos &&
               c.script.find("info_log = \"SACT_7_BF_SEAT_IS_CAPITAL\"") != std::string::npos,
               "activity: each branch of the build-focus trigger, at the capital county's seat");
-        CHECK(c.script.find("if = { limit = { can_host_activity = activity_feast } info_log = \"SACT_7_FEAST_CAN_HOST\" }") !=
+        CHECK(c.script.find("if = { limit = { can_host_activity = activity_feast NOT = { is_activity_type_on_cooldown = activity_feast } NOT = { has_variable = mandala_godking } NOT = { has_character_flag = feast_ai_override } } info_log = \"SACT_7_FEAST_CAN_HOST\" }") !=
                   std::string::npos &&
               c.script.find("if = { limit = { ai_boldness < 100 } info_log = \"SACT_7_HUNT_AXIS_BELOW_100\" }") !=
                   std::string::npos &&
@@ -391,10 +510,17 @@ int main() {
               "activity: the listing writes nothing to the game");
         s.activity = "activity_hunt"; s.activity_host = true;
         c = compose(Template::kActivity, s);
-        CHECK(c.ok && c.script.find("if = { limit = { can_host_activity = activity_hunt } "
+        CHECK(c.ok && c.script.find("if = { limit = { can_host_activity = activity_hunt NOT = { is_activity_type_on_cooldown = activity_hunt } } "
                                     "ai_attempt_to_host_activity = activity_hunt info_log = \"SACT_7_RAN\" } else = { "
                                     "info_log = \"SACT_7_REFUSED\" } }") != std::string::npos,
               "activity host: the game's own effect, guarded by its own can_host_activity");
+        CHECK(activity_guard(*activity_type("activity_pilgrimage")).find("NOT = { has_variable = mandala_godking }") != std::string::npos &&
+                  activity_guard(*activity_type("activity_feast")).find("NOT = { has_character_flag = feast_ai_override }") != std::string::npos,
+              "activity: none at a price only an AI ruler has");
+        c = compose(Template::kOwnStanding, s);
+        CHECK(c.ok && c.script.find("limit = { has_variable = conqueror } info_log = \"SACT_7_CONQUEROR\"") != std::string::npos &&
+                  c.script.find("add_") == std::string::npos && c.script.find("SACT_7_READ") != std::string::npos,
+              "own_standing: reads, and writes nothing to the game");
         s.activity = "activity_tournament";
         CHECK(!compose(Template::kActivity, s).ok && compose(Template::kActivity, s).why == "bad_activity",
               "activity: a type outside the set refused");
@@ -453,7 +579,7 @@ int main() {
         CHECK(c.ok && c.script.rfind("title:c_leinster.holder = { save_scope_as = attacker title:d_meath.holder = "
                                      "{ save_scope_as = defender } save_scope_as = claimant info_log = \"SACT_7_READ\"", 0) == 0,
               "cb_prices: the actor's scope; attacker, defender, claimant (the actor) saved; READ");
-        CHECK(c.script.find(std::string("set_variable = { name = ck3a_cbp value = ") + kCbPrices[vi].prestige + " }") !=
+        CHECK(c.script.find(std::string("set_variable = { name = ck3a_cbp value = ") + price_text(kCbPrices[vi]).prestige + " }") !=
                   std::string::npos && c.script.find(vw + "P_I17") != std::string::npos &&
                   c.script.find(vw + "P_F0") != std::string::npos && c.script.find(vw + "P_SET") != std::string::npos &&
                   c.script.find(vw + "Q_SET") != std::string::npos,
@@ -461,18 +587,82 @@ int main() {
         CHECK(c.script.find(cw + "_NOTITLE") != std::string::npos && c.script.find(cw + "P_SET") == std::string::npos,
               "cb_prices: claim_cb with no title is NOTITLE, never priced without its list");
         CHECK(c.script.find("remove_variable = ck3a_cbp") != std::string::npos &&
-                  c.script.find("WHY_") == std::string::npos && c.script.find("start_war") == std::string::npos,
-              "cb_prices: the variable removed; no refusal reading, no war");
+                  c.script.find("BELOW_COST") == std::string::npos && c.script.find("start_war") == std::string::npos,
+              "cb_prices: the variable removed; no refusal reading of the price, no war");
+        // every read of the variable stands in an `if` that asks first whether it is set
+        auto guarded = [](const std::string& t) {
+            const std::string ask = "if = { limit = { has_variable = ck3a_cbp }";
+            size_t reads = 0;
+            for (size_t at = t.find("var:ck3a_cbp"); at != std::string::npos; at = t.find("var:ck3a_cbp", at + 1), reads++) {
+                const size_t g = t.rfind(ask, at);
+                if (g == std::string::npos) return size_t(0);
+                int depth = 0;
+                for (size_t i = g; i < at; i++) {
+                    if (t[i] == '{') depth++;
+                    if (t[i] == '}' && --depth == 0) return size_t(0);
+                }
+            }
+            return reads;
+        };
+        CHECK(guarded(c.script) == 60, "cb_prices: the two prices' sixty reads stand behind has_variable");
         s.war_title = "c_ossory";
         c = compose(Template::kCbPrices, s);
         CHECK(c.ok && c.script.find("title:c_ossory = { add_to_temporary_list = target_titles }") != std::string::npos &&
                   c.script.find(cw + "P_SET") != std::string::npos,
               "cb_prices: with a title, the list target_titles and claim_cb priced");
+        {   // the player's files have another block, or were not read: no price, and it is said
+            g_price_source.store(nullptr);
+            c = compose(Template::kCbPrices, s);
+            CHECK(c.ok && c.script.find(vw + "_UNKNOWN") != std::string::npos && c.script.find(cw + "_UNKNOWN") != std::string::npos &&
+                      c.script.find("ck3a_cbp") == std::string::npos,
+                  "cb_prices: a block that is not known is marked, and nothing is worked out");
+            s.cb = "claim_cb";
+            c = compose(Template::kDeclareWar, s);
+            CHECK(c.ok && c.script.find("SACT_7_COST_UNKNOWN") != std::string::npos && c.script.find("BELOW_COST") == std::string::npos,
+                  "declare_war: the refused branch says that the price is not known");
+            g_price_source.store(&told);
+        }
         s.price_cbs = {"vassalization_cb", "add_gold"};
         CHECK(!compose(Template::kCbPrices, s).ok && compose(Template::kCbPrices, s).why == "bad_cb_key",
               "cb_prices: a key that is not a row refused");
         s.price_cbs = {};
         CHECK(!compose(Template::kCbPrices, s).ok, "cb_prices: no casus belli refused");
+        s.price_cbs = {"claim_cb", "vassalization_cb", "excommunication_war"};
+        c = compose(Template::kCbPrices, s);
+        CHECK(c.ok && c.script.find("any_neighboring_top_liege_realm_owner = { this = title:") != std::string::npos &&
+                  c.script.find(s.token + "_C1_WHY_NOT_BORDERING") != std::string::npos &&
+                  c.script.find(s.token + "_C2_WHY_NOT_BORDERING") != std::string::npos,
+              "cb_prices: the border a player's vassalization or excommunication war needs is asked beside the price");
+        s.cb = "vassalization_cb";
+        c = compose(Template::kDeclareCheck, s);
+        const std::string war = compose(Template::kDeclareWar, s).script;
+        CHECK(c.ok && c.script.find("start_war") == std::string::npos && c.script.find("trigger_event") == std::string::npos &&
+                  c.script.find("remove_variable = admin") == std::string::npos,
+              "declare_check: nothing declared and nothing the declaration sets off");
+        const size_t head = war.find(" } start_war"), ce = c.script.find(" else = {"), we = war.find(" else = {");
+        CHECK(head != std::string::npos && ce != std::string::npos && we != std::string::npos &&
+                  c.script.compare(0, head, war, 0, head) == 0 && c.script.substr(ce) == war.substr(we),
+              "declare_check: the declaration's own guard and its own refused branch, word for word");
+        const size_t ga = war.find("can_declare_war"), gb = war.find(" } start_war");
+        const std::string guard = ga != std::string::npos && gb != std::string::npos ? war.substr(ga, gb - ga) : "none";
+        s.wars = {{"claim_cb", "", ""}, {s.cb, s.war_title, s.claimant_title}, {}, {"imperial_expedition_cb", "", ""}};
+        c = compose(Template::kWarCheck, s);
+        CHECK(c.ok && c.script.find("start_war") == std::string::npos &&
+                  c.script.find("limit = { " + guard + " } " + log_line(s.token + "_W1_YES")) != std::string::npos,
+              "war_check: the declaration's own guard, border and all, word for word, and nothing declared");
+        CHECK(c.script.find("if = { limit = { has_variable = conqueror } " + log_line(s.token + "_CONQUEROR") + " }") != std::string::npos,
+              "war_check: a conqueror, whom the guard refuses every war, is said to be one");
+        CHECK(c.script.find("_W2_") == std::string::npos && c.script.find("_W3_YES") == std::string::npos &&
+                  c.script.find("_W3_NO") != std::string::npos,
+              "war_check: no answer for one that could not be named, no for one on an AI ruler's terms");
+        s.wars = {{"claim_cb", "c_leinster", "", false}, {"claim_cb", "c_leinster", ""}};
+        c = compose(Template::kWarCheck, s);
+        CHECK(c.script.find("_W0_YES") == std::string::npos && c.script.find("_W0_NO") != std::string::npos &&
+                  c.script.find("_W1_YES") != std::string::npos, "war_check: no for one the game does not list");
+        s.wars.assign(13, {"claim_cb", "", ""});
+        CHECK(!compose(Template::kWarCheck, s).ok, "war_check: at most twelve");
+        s.wars = {{"claim_cb } x = {", "", ""}};
+        CHECK(!compose(Template::kWarCheck, s).ok, "war_check: a bad key refused");
         // the declaration's refused branch prices its own casus belli, against prestige and piety
         Slots d = base(); d.cb = "vassalization_cb";
         c = compose(Template::kDeclareWar, d);
@@ -483,6 +673,7 @@ int main() {
                   c.script.find("SACT_7_COSTP_SET", els) != std::string::npos &&
                   c.script.find("ck3a_cbp") > els,
               "declare_war: the refused branch reads the price and whether prestige is below it");
+        CHECK(guarded(c.script) > 30, "declare_war: its price is read behind has_variable too");
         d.cb = "claim_cb";
         CHECK(compose(Template::kDeclareWar, d).script.find("COSTP") == std::string::npos,
               "declare_war: claim_cb with no title is not priced (its value reads target_titles)");
@@ -691,6 +882,9 @@ int main() {
               is_script_title_key("k_ireland") && is_script_title_key("e_britannia") &&
               is_script_title_key("b_athlone") && is_script_title_key("h_china"),
               "a de-jure title's key is");
+        CHECK(is_script_title_key("c_al-arid") && is_script_title_key("d_SUM_palembang") && is_script_title_key("b_ka'abir") &&
+              !is_script_title_key("c_a b") && !is_script_title_key("c_a}") && !is_script_title_key("c_a.b"),
+              "a title key as the game's files spell it");
         CHECK(!is_script_title_key("claim_cb") && !is_script_title_key("c_") && !is_script_title_key(""),
               "a key with no tier prefix (or nothing after it) is not");
         Slots s = base();

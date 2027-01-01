@@ -19,8 +19,11 @@ import pytest
 import faction_letters as FL
 import news
 import seat_events as SE
-from test_seat_events import TGw, Table, actor, pick, run  # noqa: F401
+from test_seat_events import TGw, actor, pick, run  # noqa: F401
 from test_ireland_walk_replies import Gw
+import shown as SH  # noqa: E402
+from test_event_rule_attacker import EventTable, sets, told  # noqa: E402
+from test_ai_terms import needs_game  # noqa: E402
 
 ME = 31506
 POP = ["FACTION_DEMAND_POPULIST_ACCEPT_CONVERT", "FACTION_DEMAND_POPULIST_ACCEPT_CONVERT_STATE_FAITH",
@@ -122,31 +125,27 @@ def recorded_pick():
             "rule": None, "gold": -157.97}
 
 
-def test_a_demand_pick_names_its_refuse_option_not_the_first():
+@needs_game
+def test_a_demand_pick_offers_no_ready_call_for_one_answer():
     row = SE.pick_row(recorded_pick())
-    assert row["next"]["args"]["args"]["option"] == "FACTION_DEMAND_POPULIST_REFUSE"
+    assert "next" not in row and "FACTION_DEMAND_POPULIST_REFUSE" in row["options"]
     assert "war" in row["refusing"]
 
 
+@needs_game
 def test_a_two_option_pick_still_names_the_first():
     row = SE.pick_row(pick(1, 0, 0))
     assert row["next"]["args"]["args"]["option"] == "court_chaplain_task.0301.a" and "refusing" not in row
 
 
-def test_decline_on_the_four_option_letter_is_refused_with_the_refuse_option(game):
-    gw = TGw(Table())
-    env = run(SE.do_event_rule(gw, {"event": "faction_demand.1001", "answer": "decline"}, 0, actor()))
-    assert env["ok"] is False and env["blocked"]["raw_reason"] == "needs_two_options"
-    assert "FACTION_DEMAND_POPULIST_REFUSE" in env["blocked"]["summary"] and gw.writes == []
-
-
-def test_the_refuse_option_by_key_is_set_before_the_event_exists(game):
-    gw = TGw(Table())
-    env = run(SE.do_event_rule(gw, {"event": "faction_demand.1001", "answer": "option",
-                                    "option": "FACTION_DEMAND_POPULIST_REFUSE"}, 0, actor()))
-    assert env["verdict"] == "applied"
-    assert gw.writes == [("set_event_rule", {"character_id": ME, "op": "set", "event": "faction_demand.1001",
-                                             "answer": "option", "option": "FACTION_DEMAND_POPULIST_REFUSE"})]
+def test_the_refuse_option_by_key_is_set_once_the_letter_came(game):
+    gw = TGw(EventTable())
+    a = {"event": "faction_demand.1001", "answer": "option", "option": "FACTION_DEMAND_POPULIST_REFUSE"}
+    env = run(SE.do_event_rule(gw, a, 0, actor()))
+    assert env["blocked"]["raw_reason"] == "names_an_option" and gw.writes == []
+    told("faction_demand.1001", ["FACTION_DEMAND_POPULIST_REFUSE"])
+    env = run(SE.do_event_rule(gw, a, 0, actor()))
+    assert env["verdict"] == "applied" and sets(gw.table) == [a]
 
 
 # ── news ──────────────────────────────────────────────────────────────────────
@@ -156,11 +155,10 @@ def threat(factions, answered=(), response="ai"):
 
 
 def fac(fid=7, level="medium", discontent=40.0, power=60.0, **kw):
-    # The default was 120 % (stronger than the ruler), which is now graded
-    # high and repeated every read; a quiet faction is one under the power threshold
+    # a quiet faction is one under the power threshold
     return dict({"faction_id": fid, "type": "populist_faction", "leader_id": 55606, "discontent": discontent,
                  "power_ratio": power, "threat_level": level, "ultimatum": "none", "ai_press_chance_pct": 0.0,
-                 "at_war": False, "county_count": 5}, **kw)
+                 "at_war": False, "county_count": 5, "power_threshold": 80.0}, **kw)
 
 
 def answered(seq, applied, by="ai", refused=False):
@@ -174,31 +172,37 @@ def snap(t, rules=None, actor_id=ME):
     return {"actor_id": actor_id, **SE.snapshot_part(actor_id, ev, None), **FL.snapshot_part(t)}
 
 
-def test_a_new_faction_against_the_ruler_is_news_with_its_letter_and_the_refuse_call(game):
+def test_a_new_faction_against_the_ruler_is_news_with_the_standing_answer_and_not_its_letter(game):
     out = FL.news_part(snap(threat([])), snap(threat([fac()])))
     (row,) = out["factions_against_you"]
     assert row["shown_because"] == "new" and row["power_pct"] == 60.0
-    assert row["demand"]["event"] == "faction_demand.1001"
-    assert [o["key"] for o in row["demand"]["options"]] == POP and row["demand"]["options"][3]["refuses"]
+    assert row["demand"] == FL.DEMAND_WHEN_IT_COMES
     assert row["answered_now_by"].startswith("the game's AI")
-    assert row["next"]["args"] == {"intent": "event_rule", "args": {
-        "op": "set", "event": "faction_demand.1001", "answer": "option", "option": "FACTION_DEMAND_POPULIST_REFUSE"}}
+    # granting and refusing stand side by side in one lever; no ready call favours one
+    assert "next" not in row and any("accept grants it, refuse = its war" in x for x in row["levers"])
+    assert "faction_demand." not in str(row) and not any(k in str(row) for k in POP)      # its letter has not come
 
 
-def test_a_quiet_faction_is_not_repeated_a_critical_one_is(game):
+def test_a_quiet_faction_is_not_repeated_one_that_may_press_is(game):
     s1 = snap(threat([fac()]))
     assert FL.news_part(s1, s1) == {}
     s2 = snap(threat([fac(level="critical", ultimatum="ai_may_press", ai_press_chance_pct=35.0)]))
     (row,) = FL.news_part(s1, s2)["factions_against_you"]
-    assert row["shown_because"] == "threat medium -> critical" and row["ai_press_chance_pct"] == 35.0
+    assert row["shown_because"] == "its leader can send the demand at any time" and row["ai_press_chance_pct"] == 35.0
     (again,) = FL.news_part(s2, s2)["factions_against_you"]
-    assert again["shown_because"] == "threat critical"
+    assert again["shown_because"] == row["shown_because"] and "threat_level" not in again
 
 
-def test_a_rule_for_the_letter_answers_it_and_no_call_is_offered(game):
+def test_a_rule_on_an_event_does_not_tell_that_it_is_the_factions_letter(game):
+    """The row is one, whether a rule of the seat's is on the letter's event, on another or on none."""
     rule = [{"event": "faction_demand.1001", "answer": "option", "option": "FACTION_DEMAND_POPULIST_REFUSE"}]
-    (row,) = FL.news_part(snap(threat([])), snap(threat([fac()]), rules=rule))["factions_against_you"]
-    assert row["answered_now_by"] == "your event_rule for faction_demand.1001" and "next" not in row
+    said = []
+    for on, held in ((None, []), ("faction_demand.1001", rule), ("faction_demand.0001", []), ("faction_demand.*", rule)):
+        SH.reset()
+        if on:
+            SH.note_asked(ME, on, {"answer": "decline"})
+        said.append(FL.news_part(snap(threat([])), snap(threat([fac()]), rules=held))["factions_against_you"])
+    assert all(x == said[0] for x in said) and "unless an event_rule of yours covers" in said[0][0]["answered_now_by"]
 
 
 def test_the_standing_refuse_answers_it(game):
@@ -206,12 +210,12 @@ def test_the_standing_refuse_answers_it(game):
     assert row["answered_now_by"].startswith("your standing answer: refuse") and "next" not in row
 
 
-def test_a_demand_answered_by_the_ai_is_news_once_with_the_call_for_next_time(game):
+def test_a_demand_answered_by_the_ai_is_news_once_with_no_call_for_one_answer(game):
     s1 = snap(threat([fac()]))
     s2 = snap(threat([], answered=[answered(1, 2)]))
     rows = FL.news_part(s1, s2)["faction_demands_answered"]
     assert rows[0]["answered"] == POP[2] and rows[0]["by"] == "ai" and rows[0]["then"].startswith("granted")
-    assert rows[0]["next"]["args"]["args"]["option"] == "FACTION_DEMAND_POPULIST_REFUSE"
+    assert "next" not in rows[0] and POP[3] in rows[0]["options"]
     assert "faction_demands_answered" not in FL.news_part(s2, s2)
 
 
@@ -242,3 +246,32 @@ def test_the_news_block_carries_the_faction_rows(game):
                                               **base), offers_served=False))
     assert out["faction_demands_answered"][0]["event"] == "faction_demand.1001"
     news.reset()
+
+
+# ── what a faction's war takes: one table, one reader, one moment ─────────────────────────────────────────────
+def test_the_table_of_lost_faction_wars_has_one_reader_and_there_is_none_of_accepting():
+    import ast
+    from pathlib import Path
+    here, readers = Path(FL.__file__).parent, []
+    for f in sorted(here.glob("*.py")):
+        if f.name.startswith("test_"):
+            continue
+        for fn in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for n in ast.walk(fn):
+                    name = n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else \
+                        n.value if isinstance(n, ast.Constant) else None
+                    if name in ("IF_WAR_LOST", "_WAR_LOST", "IF_ACCEPTED"):
+                        readers.append((f.name, fn.name, name))
+    assert set(readers) == {("faction_letters.py", "_war_lost", "_WAR_LOST"), ("faction_letters.py", "war_lost", "IF_WAR_LOST"),
+                            ("shown.py", "clean", "IF_WAR_LOST")}, readers
+
+
+def test_what_a_faction_war_takes_is_told_of_a_war_that_is_fought_and_the_last_door_holds_it_back_elsewhere():
+    for kind, said in FL.IF_WAR_LOST.items():
+        f = {"faction_id": 1, "type": kind}
+        assert FL.war_lost(f) is None and FL.war_lost({**f, "at_war": True}) == said and FL.war_lost({**f, "at_war": False}) is None
+        ahead = {"type": kind, "if_war_lost": said, "if_accepted": "x", "if_its_war_is_lost": "y"}
+        assert SH.clean({"row": ahead}, "t") == {"row": {"type": kind}}
+        assert SH.clean({"row": {"type": kind, "terms": {"other": said, "a": 1}}}, "t") == {"row": {"type": kind, "terms": {"a": 1}}}
+        assert SH.clean({"row": {**f, "at_war": True, "if_war_lost": said}}, "t") == {"row": {**f, "at_war": True, "if_war_lost": said}}

@@ -2,7 +2,7 @@
 
 *generated when the release is built, from the server's tool registry and the bridge's dispatch table; do not edit*
 
-The 160 IPC verbs a release build of the bridge dispatches, grouped as in `bridge/src/action_registry.inc`. These are not MCP tools: a model reaches the bridge only through the tools in [tools.md](tools.md). 5 more exist only in a debug build; see the last section.
+The 161 IPC verbs a release build of the bridge dispatches, grouped as in `bridge/src/action_registry.inc`. These are not MCP tools: a model reaches the bridge only through the tools in [tools.md](tools.md). 6 more exist only in a debug build; see the last section.
 
 ## AI control
 
@@ -14,7 +14,7 @@ The 160 IPC verbs a release build of the bridge dispatches, grouped as in `bridg
 
 ## Pause / Speed
 
-`pause_game`, `unpause_game`, `set_speed`
+`pause_game`, `unpause_game`, `set_speed`, `quit_game`
 
 ## SDL Input Injection
 
@@ -38,7 +38,7 @@ The 160 IPC verbs a release build of the bridge dispatches, grouped as in `bridg
 
 ## Query Handlers (return JSON data)
 
-`query_character`, `query_opinion`, `query_opinion_breakdown`, `query_imprisonment_reasons`, `query_realm`, `query_dejure_progress`, `query_succession`, `query_claims`, `query_de_jure`, `query_county_details`, `query_development_growth`, `query_county_neighbors`, `query_province_adjacency`, `query_map_graph`, `query_wars`, `get_active_wars`, `query_war_db_scan`, `query_war_score_breakdown`, `query_war_stance`, `set_war_stance_record_walk`, `query_war_declarations`, `query_war_history`, `query_scheme_inits`, `query_marriage_observations`, `query_council_tasks`, `query_council`, `query_character_memories`, `query_fabricate_targets`, `query_create_title_cost`, `query_factions`, `query_faction_threat`, `query_vassal_loyalty`, `query_schemes`, `query_incoming_schemes`, `query_scheme_types`, `query_armies`, `query_lifestyle`, `query_interaction`, `query_interaction_acceptance`, `query_trigger_result`, `query_trigger_slots`, `query_debug_flags`, `query_relations`, `query_hooks`, `query_available_cbs`, `query_valid_cbs`, `query_cb_validity_strict`, `query_cbs_for_target`, `query_cbs_for_targets`, `query_alliances`, `query_call_to_arms`, `query_diplomatic_range`, `query_cb_catalog`, `query_building_types`
+`query_character`, `query_opinion`, `query_opinion_breakdown`, `query_imprisonment_reasons`, `query_realm`, `query_dejure_progress`, `query_succession`, `query_claims`, `query_de_jure`, `query_county_details`, `query_development_growth`, `query_county_neighbors`, `query_province_adjacency`, `query_map_graph`, `query_wars`, `get_active_wars`, `query_war_db_scan`, `query_war_score_breakdown`, `query_war_stance`, `set_war_stance_record_walk`, `query_war_declarations`, `query_war_history`, `query_scheme_inits`, `query_marriage_observations`, `query_council_tasks`, `query_council`, `query_fabricate_targets`, `query_create_title_cost`, `query_maa_check`, `query_factions`, `query_faction_threat`, `query_vassal_loyalty`, `query_schemes`, `query_incoming_schemes`, `query_scheme_types`, `query_armies`, `query_lifestyle`, `query_interaction`, `query_interaction_acceptance`, `query_trigger_result`, `query_trigger_slots`, `query_debug_flags`, `query_relations`, `query_hooks`, `query_available_cbs`, `query_valid_cbs`, `query_cb_validity_strict`, `query_cbs_for_target`, `query_cbs_for_targets`, `query_alliances`, `query_call_to_arms`, `query_diplomatic_range`, `query_cb_catalog`, `query_building_types`
 
 ## Phase-3 probes
 
@@ -74,4 +74,4 @@ Compiled in only with `-DCK3_BRIDGE_DEBUG_VERBS=ON`. A release `.so` does not co
 
 ### RE Validation Endpoints
 
-`memory_probe`, `resolve_global`
+`memory_probe`, `resolve_global`, `query_asked_as_played`

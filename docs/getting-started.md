@@ -1,11 +1,11 @@
 # Getting started
 
-From download to Claude's first move, about 15 minutes.
+From download to Claude's first move, about 15 minutes, on Linux. For Windows see [on Windows](windows.md).
 
 ## Prerequisites
 
 - Linux x86_64, glibc 2.34 or newer: Ubuntu 22.04 or later, Debian 12 or later, Fedora (tested on 44), Arch.
-- Crusader Kings III **1.18.3.1**, the native Linux build, from the native
+- Crusader Kings III **1.21.2**, the native Linux build, from the native
   Steam package. Not Flatpak, not Snap, not the Windows build under Proton.
 - Python 3.11 or newer. `pipx` is optional.
   Ubuntu 22.04 ships Python 3.10: install 3.11 first (`sudo apt install
@@ -22,7 +22,7 @@ From download to Claude's first move, about 15 minutes.
 ## 1. Download and verify
 
 From the [releases page](https://github.com/skullbloc/ck3agent/releases),
-download `ck3agent-2026.12.12-linux-x86_64.tar.gz` and `SHA256SUMS` into one
+download `ck3agent-2026.12.13-linux-x86_64.tar.gz` and `SHA256SUMS` into one
 directory. Verify there, before unpacking:
 
 ```bash
@@ -30,15 +30,15 @@ cd ~/Downloads
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-Expected: `ck3agent-2026.12.12-linux-x86_64.tar.gz: OK`. With the GitHub CLI
+Expected: `ck3agent-2026.12.13-linux-x86_64.tar.gz: OK`. With the GitHub CLI
 you can also run
-`gh attestation verify ck3agent-2026.12.12-linux-x86_64.tar.gz --repo skullbloc/ck3agent`.
+`gh attestation verify ck3agent-2026.12.13-linux-x86_64.tar.gz --repo skullbloc/ck3agent`.
 
 ## 2. Install
 
 ```bash
-tar xzf ck3agent-2026.12.12-linux-x86_64.tar.gz
-cd ck3agent-2026.12.12-linux-x86_64
+tar xzf ck3agent-2026.12.13-linux-x86_64.tar.gz
+cd ck3agent-2026.12.13-linux-x86_64
 ./install.sh
 ```
 
@@ -83,13 +83,15 @@ the reverse: if your character dies and you inherit Claude's ruler, the ruler Cl
 and every write is refused. Pick one:
 
 - **Observer save.** Recommended. You watch; Claude rules.
-- **Your own save.** Claude takes an AI ruler, such as a rival or a neighbour,
-  that you will not inherit and that will not inherit from you.
+- **Your own save.** Experimental: this mode has had one end-to-end test so
+  far. Claude takes an AI ruler, such as a rival or a neighbour, that you will
+  not inherit and that will not inherit from you.
 
 In Claude Code, ask "Who can you control? List nearby rulers with their ids."
 Then say "Take control of <name>". Claude calls
 `session(action="control", character_id=...)` and confirms with `whoami`.
-To give Claude more than one ruler, say "Also take <name>": Claude calls
+One session plays one ruler. To give Claude more than one, start the server
+with `CK3_CAMPAIGN_MULTI_REALM=1` in its environment, then say "Also take <name>": Claude calls
 `session(action="add", character_id=...)` and keeps the first.
 Until a ruler is bound, most tools refuse with `no_ruler_bound`, and the few
 that answer anyway return empty data. If Claude narrates a realm before you

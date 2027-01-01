@@ -1,12 +1,11 @@
 // test/test_council_holder.cpp — one holder read for a council seat.
 //
-// THE HAZARD: query_council (fixed 20260619) takes the display field +0x30 when populated, else the seated
-// councillor +0x38; appoint_councillor read +0x30 alone. On a realm whose +0x30 is blank on every seat
-// (Murchad's: holder_source "seated" on each) appoint read a FILLED seat as vacant and refused
-// vacant_seat_fill_unsupported, and its readback after a swap could not see the new holder.
+// THE HAZARD: +0x30 of a seat is whom the ruler appointed last (the save's last_appointed_councillor), +0x38 who sits
+// there (its `owner`). Reading +0x30, alone or first, calls a filled seat vacant where nobody was appointed by hand,
+// and shows an empty seat filled by the councillor who left it.
 // Two halves:
-//   decision — council_holder::resolve on the cases;
-//   wiring   — both handlers call it, and appoint reads no holder field on its own (comment-stripped sources).
+//   decision: council_holder::resolve on the cases;
+//   wiring:   the three readers call it, and none reads +0x30 (comment-stripped sources).
 // Usage: test_council_holder <bridge-source-dir>
 
 #include "council_holder.h"
@@ -66,30 +65,27 @@ static std::string body_of(const std::string& src, const std::string& head) {
 int main(int argc, char** argv) {
     using namespace council_holder;
     printf("test_council_holder\n\ndecision\n");
-    Source s = Source::None;
-    check(resolve(36303u, 36303u, &s) == 36303u && s == Source::Display, "both fields: the display field answers");
-    check(resolve(0xFFFFFFu, 36303u, &s) == 36303u && s == Source::Seated,
-          "display blank (0xFFFFFF), seated set: the seated councillor (Murchad's realm; appoint read vacant)");
-    check(resolve(0u, 36303u, &s) == 36303u && s == Source::Seated, "display 0: the seated councillor");
-    check(resolve(0xFF000000u | 0xFFFFFFu, 0x01000000u | 36303u) == 36303u, "the high byte is masked off");
-    check(resolve(0xFFFFFFu, 0xFFFFFFu, &s) == 0xFFFFFFu && s == Source::None, "neither: vacant (0xFFFFFF)");
-    check(resolve(0u, 0u) == 0xFFFFFFu && !is_id(resolve(0u, 0u)), "zeros: vacant, never id 0");
-    check(std::string(source_name(Source::Seated)) == "seated" && std::string(source_name(Source::Display)) == "display",
-          "query_council's holder_source words are unchanged");
+    check(resolve(36303u) == 36303u, "an owner: he sits there");
+    check(resolve(0x01000000u | 36303u) == 36303u, "the high byte is masked off");
+    check(resolve(0xFFFFFFFFu) == 0xFFFFFFu && resolve(0xFFFFFFu) == 0xFFFFFFu, "none: vacant (0xFFFFFF)");
+    check(resolve(0u) == 0xFFFFFFu && !is_id(resolve(0u)), "zero: vacant, never id 0");
 
     printf("\nwiring\n");
     const std::string dir = argc > 1 ? argv[1] : ".";
     const std::string q = strip_comments(read_file(dir + "/src/query_handlers.cpp"));
     const std::string a = strip_comments(read_file(dir + "/src/action_handlers.cpp"));
-    check(!q.empty() && !a.empty(), "the two product sources were read");
+    const std::string t = strip_comments(read_file(dir + "/src/council_task_hook.cpp"));
+    check(!q.empty() && !a.empty() && !t.empty(), "the three product sources were read");
+    check(count(t, "council_holder::resolve(") == 1, "query_council_tasks resolves the holder with council_holder::resolve");
+    for (const std::string* src : {&q, &a, &t})
+        check(src->find("COUNCIL_POS_HOLDER") == std::string::npos && src->find("LAST_APPOINTED") == std::string::npos,
+              "no reader asks whom the ruler appointed last");
     const std::string ap = body_of(a, "bool do_appoint_councillor(");
     check(!ap.empty(), "do_appoint_councillor found");
     check(count(q, "council_holder::resolve(") >= 1, "query_council resolves the holder with council_holder::resolve");
     check(count(ap, "council_holder::resolve(") == 1, "appoint_councillor resolves it with the same function");
     check(ap.find("COUNCIL_POS_COUNCILLOR_ID") != std::string::npos,
           "appoint reads the seated councillor field (+0x38)");
-    check(ap.find("POS_HOLDER = 0x30") == std::string::npos && ap.find("+ POS_HOLDER)") == std::string::npos,
-          "appoint no longer reads +0x30 alone");
     check(ap.find("seat_holder()") != std::string::npos && count(ap, "seat_holder()") >= 2,
           "the readback after the swap uses the same read");
     printf("\n%d checks, %d failures\n", g_checks, g_fails);

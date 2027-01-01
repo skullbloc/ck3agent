@@ -14,15 +14,17 @@ Build the bridge library and the Python package yourself.
 
    ```bash
    cmake -S bridge -B bridge/build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-         -DCK3_STRICT_BUILD_ID=ON -DBUILD_BRIDGE_TESTS=ON
+         -DCK3_STRICT_BUILD_ID=ON -DCK3_TARGET=1_21_2
    cmake --build bridge/build -j"$(nproc)"
-   (cd bridge/build && ctest --output-on-failure)
    ```
 
-   This builds the default target, as CI does: `bridge/build/libck3_bridge.so`,
-   the native tests, and `libck3_bridge_stub.so`, the i386 stub, when the
-   compiler accepts `-m32` (else CMake skips it with a status line). Naming
-   targets explicitly skips the stub.
+   `CK3_TARGET` names the CK3 build the library is for. This builds
+   `bridge/build/libck3_bridge.so` and `libck3_bridge_stub.so`, the i386 stub,
+   when the compiler accepts `-m32` (else CMake skips it with a status line).
+
+   The native tests use the reference headers of CK3 1.18.3.1 and a build
+   directory of their own: run `make bridge-tests`. The library built beside
+   them is not for the supported game.
 
 2. Install the Python package and run the tests, or run `make test`. No game needed.
 
@@ -38,7 +40,8 @@ Build the bridge library and the Python package yourself.
 | Option | Default | Effect |
 |--------|---------|--------|
 | `CK3_STRICT_BUILD_ID` | OFF; ON in releases | refuse any other game build at load. The `CK3_STRICT_BUILD_ID` environment variable overrides it at launch. |
-| `CK3_BRIDGE_DEBUG_VERBS` | OFF | compile in the debug IPC verbs; see [SECURITY.md](../SECURITY.md) |
+| `CK3_BRIDGE_DEBUG_VERBS` | OFF | compile in the debug IPC verbs; see [SECURITY.md](https://github.com/skullbloc/ck3agent/blob/main/SECURITY.md) |
+| `CK3_TARGET` | empty | the CK3 build the library is for: `1_21_2`, or empty for 1.18.3.1 |
 | `BUILD_BRIDGE_TESTS` | OFF | build the native tests and probes; `ctest` runs the engine-free ones |
 | `CK3_BUILD_MAPGEN` | OFF | build `tools/ck3mapgen`, the map pre-processor for the map-graph query. It needs the game's data files. |
 | `CK3_ZYDIS_FROM_SOURCE` | OFF | build Zydis from the pinned archive even if a prebuilt `third_party/zydis/lib64/` exists |

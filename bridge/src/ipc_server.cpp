@@ -3,6 +3,8 @@
 // Background reader thread continuously reads NDJSON from the client
 // and pushes complete messages to a thread-safe queue.
 
+#include "quit_game.h"
+#include "reopened.h"
 #include "log_redact.h"   // No token reaches the log
 #include "instance_paths.h"
 #include "listener_fd.h"     // Close-on-exec descriptors
@@ -29,6 +31,9 @@
 #include "offset_version.h"
 #include "build_provenance.h"
 #include "build_id_witness.h"   // leg (e)
+#ifdef _WIN32
+#include "os/windows/identity_gate.h"
+#endif
 #include "snapshot.h"
 #include "session.h"
 #include "pipeline.h"
@@ -36,8 +41,11 @@
 #include "client_slot.h"
 #include "world_identity.h"   // ONE identity, shared with session.cpp
 #include "world_epoch.h"      // the world_epoch(), the "did the world change" half
+#include "demo_mode.h"        // demo_capabilities: listed only in a demo game
+#include "script_templates.h" // kDemoCapabilitiesJson
 
 #include <rapidjson/document.h>
+#include <cinttypes>
 #include <rapidjson/writer.h>
 #include <rapidjson/stringbuffer.h>
 
@@ -527,6 +535,7 @@ static std::string handshake_provenance_fields() {
         "CK3_INSTANCE_LAYOUT", "CK3_INSTANCE_ID", "CK3_INSTANCE_ROOT", "CK3_INSTANCE_DIR",
         "CK3_BRIDGE_SOCKET", "CK3_BRIDGE_PORT", "CK3_TELE", "CK3_BRIDGE_LOG", "CK3_BRIDGE_LOG_ARCHIVE_DIR",
         "CK3_BRIDGE_SEND_TIMEOUT_MS", "CK3_BRIDGE_TRACE", "CK3_BRIDGE_EVENT_RULES", "CK3_BRIDGE_AI_VETO", "CK3_BRIDGE_UNLOCK_PERK", "CK3_BRIDGE_ARMY_ORDERS", "CK3_BRIDGE_ARMY_HOLD", "CK3_AI_WATCH",
+        "CK3_BRIDGE_DEMO",
         "CK3_LAW_TRIGGER_HARVEST",
         "CK3_UNAVAIL_ANOMALY_WALL_S", "CK3_UNAVAIL_EXCLUSION_FRACTION", "CK3_UNAVAIL_X_DAYS",
         "BRIDGE_DISTRUST_INNER_CB_VALIDITY", "BRIDGE_NO_PER_CB_OUTER_TRIGGER",
@@ -536,7 +545,8 @@ static std::string handshake_provenance_fields() {
     o += bridge::json_escape_min(CK3_BRIDGE_VERSION);
     o += "\",\"bridge_protocol\":\"v8-2026-03-20\",\"instance_layout\":\"";
     o += bridge::instance_layout();
-    o += "\",\"effective_config\":{";
+    o += bridge::quit_game::kAvailable ? "\",\"can_quit_game\":true" : "\",\"can_quit_game\":false";
+    o += ",\"effective_config\":{";
     bool first = true;
     for (const char* k : kKeys) {
         const char* v = getenv(k);
@@ -546,6 +556,13 @@ static std::string handshake_provenance_fields() {
         first = false;
         o += '"'; o += k; o += "\":\"";
         o += bridge::json_escape_min(val);
+        o += '"';
+    }
+    for (const char* k : reopened::kEnv) {              // named only while set: without one the reply is as before them
+        const char* v = getenv(k);
+        if (!v || !*v) continue;
+        o += ",\""; o += k; o += "\":\"";
+        o += bridge::json_escape_min(v);
         o += '"';
     }
     o += '}';
@@ -1685,7 +1702,11 @@ static void reader_loop() {
                 "\"resumed\":%s,"
                 "\"resume_status\":\"%s\","
                 "\"resume_identity_reason\":\"%s\"}",
+#ifdef _WIN32   // the ck3.exe this library is for, in the spelling observed_build_id has
+                bridge::os::pinned_identity().codeview_hex,
+#else
                 ck3_version::BUILD_ID_HEX,
+#endif
                 bidw.observed_hex.c_str(),
                 bridge::build_id_check_string(bidw.status),
                 bidw.strict_effective ? "true" : "false",
@@ -1727,6 +1748,13 @@ static void reader_loop() {
             static const char kAckHead[] = "{\"type\":\"handshake_ack\",";
             std::string ack(kAckHead);
             ack += handshake_provenance_fields();
+            ack += ',';
+            // The demo verbs this build has beyond the script templates
+            // (ck3demo/letters/post.py refuses letters = "game" unless
+            // demo_letter_text is listed). Empty outside a demo game, where
+            // every demo verb is refused (demo_mode_off) anyway.
+            ack += "\"demo_capabilities\":";
+            ack += bridge::demo_mode::on() ? bridge::script_tpl::kDemoCapabilitiesJson : "[]";
             ack += ',';
             ack += ack_buf + (sizeof(kAckHead) - 1);
             // Targeted reply to the connecting slot only (not broadcast).
@@ -2182,10 +2210,10 @@ static void server_loop() {
                 char la[192];   // Rotated-window archiving
                 fprintf(bridge::g_logfile,
                     "[CK3-Bridge] IPC accept-thread heartbeat: "
-                    "last_accept_ts=%lu last_swap_ts=%lu total_accepts=%lu poll_ret=%d %s %s %s %s %s %s\n",
-                    static_cast<unsigned long>(g_accept_loop_last_accept_ts.load(std::memory_order_relaxed)),
-                    static_cast<unsigned long>(g_accept_loop_last_swap_ts.load(std::memory_order_relaxed)),
-                    static_cast<unsigned long>(g_accept_loop_total_accepts.load(std::memory_order_relaxed)),
+                    "last_accept_ts=%" PRIu64 " last_swap_ts=%" PRIu64 " total_accepts=%" PRIu64 " poll_ret=%d %s %s %s %s %s %s\n",
+                    static_cast<uint64_t>(g_accept_loop_last_accept_ts.load(std::memory_order_relaxed)),
+                    static_cast<uint64_t>(g_accept_loop_last_swap_ts.load(std::memory_order_relaxed)),
+                    static_cast<uint64_t>(g_accept_loop_total_accepts.load(std::memory_order_relaxed)),
                     ret,
                     bridge::format_reply_counters(rc, sizeof rc),
                     bridge::format_refusals(rf, sizeof rf),
@@ -2287,9 +2315,9 @@ static void server_loop() {
             uint64_t lock_wait = ipc_monotonic_secs() - lock_begin;
             if (lock_wait >= 2 && bridge::g_logfile) {
                 fprintf(bridge::g_logfile,
-                    "[CK3-Bridge] WARNING: IPC accept-thread waited %lus for g_client_mutex "
+                    "[CK3-Bridge] WARNING: IPC accept-thread waited %" PRIu64 "s for g_client_mutex "
                     "(a holder is slow/stuck — investigate send_to_slot or reader_loop)\n",
-                    static_cast<unsigned long>(lock_wait));
+                    static_cast<uint64_t>(lock_wait));
             }
 
             int free_slot = -1, stale_slot = -1;
@@ -2361,10 +2389,10 @@ static void server_loop() {
                     "\"fd\":%d,"
                     "\"peer_pid\":%d,"
                     "\"peer_uid\":%d,"
-                    "\"connection_age_seconds\":%lu"
+                    "\"connection_age_seconds\":%" PRIu64 ""
                 "}}\n",
                 MAX_CLIENTS, live_count, first_holder_fd, first_holder_pid,
-                first_holder_uid, static_cast<unsigned long>(first_holder_age));
+                first_holder_uid, static_cast<uint64_t>(first_holder_age));
             int flags = fcntl(client, F_GETFL, 0);
             if (flags >= 0) (void)fcntl(client, F_SETFL, flags | O_NONBLOCK);
             if (blen > 0) (void)send(client, busy_msg, static_cast<size_t>(blen), MSG_NOSIGNAL);
@@ -2488,7 +2516,7 @@ bool start_ipc_server(const char* socket_path) {
     strncpy(g_socket_path, socket_path, sizeof(g_socket_path) - 1);
 
     // User layout: owner only. Legacy (CK3_INSTANCE_LAYOUT=legacy): 0666 for
-    // the two-user lab, where 'admin' connects to the socket 'gaming' owns.
+    // a lab setup where one user connects to a socket another user owns.
     chmod(socket_path, bridge::instance_layout_is_legacy() ? 0666 : 0600);
 
     // Listen. Only one agent is serviced at a time (single g_client_fd slot),

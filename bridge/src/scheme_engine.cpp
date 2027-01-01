@@ -15,6 +15,8 @@
 #include "action_dispatch_internal.h"
 #include "scope_slot_policy.h"
 #include "scheme_engine.h"
+#include "game_date.h"
+#include "win_anchor_refusal.h"
 
 #include <chrono>
 #include <cstdio>
@@ -177,6 +179,16 @@ bool scheme_success_chance(uintptr_t scheme_ptr, double* out_pct) {
     return ok;
 }
 
+// A day of the scheme as "YYYY.MM.DD"; left out when it is none. A date is 32 bits: the word behind it is not part of
+// it (read as 64 the start of a scheme was a number like 308782563515630976).
+static void emit_scheme_date(ResponseBuilder& r, const char* key, uintptr_t at) {
+    const int32_t raw = safe_read<int32_t>(at);
+    if (raw <= 0) return;
+    char d[32];
+    ck3::game_date::format_raw(raw, d, sizeof d);
+    r.key(key); r.value_string(d);
+}
+
 static std::string char_name_of(uint32_t id) {
     void* c = lookup_character(id & 0xFFFFFF);
     if (!c || is_sentinel(c)) return {};
@@ -210,12 +222,9 @@ void scheme_emit_state(ResponseBuilder& r, uintptr_t sp) {
     r.key("agent_charges"); r.value_int(safe_read<int32_t>(sp + ck3::active_scheme::AGENT_CHARGES));
     const bool exposed = safe_read<uint8_t>(sp + ck3::active_scheme::IS_EXPOSED) != 0;
     r.key("exposed"); r.value_bool(exposed);
-    if (exposed) {
-        r.key("exposed_date"); r.value_int(safe_read<int64_t>(sp + ck3::active_scheme::EXPOSURE_DATE));
-    }
-    r.key("is_frozen"); r.value_bool(safe_read<uint8_t>(sp + ck3::active_scheme::IS_FROZEN) != 0);
-    int64_t start = safe_read<int64_t>(sp + ck3::active_scheme::START_DATE);
-    if (start != 0) { r.key("start_date"); r.value_int(start); }
+    if (exposed) emit_scheme_date(r, "exposed_date", sp + ck3::active_scheme::EXPOSURE_DATE);
+    r.key("is_frozen"); r.value_bool(safe_read<uint8_t>(sp + ck3::active_scheme::FREEZE_ACTIVE) != 0);
+    emit_scheme_date(r, "start_date", sp + ck3::active_scheme::START_DATE);
 
     // The agent slots: inline CSchemeAgentSlot objects, stride 0x38.
     uintptr_t slots = safe_read<uintptr_t>(sp + ck3::active_scheme::AGENT_SLOTS_PTR);
@@ -241,8 +250,8 @@ void scheme_emit_state(ResponseBuilder& r, uintptr_t sp) {
         } else {
             ++filled;
             r.key("character_id"); r.value_uint(agent & 0xFFFFFF);
-            std::string nm = char_name_of(agent);
-            if (!nm.empty()) { r.key("name"); r.value_string(nm.c_str(), nm.size()); }
+            void* ac = lookup_character(agent & 0xFFFFFF);
+            if (ac && !is_sentinel(ac)) emit_char_name(r, reinterpret_cast<uintptr_t>(ac));   // or its key, when the game has not worked it out
             r.key("contribution");
             r.value_double(static_cast<double>(safe_read<int64_t>(e + ck3::scheme_agent_slot::CONTRIBUTION)) / 100000.0);
         }
@@ -270,7 +279,7 @@ namespace {
 // 9238, 10 refused targets) held an empty text (+0x10), an empty loc key (+0x30)
 // and no lines object (+0x08) for every failing statement, and every leaf entry
 // was empty as well: the game renders a trigger's words later, from the trigger
-// itself, not into the description (evidence/l14/s4). So the sink answers false
+// itself, not into the description. So the sink answers false
 // (no description is built) and a trigger row says the game gives no detail. The
 // script place (block, trigger, file, line) is not reported: no player reads a
 // script file.
@@ -441,6 +450,101 @@ int scheme_can_start(uintptr_t type_ptr, void* owner, void* target, bool want_re
         *reasons_json = r.take();
     }
     return verdict;
+}
+
+// ---------------------------------------------------------------------------
+// what the window says of a scheme not yet started: its days, and which one it ends
+// ---------------------------------------------------------------------------
+
+// The window's own answer to "is this councillor of the target's in the plot": there is no plot yet.
+static bool nobody_is_in_it(void*, void*) { return false; }
+
+// The running scheme with this whole ref, if `owner_id` owns it; else 0.
+static uintptr_t owned_scheme_by_ref(uint32_t ref, uint32_t owner_id) {
+    const uintptr_t db = safe_read<uintptr_t>(g_base_addr + ck3::globals::SCHEME_REFDB);
+    if (!db || !is_mapped(db)) return 0;
+    const uintptr_t table = safe_read<uintptr_t>(db + ck3::hash_map::TABLE_PTR);
+    const uint32_t idx = ref & 0xFFFFFF;
+    if (!table || !is_mapped(table) || idx >= safe_read<uint32_t>(db + ck3::hash_map::CAPACITY)) return 0;
+    const uintptr_t sp = safe_read<uintptr_t>(table + ck3::hash_map::ENTRY_HEADER_SIZE +
+                                              static_cast<uintptr_t>(idx) * ck3::hash_map::ENTRY_STRIDE);
+    if (!sp || !is_mapped(sp) || safe_read<uint32_t>(sp + ck3::active_scheme::SCHEME_ID) != ref) return 0;
+    if (safe_read<int32_t>(sp + ck3::active_scheme::STATUS) == 1) return 0;
+    return ((safe_read<uint32_t>(sp + ck3::active_scheme::OWNER_ID) ^ owner_id) & 0xFFFFFF) == 0 ? sp : 0;
+}
+
+const char* scheme_before_start(uintptr_t type_ptr, void* owner, void* target, SchemeBefore* out) {
+    using fn_room = bool (*)(uintptr_t, void*);
+    using fn_replace = uint32_t (*)(uintptr_t, void*);
+    using fn_defender = void* (*)(void*, void*);
+    using fn_resistance = int64_t (*)(void*, void*, bool (*)(void*, void*), void*);
+    using fn_days = int32_t (*)(void*, void*, uintptr_t, int64_t, void*);
+    using fn_text = void (*)(void*, int32_t, bool);
+    namespace f = ck3::funcs;
+    namespace part = ck3::scheme_parts;
+    auto room = reinterpret_cast<fn_room>(bridge::game_fn(f::SCHEME_HAS_ROOM));
+    auto replace = reinterpret_cast<fn_replace>(bridge::game_fn(f::SCHEME_TO_REPLACE));
+    auto defender = reinterpret_cast<fn_defender>(bridge::game_fn(f::SCHEME_DEFENDER));
+    auto resistance = reinterpret_cast<fn_resistance>(bridge::game_fn(f::SCHEME_RESISTANCE_DAYS));
+    auto days = reinterpret_cast<fn_days>(bridge::game_fn(f::SCHEME_PHASE_DAYS));
+    auto text = reinterpret_cast<fn_text>(bridge::game_fn(f::DURATION_DAYS_TEXT));
+    *out = SchemeBefore{};
+    for (uintptr_t a : {reinterpret_cast<uintptr_t>(room), reinterpret_cast<uintptr_t>(replace), reinterpret_cast<uintptr_t>(defender),
+                        reinterpret_cast<uintptr_t>(resistance), reinterpret_cast<uintptr_t>(days), reinterpret_cast<uintptr_t>(text)})
+        if (!is_mapped(a)) return "scheme_window_functions_unmapped";
+    if (!type_ptr || !owner || !target) return "missing_argument";
+    if (const char* why = scheme_target_refusal(type_ptr)) return why;
+    if (bridge::scope_latched()) return bridge::scope_latched_reason();
+    struct { int32_t type; uint32_t ref; } tgt{0, safe_read<uint32_t>(
+        reinterpret_cast<uintptr_t>(target) + f::CHAR_CANONICAL_HANDLE)};
+    const uintptr_t no_artifact = safe_read<uintptr_t>(g_base_addr + ck3::globals::ARTIFACT_NULL);
+    if (tgt.ref == 0 || !no_artifact) return "missing_argument";
+    alignas(8) unsigned char parts[win_anchor::buffer_size(part::SIZE)] = {};
+    auto put = [&](size_t at, uintptr_t v) { memcpy(parts + at, &v, sizeof v); };
+    put(part::TYPE, type_ptr);
+    put(part::OWNER, reinterpret_cast<uintptr_t>(owner));
+    put(part::TARGET, reinterpret_cast<uintptr_t>(&tgt));
+    put(part::ARTIFACT, no_artifact);
+
+    sigjmp_buf saved;
+    memcpy(&saved, &g_recovery_point, sizeof(sigjmp_buf));
+    const bool saved_prot = g_in_protected_region;
+    volatile int32_t got_days = 0;
+    alignas(8) unsigned char words[64] = {};   // the game builds its std::string here; "11 months" lies in it whole
+    volatile bool fits = false;
+    volatile uint32_t ends = 0xFFFFFFFFu;
+    watchdog_arm(3);
+    g_in_protected_region = true;
+    const int sig = sigsetjmp(g_recovery_point, 1);
+    if (sig == 0) {
+        put(part::DEFENDER, reinterpret_cast<uintptr_t>(defender(target, owner)));
+        const int64_t slower = resistance(parts, nullptr, &nobody_is_in_it, nullptr);
+        got_days = days(owner, &tgt, type_ptr, slower, nullptr);
+        if (got_days > 0) text(words, got_days, false);
+        fits = room(type_ptr, owner);
+        if (!fits) ends = replace(type_ptr, owner);
+    }
+    watchdog_disarm();
+    memcpy(&g_recovery_point, &saved, sizeof(sigjmp_buf));
+    g_in_protected_region = saved_prot;
+    if (sig != 0) return sig == 2 ? "scheme_window_timeout" : "scheme_window_crashed";
+
+    if (got_days > 0 && got_days < 100000) {
+        out->days = got_days;
+        safe_read_game_string(reinterpret_cast<uintptr_t>(words), out->takes);
+    }
+    if (fits) { out->replaces = SchemeBefore::kNone; return nullptr; }
+    // The scheme the game named, held to what it is: running, his, against a character. Else nothing is said.
+    const uintptr_t sp = ends == 0xFFFFFFFFu ? 0 : owned_scheme_by_ref(ends, char_get_id(owner));
+    if (!sp) return nullptr;
+    out->replaces = SchemeBefore::kOne;
+    out->scheme_id = ends & 0xFFFFFF;
+    out->type = scheme_type_key(safe_read<uintptr_t>(sp + ck3::active_scheme::SCHEME_TYPE_PTR));
+    if (safe_read<int32_t>(sp + ck3::active_scheme::TARGET_TYPE) == 0) {
+        out->target_id = safe_read<uint32_t>(sp + ck3::active_scheme::TARGET_REF) & 0xFFFFFF;
+        out->target_name = char_name_of(out->target_id);
+    }
+    return nullptr;
 }
 
 // ---------------------------------------------------------------------------

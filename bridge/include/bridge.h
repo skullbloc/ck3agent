@@ -162,7 +162,7 @@ inline void safe_read_restore(const SafeReadRecord& outer) {
 }
 // The bridge log (never a reply: a process VA defeats ASLR) names the last
 // unreadable address behind a degraded reply. On Windows a poisoned RVA
-// (CK3_WIN_UNMAPPED_N(i), top bits 0x7FF) carries i, report.json poison_index.
+// (CK3_WIN_UNMAPPED_N(i), top bits 0x7FF) carries i, report.json poison_index: the address less the image base.
 // (Inline here, not in an engine-bound TU: every handler that answers a fault
 // calls it, and host tests link those handlers.)
 extern FILE* g_logfile;   // the bridge log (declared again below, with its peers)
@@ -172,7 +172,7 @@ inline void log_degraded_read(const char* action) {
     fprintf(g_logfile, "[CK3-Bridge] %s degraded: %d unreadable read(s), last addr=0x%llx", action,
             safe_read_fault_count(), a);
     if ((a >> 52) == 0x7FF)
-        fprintf(g_logfile, " (poisoned RVA: poison_index=%llu field_offset=0x%llx)", (a >> 40) & 0xFFF,
+        fprintf(g_logfile, " (poisoned RVA: poison_index=%llu field_offset=0x%llx)", ((a - g_base_addr) >> 40) & 0xFFF,
                 (a - g_base_addr) & 0xFFFFFFFFFFull);
     fprintf(g_logfile, "\n");
 }
@@ -364,10 +364,10 @@ inline bool game_rtti_name(uintptr_t vptr, char* out, size_t out_size) {
 #ifdef _WIN32
     uintptr_t col = safe_read<uintptr_t>(vptr - sizeof(uintptr_t));
     if (!col || !is_mapped(col) || safe_read<uint32_t>(col) != 1) return false;
-    uint32_t td_rva = safe_read<uint32_t>(col + 0x0C);  // MSVC RTTI CompleteObjectLocator field, not a CPdxArray
+    uint32_t td_rva = safe_read<uint32_t>(col + 3 * sizeof(uint32_t));  // after signature, offset and cdOffset: the compiler's own record
     if (!td_rva) return false;
     char dec[128] = {};
-    uintptr_t name = g_base_addr + td_rva + 0x10;
+    uintptr_t name = g_base_addr + td_rva + 2 * sizeof(uintptr_t);   // after its vtable and spare
     size_t n = 0;
     while (n + 1 < sizeof dec) {
         uint8_t ch = safe_read<uint8_t>(name + n);
@@ -551,50 +551,6 @@ using fn_get_council_config = void*(*)(void* character);
 
 // Council instance accessor: long FUN_0677bdf0(char_ptr) -> council instance (nullable)
 using fn_get_council_instance = void*(*)(void* character);
-
-// Compute a battle score from raw war memory (safe — pure memory reads).
-// Reads battle array at war_ptr+0x238/0x244, each battle entry has:
-//   +0x40: casualty score (int64, fixed-point / 100000)
-//   +0x48: side flag (byte, 0=defender casualties, 1=attacker casualties)
-// Returns (attacker_casualties - defender_casualties) / 100000.0
-// Positive = attacker winning, negative = defender winning.
-// Also sets battle_count_out if non-null.
-inline double compute_battle_score(uintptr_t war_ptr, int* battle_count_out = nullptr) {
-    int32_t battle_count = safe_read<int32_t>(war_ptr + 0x244);
-    if (battle_count_out) *battle_count_out = (battle_count > 0 && battle_count < 1000) ? battle_count : 0;
-    if (battle_count <= 0 || battle_count >= 1000) return 0.0;
-
-    uintptr_t battle_arr = safe_read<uintptr_t>(war_ptr + 0x238);
-    if (!battle_arr) return 0.0;
-
-    int64_t attacker_casualties = 0;
-    int64_t defender_casualties = 0;
-    for (int32_t i = 0; i < battle_count && i < 200; i++) {
-        uintptr_t battle_ptr = safe_read<uintptr_t>(battle_arr + i * 8);
-        if (!battle_ptr) continue;
-        int64_t casualty_score = safe_read<int64_t>(battle_ptr + 0x40);
-        uint8_t side_flag = safe_read<uint8_t>(battle_ptr + 0x48);
-        if (side_flag == 1) {
-            attacker_casualties += casualty_score;
-        } else {
-            defender_casualties += casualty_score;
-        }
-    }
-    return static_cast<double>(attacker_casualties - defender_casualties) / 100000.0;
-}
-
-// Compute ticking war score from raw war memory (safe — pure memory reads).
-// Reads attacker/defender ticking score accumulators (int64 fixed-point / 100000).
-// Returns net ticking score: (attacker - defender) / 100000.
-// Positive = attacker gaining ticking score, negative = defender gaining.
-inline int compute_ticking_score(uintptr_t war_ptr) {
-    int64_t atk_tick = 0, def_tick = 0;
-    uint8_t atk_enabled = safe_read<uint8_t>(war_ptr + 0x48);
-    uint8_t def_enabled = safe_read<uint8_t>(war_ptr + 0x78);
-    if (atk_enabled) atk_tick = safe_read<int64_t>(war_ptr + 0x40);
-    if (def_enabled) def_tick = safe_read<int64_t>(war_ptr + 0x70);
-    return static_cast<int>((atk_tick - def_tick) / 100000);
-}
 
 // =============================================================================
 // Hook Management
@@ -1208,6 +1164,15 @@ extern std::atomic<uint32_t> g_controlled_heir;
 // Protected by g_controlled_mutex — acquire before reading or modifying.
 extern std::vector<uint32_t> g_controlled_chars;
 extern std::mutex g_controlled_mutex;
+// Does a session hold this ruler (24-bit id)?
+inline bool held_by_a_session(uint32_t id) {
+    id &= 0xFFFFFF;
+    if (!id || id == 0xFFFFFF) return false;
+    if ((g_controlled_primary.load() & 0xFFFFFF) == id) return true;
+    std::lock_guard<std::mutex> lk(g_controlled_mutex);
+    for (uint32_t c : g_controlled_chars) if ((c & 0xFFFFFF) == id) return true;
+    return false;
+}
 
 // Personality lock: re-apply overridden personality values after engine tick
 void apply_personality_locks();

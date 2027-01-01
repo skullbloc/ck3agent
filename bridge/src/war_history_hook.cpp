@@ -22,6 +22,7 @@
 #include "world_epoch.h"
 
 #include <chrono>
+#include <cinttypes>
 
 namespace bridge {
 
@@ -87,10 +88,6 @@ static bool capture_war(uintptr_t wp, int outcome, WarEndRecord* rec) {
         rec->start_total_days  = ck3::game_date::raw_to_total_days(start_raw);
         rec->start_date_known  = true;
     }
-
-    // The field re/offsets used to call END_DATE_PACKED. Carried raw so its
-    // refutation stays visible in the data rather than in a comment only.
-    rec->end_date_field_raw = safe_read<uint64_t>(wp + ck3::war_obj::END_DATE_PACKED);
 
     rec->attacker_id = safe_read<uint32_t>(wp + ck3::war_obj::PRIMARY_ATK_REF) & 0xFFFFFF;
     rec->defender_id = safe_read<uint32_t>(wp + ck3::war_obj::PRIMARY_DEF_REF) & 0xFFFFFF;
@@ -162,10 +159,10 @@ void init_war_history_hook() {
     uintptr_t target = bridge::game_fn(ck3::funcs::WAR_END_CORE);
     g_orig_war_end = install_hook(target, reinterpret_cast<void*>(on_war_end));
     if (g_orig_war_end) {
-        ADLOG("war_history_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("war_history_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_war_end);
     } else {
-        ADLOG("war_history_hook: FAILED to install at 0x%lx\n", target);
+        ADLOG("war_history_hook: FAILED to install at 0x%" PRIxPTR "\n", target);
     }
 }
 
@@ -256,8 +253,6 @@ bool do_query_war_history(const char* params_json, std::string* out) {
             r.key("start_date"); r.value_string(d);
             r.key("start_date_raw"); r.value_int(rec.start_raw_date);
         }
-        // The refuted engine field, carried so nobody re-guesses it.
-        r.key("end_date_field_raw"); r.value_uint(rec.end_date_field_raw);
         r.key("cb_type"); r.value_string(rec.cb_type.c_str(), rec.cb_type.size());
         r.key("attacker_id"); r.value_uint(rec.attacker_id);
         r.key("defender_id"); r.value_uint(rec.defender_id);

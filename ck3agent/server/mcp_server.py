@@ -21,10 +21,12 @@ Usage:
 """
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
 import sys
+import time as _time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -37,6 +39,11 @@ from typing import Annotated, Any, Optional
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
+
+if __name__ == "__main__":        # beside a game that takes every processor the imports alone take minutes
+    import own_pace
+    own_pace.keep_pace()
+    own_pace.trace()
 
 from mcp.server.fastmcp import FastMCP, Context
 from mcp.server.fastmcp.exceptions import ToolError
@@ -193,7 +200,7 @@ class BridgeGateway:
     #: and leave no record in the completed ring. Checked against the
     #: bridge by test_polarity_bridge_table.
     _GAME_THREAD_READS = frozenset({"construction_check", "query_fabricate_targets",
-                                    "query_create_title_cost"})
+                                    "query_create_title_cost", "query_maa_check"})
 
     #: Reads whose reply comes back on the action path with the 12 s budget: the
     #: deferred-drain reads (slot verdicts), the game-thread reads (queued), and
@@ -342,14 +349,19 @@ class BridgeGateway:
         st = self._last_delta_tick
         self._last_delta_tick = self.state.tick_id
         out: list = []
+        self.delta_unread = []
         for act, key, kind in (("query_war_declarations", "declarations", "war"),
                                ("query_scheme_inits", "scheme_inits", "scheme"),
                                ("query_council_tasks", "assignments", "council_task")):
             try:
-                res = await _query_bridge(self.state, act, {"since_tick": st, "limit": 20})
+                # the bridge's most: it cuts to the world's newest before the ruler's own are picked out here
+                res = await _query_bridge(self.state, act, {"since_tick": st, "limit": 64})
             except Exception:                                    # noqa: BLE001
+                self.delta_unread.append(kind)
                 continue
-            if isinstance(res, dict):
+            if not isinstance(res, dict) or not isinstance(res.get(key), list):
+                self.delta_unread.append(kind)
+            else:
                 for rec in (res.get(key) or []):
                     if isinstance(rec, dict):
                         out.append({"kind": kind, **rec})
@@ -795,6 +807,9 @@ def raised_reply(tool: str, err: BaseException) -> dict[str, Any]:
 
 #: The `_meta` key of a call a harness makes for itself on a seat's server (a harness spells the same string)
 BENCH_READ_META = "ck3bench_own_read"
+#: The key counts only on a server started with this set to 1: a harness that starts its own server sets it, and a
+#: client of a server started without it cannot open another ruler's reads.
+HARNESS_READS_ENV = "CK3_HARNESS_READS"
 
 
 class _StrictArgumentsFastMCP(FastMCP):
@@ -817,6 +832,8 @@ class _StrictArgumentsFastMCP(FastMCP):
     def _bench_read(self) -> bool:
         """The request's `_meta` carries BENCH_READ_META true: a read a harness makes for itself on the seat's
         server (a metric, a witness), never shown to the seat, so it leaves the seat's kept pages as they were."""
+        if os.environ.get(HARNESS_READS_ENV) != "1":
+            return False                # the server was not started by a harness: the key opens nothing
         try:
             meta = self.get_context().request_context.meta
         except (LookupError, ValueError, AttributeError):
@@ -843,8 +860,70 @@ class _StrictArgumentsFastMCP(FastMCP):
         try:
             if tool is None:
                 return await super().call_tool(name, arguments)
+            # Player parity, one gate for every tool (parity_reads): a read about another ruler runs only on an open
+            # route, and what a player does not see of him leaves every reply. The rulers the seat holds are read
+            # only when a call names a character or a reply carries something to drop.
+            import parity_reads as _pr
+            # A harness's own read is never shown to the seat and passes whole.
+            own_read = self._bench_read()
+            _WHOLE_READ.set(own_read)
+            unread: list = []
+            _UNREAD.set(None if own_read else unread)
+            _FAILED.set([])
+            _GAPS.set(None if own_read else [])
+            _forget_held()                       # who is held is read again for each call
+            if not own_read:
+                arguments = _pr.plain_ids(arguments)
+                import shown as _shown
+                _shown.note_arguments(arguments)
+            # judged on the arguments as the tool will receive them, not as the caller spelled them
+            seen = arguments
+            try:
+                meta = tool.fn_metadata
+                seen = meta.arg_model.model_validate(meta.pre_parse_json(arguments)).model_dump_one_level()
+            except Exception:  # noqa: BLE001 -- the schema refuses it: so will the call, as invalid_argument
+                pass
+            if not own_read and _pr.unprintable(arguments):
+                return tool.fn_metadata.convert_result(_blocked(name, _get_state(), "invalid_argument", _pr.UNPRINTABLE_NOTE))
+            if not own_read and name in ("do", "declare_war"):
+                wrong = _pr.unreadable_id(arguments)
+                if wrong:
+                    return tool.fn_metadata.convert_result(_blocked(name, _get_state(), "invalid_argument", wrong))
+            if not own_read and name in ("do", "discover") and not (isinstance(seen, dict) and seen.get("what") == "notes"):
+                closed = _pr.closed_scheme_note() if _pr.closed_scheme(seen) else ""
+                shut = "" if closed else _pr.closed_interaction(seen)
+                if closed or shut:
+                    return tool.fn_metadata.convert_result(_blocked(
+                        name, _get_state(), "not_visible_to_player", closed or _pr.closed_interaction_note(shut)))
+                as_ai = _pr.asked_as_ai("", seen) if name == "discover" and seen.get("what") != "acceptance" else ""
+                if as_ai:
+                    return tool.fn_metadata.convert_result(_blocked(
+                        name, _get_state(), "not_visible_to_player", _pr.ASKED_AS_AI_NOTE.format(name=as_ai)))
+            views, ids = [] if own_read else _pr.foreign_views(name, seen), None
+            if views:
+                # a dropped connection is made again before the rulers are read, never after the gate has judged
+                if not getattr(_get_state(), "connected", True) and not getattr(_get_state(), "mock_mode", True):
+                    await _try_reconnect(_get_state())
+                ids = await redesign.seat_ruler_ids(_get_gateway())
+                shut = _pr.refused_routes(name, seen, ids)
+                act = _pr.acts(name, seen)
+                if shut and act and not ids and _get_gateway().health == "hung":
+                    shut = []                        # no bridge: nothing can be read, and the tool says why itself
+                if shut:
+                    env = _blocked(name, _get_state(), "actor_not_claimed" if act and ids else "not_visible_to_player",
+                                   _pr.refusal_text(shut, bool(ids), act),
+                                   measured={"character_id": views[0], "your_rulers": ids})
+                    return tool.fn_metadata.convert_result(env)
             raw = await self._tool_manager.call_tool(name, arguments, context=self.get_context(),
                                                      convert_result=False)
+            if not own_read and (views or _pr.has_foreign_material(raw)):
+                if ids is None:
+                    ids = await redesign.seat_ruler_ids(_get_gateway())
+                raw = _pr.scrub(name, seen, raw, ids)
+            raw = _say_unread(raw, unread)
+            if not own_read:
+                import shown as _shown       # the last door: nothing of an event not met, no weight, no script condition
+                raw = _shown.clean(raw, name)
             if _TP.prefix():
                 # The host's tool-name prefix on every hint in the reply (tool_prefix.py)
                 names = [t.name for t in self._tool_manager.list_tools()]
@@ -864,6 +943,7 @@ class _StrictArgumentsFastMCP(FastMCP):
 
 
 import tool_text as _TT                 # Every tool's description, one module
+import reopened as _reopened            # The acts closed to the seat that come back, by switch
 import map_view as _MV                  # inspect(subject="map")
 import tool_prefix as _TP               # The client's tool-name prefix in hints
 
@@ -1050,7 +1130,8 @@ def _read_failure(name: str, exc: BaseException) -> dict[str, Any]:
     `read_timeout`, anything else on the wire is `bridge_disconnected`."""
     code = "read_timeout" if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) \
         else "bridge_disconnected"
-    return {"code": code, "detail": f"{name}: {exc}" if str(exc) else name}
+    log.warning("%s did not come back: %s: %s", name, type(exc).__name__, exc)
+    return {"code": code, "detail": name}
 
 
 async def _try_reconnect(state: BridgeState) -> bool:
@@ -1155,7 +1236,7 @@ def _resume_retry_due(state, ack, resume_token: Optional[str]) -> bool:
 
 
 async def _handshake_unusable(state, ack, resume_token: Optional[str]) -> bool:
-    """A recorded case (COUNCIL D2 and D3): True when this connection must
+    """True when this connection must
     not be used, after closing it and marking the server disconnected so the
     next tool call reconnects (_ensure_connected).
 
@@ -1539,7 +1620,7 @@ async def _prebind_one(state, cid: int, add: bool) -> dict:
         res = await _action_bridge(state, "set_controlled_character", params)
     except Exception as exc:                                   # noqa: BLE001
         log.error("pre-bind to character %d FAILED to send: %s", cid, exc)
-        return {"character_id": cid, "ok": False, "reason": str(exc)}
+        return {"character_id": cid, "ok": False, "reason": f"send_failed:{type(exc).__name__}"}
     # THE RESULT IS INSPECTED, NOT ASSUMED (the same file's lesson:
     # a write whose reply is never read leaves the client believing something
     # that did not happen). A refusal is recorded and the agent still runs —
@@ -1566,21 +1647,365 @@ async def _prebind_one(state, cid: int, add: bool) -> dict:
     return out
 
 
+#: Set while a harness's own read runs (BENCH_READ_META): it is never shown to the seat and passes the door whole.
+_WHOLE_READ: contextvars.ContextVar = contextvars.ContextVar("ck3_whole_read", default=False)
+#: The reads about the seat's own ruler that did not come back during this tool call, or None outside one.
+_UNREAD: contextvars.ContextVar = contextvars.ContextVar("ck3_unread", default=None)
+#: Every read of this call that failed, by its bridge name (never shown): a refusal after one is not final, nor remembered.
+_FAILED: contextvars.ContextVar = contextvars.ContextVar("ck3_failed", default=[])
+#: What the reads of this call did not read, or cut (read_gaps.h names them), or None outside one.
+_GAPS: contextvars.ContextVar = contextvars.ContextVar("ck3_gaps", default=None)
+#: Own reads whose error reply, not only a silence, leaves a reply built on nothing (no wars, no soldiers, no factions).
+_OWN_CORE = {"get_active_wars": "your open wars", "query_alliances": "your strength and allies",
+             "query_faction_threat": "the factions against you", "query_factions": "the factions against you",
+             "query_character": "your ruler", "query_realm": "your realm", "query_realm_laws": "your realm's laws",
+             "query_wars": "the wars", "query_war_score_breakdown": "your war scores", "list_interactions": "the interactions",
+             "query_succession": "your line of succession", "query_succession_simulation": "what your heirs would receive"}
+#: Errors that are the whole answer about a ruler without land or heirs, not a read that failed.
+_WHOLE_ANSWERS = frozenset(("character is unlanded", "no held titles", "no heirs found on primary title", "not_a_ruler"))
+#: What the other own reads are called when they fault; a name not here is said as it is.
+_OWN_NAMES = {"query_hireable_mercenaries": "the companies for hire", "query_maa_types": "the men-at-arms you may raise",
+              "query_building_types": "what may be built", "query_fabricate_targets": "the counties a claim may be fabricated on",
+              "query_available_law_changes": "the laws you may change to", "query_dynasty": "your dynasty",
+              "query_cbs_for_target": "your casus belli on that ruler", "query_cbs_for_targets": "your casus belli",
+              "query_cb_validity_strict": "your casus belli on a ruler", "query_joinable_factions": "the factions you may join",
+              "search_characters": "your court", "query_incoming_schemes": "the found-out schemes against you"}
+
+
+def _note_gaps(action: str, reply: Any) -> None:
+    """Remember what a read that came back names as unread or cut. Not of the plots against him: one that did not read can be
+    one nobody has found out (parity_reads.SCHEMES_UNSAID)."""
+    got = _GAPS.get()
+    if got is None or action == "query_incoming_schemes" or not isinstance(reply, dict) or not reply.get("incomplete"):
+        return
+    for kind, said in (("unread", "did not read"), ("cut", "cut")):
+        for what in reply.get(kind) or []:
+            line = f"{what} ({said})"
+            if isinstance(what, str) and line not in got:
+                got.append(line)
+
+
+def _note_unread(action: str, params: dict, reply: Any, held: list) -> None:
+    """Remember an own read that failed (a write and a read about another are named by their own replies)."""
+    import parity_reads as _pr
+    got = _UNREAD.get()
+    if got is None or not action.startswith(("query_", "get_active_", "list_", "search_")):
+        return
+    if action == "query_incoming_schemes" and isinstance(reply, dict):
+        # that a part of the plots against him did not read can be one nobody has found out: not said (parity_reads)
+        reply = {k: v for k, v in reply.items() if k not in _pr.SCHEMES_UNSAID}
+    if isinstance(reply, dict) and str(reply.get("error") or reply.get("reason")) in _WHOLE_ANSWERS:
+        return
+    failed = isinstance(reply, dict) and (reply.get("success") is False or bool(reply.get("error")) or bool(reply.get("degraded")))
+    late = failed and "timeout" in f"{reply.get('error')} {reply.get('reason')} {reply.get('status')}".lower()
+    # A fault (as against the game's own no) in any read that decides what this ruler may do is said too
+    faulted = failed and (bool(reply.get("degraded")) or str(reply.get("status")).lower() == "error"
+                          or any(w in f"{reply.get('error')} {reply.get('reason')}".lower() for w in ("fault", "degraded", "busy", "crash", "db not found", "db_not_found")))
+    failed_read = not reply or late or faulted
+    if failed_read:
+        _FAILED.get().append(action)
+    verdict = failed_read and action in _pr.VERDICT_READS
+    about = _pr.subjects(action, params)            # a read that names nobody is the seat's own when listed above, or asked with id 0
+    own0 = isinstance(params, dict) and ("character_id" in params and not _pr._i(params["character_id"])
+                                         or _pr._i(params.get("court_of")) & 0xFFFFFF in {_pr._i(x) & 0xFFFFFF for x in held})
+    if verdict or (failed_read or (failed and action in _OWN_CORE)) and (about or own0 or action in _OWN_CORE) and \
+            all(_pr._own(n, {_pr._i(x) & 0xFFFFFF for x in held}) for n in about):
+        what = _OWN_CORE.get(action) or _OWN_NAMES.get(action, action)
+        if what not in got:
+            got.append(what)
+
+
+def _remember(key: tuple, env: Any) -> None:
+    """Keep a refused write, so a repeat need not ask the game again; never one that came after a read failed."""
+    if _FAILED.get() and refusal_memo.game_refusal(env):
+        return
+    _REFUSALS.note(key, env, env.get("game") if isinstance(env, dict) else None)
+
+
+#: How many of them one reply names
+GAPS_NAMED = 8
+
+
+def _say_unread(raw: Any, got: list) -> Any:
+    if not isinstance(raw, dict):
+        return raw
+    gaps = _GAPS.get()
+    if gaps and "ok" in raw:
+        more = [f"and {len(gaps) - GAPS_NAMED} more"] if len(gaps) > GAPS_NAMED else []
+        raw = {**raw, "warnings": list(raw.get("warnings") or []) + [
+            {"code": "reads_incomplete", "reads": gaps[:GAPS_NAMED] + more, "is_known_limitation": False,
+             "detail": "a part of what this reply rests on did not read or was cut: what is missing here is unknown, not none "
+                       "and not zero"}]}
+    failed = _FAILED.get()
+    if raw.get("ok") is False and failed and isinstance(raw.get("blocked"), dict):
+        # A no that came after a read failed may rest on it: it is not told as final
+        b = {**raw["blocked"], "retryable": True}
+        if b.get("retry") not in (redesign.RETRY_NOW, redesign.RETRY_CLEARS):
+            b["retry"] = redesign.RETRY_NOW
+        if b.get("next") == redesign.NOT_POSSIBLE:
+            del b["next"]
+        raw = {**raw, "blocked": b, "warnings": list(raw.get("warnings") or []) + [
+            {"code": "reads_unanswered", "is_known_limitation": False,
+             "detail": f"{', '.join(got) if got else 'a read behind this'} did not read, so this refusal may not be the game's: ask again"}]}
+        return raw
+    if not got or not raw.get("ok"):
+        return raw
+    return {**raw, "warnings": list(raw.get("warnings") or []) + [
+        {"code": "own_reads_unanswered", "reads": list(got), "is_known_limitation": False,
+         "detail": f"did not read: {', '.join(got)}. Where this reply rests on them, a zero, an empty list, a false or a "
+                   "verdict is not a reading: ask again before you act on it"}]}
+#: How long one reading of the rulers this session holds serves the calls after it.
+HELD_TTL_S = 1.0
+
+
+def _forget_held() -> None:
+    try:
+        _get_state()._held = (None, [])
+    except (ValueError, LookupError, AttributeError):      # no request context (a direct call)
+        pass
+
+
+async def _held_rulers(state: BridgeState, fresh: bool = False) -> list:
+    """The rulers this session holds, for the bridge door: read at most once in HELD_TTL_S, again when `fresh`."""
+    now = _time.monotonic()
+    at, ids = getattr(state, "_held", (None, []))
+    if at is not None and ids and not fresh and now - at < HELD_TTL_S:
+        return ids
+
+    class Raw:
+        pass
+    gw = Raw()
+    gw.state = state
+
+    async def read(action, params):
+        try:
+            return await _send_raw(state, action, params, 5.0)
+        except (TimeoutError, ConnectionError):
+            return {}
+    gw.read = read
+    ids = await redesign.seat_ruler_ids(gw)
+    state._held = (now, ids)
+    return ids
+
+
+async def _ask(state: BridgeState, action: str, params: dict, timeout: float = 15.0) -> Any:
+    """A question of the door's own. One that failed is remembered like a tool's, so the reply that rests on it says so."""
+    try:
+        reply = await _send_raw(state, action, params, timeout)
+    except (TimeoutError, ConnectionError):
+        _note_unread(action, params, None, await _held_rulers(state))
+        raise
+    if not isinstance(reply, dict) or not reply or reply.get("success") is False or reply.get("error") or reply.get("degraded"):
+        _note_unread(action, params, reply, await _held_rulers(state))
+    _note_gaps(action, reply)
+    return reply
+
+
+UNASKED = "what must be known before this is sent did not read, so it was not sent: ask again"
+
+
+async def _asked_first(question) -> str:
+    """What a question of the door's says against a call, UNASKED when it did not come back: the call is then not sent."""
+    try:
+        return await question
+    except (TimeoutError, ConnectionError):
+        return UNASKED
+
+
+def _kept(reply: dict, why: str) -> dict:
+    code = "read_timeout" if why == UNASKED else "not_a_player_action"
+    return {**reply, "error": code, "reason": code, "detail": why}
+
+
 async def _send_and_wait(state: BridgeState, action: str, params: dict,
-                          timeout: float = 15.0) -> dict:
+                         timeout: float = 15.0) -> dict:
+    """THE BRIDGE DOOR: the one way any tool reaches the bridge (parity_reads, "the bridge door"). A call about a
+    ruler this session does not hold is not sent unless its action is listed open, and what comes back about one
+    has lost the hidden values. _send_raw is called here and by the door's own questions only (test_bridge_door.py)."""
+    import parity_reads as _pr
+    if state.mock_mode or _WHOLE_READ.get():
+        return await _send_raw(state, action, params, timeout)
+    if _pr.unprintable(params):
+        return {**_pr.not_sent(action), "error": "invalid_argument", "reason": "invalid_argument", "detail": _pr.UNPRINTABLE_NOTE}
+    if _pr.padded(params):
+        return {**_pr.not_sent(action), "error": "invalid_argument", "reason": "invalid_argument", "detail": _pr.PADDED_NOTE}
+    if _pr.too_long(params):
+        return {**_pr.not_sent(action), "error": "invalid_argument", "reason": "invalid_argument", "detail": _pr.TOO_LONG_NOTE}
+    if _pr.no_such_id(params):
+        return {**_pr.not_sent(action), "error": "invalid_argument", "reason": "invalid_argument", "detail": _pr.NO_SUCH_ID_NOTE}
+    params = _pr.plain_ids(params)
+    if _pr.closed_scheme(params):
+        return _pr.closed_scheme_reply(action)
+    shut = _pr.closed_interaction(params)
+    if shut:
+        return _pr.closed_interaction_reply(action, shut)
+    as_ai = _pr.asked_as_ai(action, params)
+    if as_ai:
+        return {**_pr.not_sent(action), "detail": _pr.ASKED_AS_AI_NOTE.format(name=as_ai)}
+    if action == "send_interaction":
+        import scheme_window
+        unread = scheme_window.send_refused(params)
+        if unread:
+            return {**_pr.not_sent(action), "error": "engine_unreachable", "reason": "scheme_window_unread", "detail": unread}
+    import ai_terms
+    terms = ai_terms.closed_act(action, params)
+    if terms:
+        return {**_pr.not_sent(action), "error": "not_a_player_action", "reason": "not_a_player_action", "detail": terms}
+    if action in ("send_interaction", "query_interaction_check") and \
+            str((params or {}).get("interaction_type") or "").strip().lower() == ai_terms.VICTORY:
+        why = await _asked_first(_victory_on_ai_terms(state, params))
+        if why:
+            return _kept(_pr.not_sent(action), why)
+    if action == "send_interaction" and ai_terms.closed_option((params or {}).get("send_options")):
+        return {**_pr.not_sent(action), "error": "not_a_player_action", "reason": "not_a_player_action", "detail": ai_terms.PROMISE_NOTE}
+    if action in ("send_interaction", "query_interaction_check") and \
+            f"{_pr._bare((params or {}).get('interaction_type'))}_interaction" in ai_terms.STANDING_ACTS:
+        why = await _asked_first(_standing_on_ai_terms(state, params))
+        if why:
+            return _kept(_pr.not_sent(action), why)
+    if action in ("send_interaction", "query_interaction_check") and \
+            f"{_pr._bare((params or {}).get('interaction_type'))}_interaction" == redesign.PAIR_INTERACTION:
+        why = await _asked_first(_lowborn_match(state, params))
+        if why:
+            return _kept(_pr.not_sent(action), why)
+    if action in _pr.BETWEEN_TWO:
+        params = _pr.both_named(action, params, next(iter(await _held_rulers(state)), 0))
+    about = _pr.subjects(action, params)
+    if about and action not in _pr.BINDING:
+        ids = await _held_rulers(state)
+        if not _pr.may_send(action, params, ids) and not _pr.may_send(action, params, await _held_rulers(state, True)):
+            log.warning("bridge door: %s about %s not sent (this session holds %s)", action, about, ids)
+            return _pr.not_sent(action)
+    sent = params
+    if action in _pr.WORLD_FEEDS and _pr.WORLD_FEEDS[action][2]:
+        sent = {**(params or {}), _pr.WORLD_FEEDS[action][2]: _pr.FEED_MAX}      # the seat's rows first, then the limit
+    if action == "search_characters" and (n := _pr.rows_to_ask(params)):
+        sent = {**params, "max_results": n}                      # cut on the shown value, once the rows are here
+    try:
+        reply = await _send_raw(state, action, sent, timeout)
+    except Exception:
+        if _UNREAD.get() is not None:
+            _note_unread(action, params, None, await _held_rulers(state))
+        raise
+    if _UNREAD.get() is not None and isinstance(reply, dict) \
+            and (not reply or reply.get("success") is False or reply.get("error") or reply.get("degraded")):
+        _note_unread(action, params, reply, await _held_rulers(state))
+    _note_gaps(action, reply)
+    import program_text
+    reply = program_text.at_the_door(action, _pr.one_answer(reply))
+    if action in _pr.BINDING:
+        state._held = (None, [])
+        return reply
+    reply = _pr.whole_or_nothing(action, reply)
+    if _pr.needs_seat(action, params, reply):
+        held, lieges = await _held_rulers(state), {}
+        for who in _pr.whose_liege(action, params, held):
+            c = await _ask(state, "query_character", {"character_id": who}, timeout)
+            lieges[who] = c.get("liege_id") if isinstance(c, dict) and not c.get("error") else 0
+        if _pr.lists_all_wars(action, params):
+            wars = [await _ask(state, "get_active_wars", {"character_id": x}, timeout) for x in held]
+            reply = _pr.own_wars(reply, [w.get("war_id") for r in wars if isinstance(r, dict)
+                                         for w in (r.get("wars") or []) if isinstance(w, dict)])
+        reply = _pr.received(action, params, reply, held, lieges)
+    if action in ("query_faction_threat", "query_factions"):
+        reply = await _with_thresholds(state, params, reply)
+    return _pr.without_wire_only(reply)
+
+
+async def _with_thresholds(state: BridgeState, params: Optional[dict], reply: Any) -> Any:
+    """The factions with the power each one's demand needs (faction_threshold.mark). The perk that moves it is read for the
+    seat's own ruler, whose perks he sees; for another it stays open."""
+    import faction_threshold as _ft  # noqa: PLC0415
+    hard = None
+    if _ft.asks_perk(reply):
+        held = await _held_rulers(state)
+        who = (params or {}).get("character_id") or next(iter(held), 0)
+        if who in held:
+            try:
+                hard = _ft.holds_hard_rule(await _ask(state, "query_lifestyle", {"character_id": who}))
+            except (TimeoutError, ConnectionError):
+                hard = None
+    return _ft.mark(reply, hard)
+
+
+async def _victory_on_ai_terms(state: BridgeState, params: dict) -> str:
+    """Why the attacker's victory is not sent, or "": the game's own script says whether our ruler attacks a conqueror
+    below war score 100, who would yield then to an AI attacker and not to a player (ai_terms.VICTORY)."""
+    import ai_terms
+
+    class Raw:
+        @staticmethod
+        async def write(action, p=None):
+            return await _ask(state, action, p or {})
+        read = write
+    me = redesign._as_int(params.get("actor_id")) or next(iter(await _held_rulers(state)), 0)
+    # the send names him as target_id; the check may list him (or several) in candidates
+    listed = params.get("candidates") if isinstance(params.get("candidates"), list) else []
+    him = redesign._as_int(params.get("target_id")) or (redesign._as_int(listed[0]) if listed else 0)
+    if not me or not him:
+        return ai_terms.VICTORY_UNREAD
+    for other in dict.fromkeys(filter(None, map(redesign._as_int, listed))):
+        if other != him and (why := await _victory_on_ai_terms(state, {"actor_id": me, "target_id": other})):
+            return why
+    ask = {"actor_id": me, "target_id": him}
+    sent = await redesign._script_write(Raw, "end_war", ask)
+    if redesign.script_unaddressable(sent):
+        sent = await redesign._script_write(Raw, "end_war", dict(ask, enemy_landless=True))
+    marks = set(sent["marks"])
+    if "CONQUEROR_FOLDS" in marks:
+        return ai_terms.VICTORY_NOTE
+    if "LEADS" in marks:
+        return ""
+    # no answer: the same interaction is a defender's own surrender, which nothing here forbids
+    wars = await _ask(state, "get_active_wars", {"character_id": me})
+    sides = [redesign._as_int(w.get("attacker_id")) for w in ((wars or {}).get("wars") or []) if isinstance(w, dict)
+             and {redesign._as_int(w.get("attacker_id")), redesign._as_int(w.get("defender_id"))} == {me, him}]
+    # no war either reading knows of: nothing to win on any terms, and the game's own check says so
+    return "" if (me not in sides if sides else "NO_WAR" in marks) else ai_terms.VICTORY_UNREAD
+
+
+async def _lowborn_match(state: BridgeState, params: dict) -> str:
+    """Why this marriage is not sent, or "": a ruler we hold would himself marry one of no house (ai_terms.LOWBORN_NOTE)."""
+    import ai_terms
+    held, i = await _held_rulers(state), redesign._as_int
+    pairs = params.get("pairs") if isinstance(params.get("pairs"), list) else [params]
+    for p in pairs:
+        two = [i(p.get("secondary_actor_id")), i(p.get("secondary_recipient_id"))] if isinstance(p, dict) else [0, 0]
+        for him, other in (two, two[::-1]):
+            if him in held and him and other:
+                c = await _ask(state, "query_character", {"character_id": other})
+                if not isinstance(c, dict) or i(c.get("id")) != other:
+                    return ai_terms.LOWBORN_UNREAD
+                if not i(c.get("house_id")) and not i(c.get("dynasty_id")):
+                    return ai_terms.LOWBORN_NOTE if {"house_id", "dynasty_id"} <= c.keys() else ai_terms.LOWBORN_UNREAD
+    return ""
+
+
+async def _standing_on_ai_terms(state: BridgeState, params: dict) -> str:
+    """Why this revocation or arrest is not sent, or "": the game's own script says whether our ruler is one to whom his
+    vassals yield only because its AI runs him (ai_terms.STANDING_ACTS)."""
+    import ai_terms
+
+    class Raw:
+        @staticmethod
+        async def write(action, p=None):
+            return await _ask(state, action, p or {})
+        read = write
+    me = redesign._as_int(params.get("actor_id")) or next(iter(await _held_rulers(state)), 0)
+    marks = set((await redesign._script_write(Raw, "own_standing", {"actor_id": me}))["marks"]) if me else set()
+    if marks & {"CONQUEROR", "KHAN"}:
+        return ai_terms.STANDING_NOTE
+    return "" if "READ" in marks else ai_terms.STANDING_UNREAD
+
+
+async def _send_raw(state: BridgeState, action: str, params: dict,
+                    timeout: float = 15.0) -> dict:
     """Send a bridge action with request_id and wait for the response.
 
     Returns the raw bridge response dict.
     """
     if state.mock_mode:
-        from mock_game_data import get_mock_query_result
-        raw = get_mock_query_result(action, params)
-        if isinstance(raw, str):
-            try:
-                return json.loads(raw)
-            except (json.JSONDecodeError, TypeError):
-                return {"data": raw}
-        return raw if isinstance(raw, dict) else {"data": raw}
+        return {"error": "mock_mode", "detail": "no game behind this state: a test answers for the bridge itself"}
 
     request_id = str(uuid.uuid4())
     msg = {"action": action, "params": params, "request_id": request_id}
@@ -2008,8 +2433,8 @@ async def _action_bridge(state: BridgeState, action: str, params: dict,
             "ticket": getattr(exc, "ticket", None),
             "ack_eta_s": getattr(exc, "ack_eta_s", None),
             "waited_s": waited,
-            "warning": str(exc) or (
-                f"Action sent but bridge did not confirm within {timeout}s."),
+            "warning": ("sent, and not confirmed" + (f" in {waited} s" if waited is not None else "")
+                        + (f" (ticket {exc.ticket})" if getattr(exc, "ticket", None) else "")),
         }
         return out
 
@@ -2027,7 +2452,7 @@ QUERY_REPLY_CAP_ASKED = 32768
 #: before the domain is read; and the domains a dead character's id still answers in full (his profile, his
 #: memories, his dynasty)
 QUERY_CHARACTER_KEYS = ("character_id", "target_id", "actor_id", "character_id_a", "character_id_b")
-QUERY_DEAD_READ_OK = frozenset({"character", "memories", "dynasty"})
+QUERY_DEAD_READ_OK = frozenset({"character", "dynasty"})
 
 
 def fit_reply(reply, cap: int):
@@ -2138,7 +2563,7 @@ async def query(
     verbose: Annotated[bool, Field(description="The bridge's full reply (more fields per row) for "
                                                "characters, wars, council, armies, realm, claims, "
                                                "conquest_targets.")] = False,
-    detail: Annotated[str, Field(description="map_graph: brief drops distances and the live overlay; "
+    detail: Annotated[str, Field(description="map_graph: brief drops the live overlay; "
                                              "conquest_targets: full gives every field per row.",
                                  json_schema_extra={"enum": ["", "brief", "full"]})] = "",
 ) -> dict[str, Any]:
@@ -2201,6 +2626,7 @@ async def query(
         params["detail"] = detail
 
     from tools import resolve_query
+    import parity_reads as _parity_reads
 
     async def one(d: str):
         """(data, errors, refusal): one domain's reply, the rows a composed domain
@@ -2258,6 +2684,11 @@ async def query(
         declined = _declined(reply, action)
         if declined is not None:
             return None, [], declined
+        if d in _parity_reads.PARITY_DOMAINS:
+            # Player parity: only the schemes and hooks a player would see (parity_reads)
+            # (whose rulers the seat holds is read only when a character is named: 0 is the seat's own)
+            reply = _parity_reads.filter_reply(d, reply, redesign._as_int(character_id),
+                                               await redesign.seat_ruler_ids(gw) if character_id else ())
         if d == "character":
             reply = await _reread_pending_name(state, action, bridge_params, reply)
         if d == "marriage_candidates":
@@ -2268,11 +2699,14 @@ async def query(
             async def _read(a, p):
                 return await _query_bridge(state, a, p)
             reply = await redesign.alliance_rows(reply, _read)   # A vassal or liege among them, marked
+        if d == "conquest_targets":
+            reply = await redesign.ask_conquests(gw, reply)     # a war called possible passed the game's own check
         if d == "conquest_targets" and not verbose:
             from tools import compact_conquest_targets
             reply = compact_conquest_targets(reply, max_results, detail)
         if d == "wars":
             reply = redesign.wars_with_totals(reply)
+            await redesign.ask_victory(gw, int(bridge_params.get("character_id") or 0), (reply or {}).get("wars"))
         if d == "council_tasks":
             reply = redesign.council_task_rows(reply, (gw.game() or {}).get("date"))   # the council tasks' targets and dates
         if d == "vassal_loyalty":
@@ -2420,27 +2854,41 @@ async def _query_relative_power(state, character_id: int, target_id: int):
             errors.append(_read_failure("query_alliances(target)", e))
             t = {}
         t = t if isinstance(t, dict) else {}
-        t_str = float(t.get("own_military_strength") or 0)
-        t_callable = float(t.get("total_callable_strength") or t_str)
-        ratio = my_callable / t_callable if t_callable > 0 else float("inf")
-        out.update({"target_id": target_id, "target_strength": t_str,
+        read = isinstance(t.get("own_military_strength"), (int, float)) and _declined(t, "query_alliances") is None
+        if not read:            # a strength that did not read is not a man without soldiers
+            out.update({"target_id": target_id, "target_strength": "unread", "target_callable_strength": "unread",
+                        "offensive_ratio": None})
+            if not errors:
+                errors.append({"code": "read_failed", "read": "query_alliances(target)",
+                               "detail": str(t.get("error") or t.get("reason") or "no strength in the reply")})
+        t_str = float(t.get("own_military_strength") or 0) if read else 0.0
+        t_callable = float(t.get("total_callable_strength") or t_str) if read else 0.0
+        ratio = my_callable / t_callable if t_callable > 0 else None
+        if read and ratio is None:
+            out.update({"target_id": target_id, "target_strength": 0.0, "target_callable_strength": 0.0,
+                        "offensive_ratio": None, "why_no_ratio": "he has no soldiers"})
+        elif read:
+            out.update({"target_id": target_id, "target_strength": t_str,
                     "target_callable_strength": t_callable,
-                    "offensive_ratio": round(ratio, 2),
-                    "offensive_verdict": ("winnable_on_tempo" if ratio >= 1.5
-                                          else "parity_defense_only" if ratio >= 0.9 else "unfavorable")})
+                    "offensive_ratio": round(ratio, 2)})
     try:
         ft = await _query_bridge(state, "query_faction_threat", {"character_id": character_id})
     except Exception as e:                               # noqa: BLE001
         errors.append(_read_failure("query_faction_threat", e))
         ft = {}
     ft = ft if isinstance(ft, dict) else {}
-    import faction_letters as _fl  # noqa: PLC0415 - the one faction power (the game's, threshold 80)
-    largest = max([_fl.faction_power(f) or 0.0 for f in (ft.get("factions") or [])], default=0.0)
+    ft_read = isinstance(ft.get("factions"), list)
+    import faction_letters as _fl  # noqa: PLC0415 - the one faction power (the game's)
+    powers = [_fl.faction_power(f) for f in (ft.get("factions") or [])]
+    ft_read = ft_read and None not in powers and not ft.get("degraded")
+    largest = max([p or 0.0 for p in powers], default=0.0)
     internal = (100.0 / largest) if largest > 0 else float("inf")
-    out.update({"largest_faction_power_pct": largest,
-                "internal_ratio": (round(internal, 2) if internal != float("inf") else None),
-                "internal_safe": internal >= 1.25,
-                "hint": "offensive_ratio>=1.5 means winnable; internal_ratio<1.25 means suspend external wars"})
+    out.update({"largest_faction_power_pct": largest if ft_read else "unread",
+                "internal_ratio": (round(internal, 2) if ft_read and internal != float("inf") else None),
+                **({} if ft_read else {"factions_unread": "your factions did not read"}),
+                "basis": ("offensive_ratio: your soldiers with your allies' over his with his; internal_ratio: your "
+                          "soldiers over your largest faction's, the game's faction power turned round. "
+                          "What power each faction's demand needs: inspect factions, demand_needs_power")})
     return out, errors, None
 
 
@@ -2478,12 +2926,16 @@ async def _discover_targets(state, action: str, actor_id: int,
                 "action": action, "label": plan.get("label"),
                 "target_count": len(available) + len(unavailable),
                 "available": available, "unavailable": unavailable,
+                "covers": redesign.IMPRISON_COVERS,
             })
         if plan["mode"] == "single":
             result = await _query_bridge(state, plan["bridge_action"], plan["params"])
             declined = _declined(result, plan["bridge_action"])
             if declined is not None:
                 return _refused("discover", state, declined)
+            if action == "war":
+                from tools import war_candidates
+                result = war_candidates(result)
             return _ok("discover", state, {"action": action, **(result if isinstance(result, dict) else {"result": result})})
 
         # pool_annotate: enumerate the candidate pool, then annotate each entry.
@@ -2529,115 +2981,12 @@ async def _discover_targets(state, action: str, actor_id: int,
         return _blocked("discover", state, f["code"], f["detail"])
 
 
-async def _discover_decision_why_blocked(state, decision: str, actor_id: int,
-                                         title_id: int) -> dict[str, Any]:
-    """Per-clause structural why-blocked for a SHIELD decision (additive, crash-safe).
-
-    Gathers cheap structural reads (realm, character, and — for the danelaw gate —
-    per-duchy de-jure control of the kingdom's duchies) and runs the pure
-    clause-checker in tools.shield_decision_why_blocked. Never the hanging engine
-    eval. Works PAUSED. Degrades to a partial verdict if any read fails."""
-    from tools import (shield_decision_why_blocked, SHIELD_DECISIONS,
-                       _DANELAW_KINGDOM_KEY)
-    if not decision.endswith("_decision"):
-        decision = decision + "_decision"
-    if decision not in SHIELD_DECISIONS:
-        return _blocked("discover", state, "unknown_subject",
-                        f"decision_why_blocked supports {', '.join(SHIELD_DECISIONS)}; got '{decision}'")
-
-    cid = actor_id or 0
-    try:
-        realm = await _query_bridge(state, "query_realm", {"character_id": cid})
-        character = await _query_bridge(state, "query_character", {"character_id": cid})
-    except Exception as e:                               # noqa: BLE001
-        f = _read_failure("query_realm/query_character", e)
-        return _blocked("discover", state, f["code"], f["detail"])
-    realm = realm if isinstance(realm, dict) else {}
-    character = character if isinstance(character, dict) else {}
-
-    # Enumerate duchy control for the danelaw gate: held DUCHY titles (tier 3)
-    # whose de-jure-above = k_england, each scored by per-duchy de-jure control.
-    # Bounded + every read defensive — a failure degrades to "unmeasured", never raises.
-    duchy_control = None
-    if decision == "negotiate_the_danelaw_decision":
-        # D1 fix: the action is query_title_hierarchy — "query_titles" never
-        # existed in the bridge (invented in 2691c3a; hung paused callers and
-        # the error dict was consumed as an empty title list).
-        try:
-            titles = await _query_bridge(state, "query_title_hierarchy",
-                                         {"character_id": cid})
-        except (ConnectionError, TimeoutError) as e:
-            titles = {"error": f"bridge_unreachable: {e}"}
-        held = titles.get("held_titles") if isinstance(titles, dict) else None
-        if not redesign.hierarchy_was_read(titles, realm):
-            # D1-B: never fabricate a confident empty verdict from a failed
-            # read — report the gate as unmeasured, loudly. The bridge
-            # answers a clamp or a skipped lookup as an error (title_count_clamped,
-            # title_lookup_failed); the second check stays as the second line: an
-            # empty list while query_realm counts held titles is not "holds none"
-            # (redesign.hierarchy_was_read).
-            reason = (titles.get("error")
-                      or ("no held_titles in the reply" if not isinstance(held, list)
-                          else "held_titles empty while query_realm counts held titles (clamped)")
-                      if isinstance(titles, dict)
-                      else f"unexpected_reply:{type(titles).__name__}")
-            log.warning("duchy-control read failed (%s) — reporting unmeasured",
-                        reason)
-            # duchy_control=None routes to the shield's existing UNMEASURED
-            # clause (a hint, not a false fail) instead of a confident empty.
-            verdict = shield_decision_why_blocked(
-                decision, realm=realm, character=character, duchy_control=None)
-            return _ok("discover", state, verdict)
-        # Read by the keys emit_title_info writes (query_handlers.cpp:
-        # `key` :2910, `tier` :2935, `de_jure_parent_key` :2964; the list is
-        # `held_titles` :3046). The reader does not take "titles", "title_key" and
-        # "de_jure_kingdom", none of which the bridge writes, so the kingdom
-        # filter never ran and every held duchy anywhere counted toward k_england.
-        # A held duchy whose de-jure parent did not read back, or whose meter read
-        # failed, is UNMEASURED: it is neither counted nor dropped.
-        complete, candidates, unmeasured = [], [], []
-        for t in held[:40]:
-            if not isinstance(t, dict):
-                continue
-            key = t.get("key")
-            key = key if isinstance(key, str) else ""
-            tier = t.get("tier")
-            if tier != 3:          # the emitter derives tier from a d_ key itself
-                continue
-            row = {"title_id": t.get("title_id"), "key": key or None}
-            parent = t.get("de_jure_parent_key")
-            if not key or not isinstance(parent, str) or not parent:
-                row["unmeasured"] = ("no title key" if not key
-                                     else "no de_jure_parent_key: the duchy's kingdom did not read back")
-                unmeasured.append(row)
-                continue
-            if parent != _DANELAW_KINGDOM_KEY:
-                continue
-            try:
-                prog = await _query_bridge(state, "query_dejure_progress",
-                                           {"character_id": cid, "title_key": key})
-            except (ConnectionError, TimeoutError) as e:
-                prog = {"error": f"bridge_unreachable: {e}"}
-            if not isinstance(prog, dict):
-                prog = {"error": f"unexpected_reply:{type(prog).__name__}"}
-            held_c, total_c = prog.get("held"), prog.get("total")
-            if prog.get("error") or not isinstance(held_c, int) \
-                    or not isinstance(total_c, int) or total_c <= 0:
-                row["unmeasured"] = ("query_dejure_progress: "
-                                     + str(prog.get("error") or "no held/total"))
-                unmeasured.append(row)
-                continue
-            row["held"] = held_c; row["total"] = total_c
-            (complete if held_c >= total_c else candidates).append(row)
-        duchy_control = {"complete_duchies": complete, "candidate_duchies": candidates,
-                         "unmeasured_duchies": unmeasured}
-
-    verdict = shield_decision_why_blocked(
-        decision, realm=realm, character=character, duchy_control=duchy_control)
-    return _ok("discover", state, verdict)
+#: What stands on the two lists of names, said beside them.
+NAMES_LISTED = {"decisions": "the decisions this toolkit has a call for; whether the game shows you one now: what='decisions_annotated'",
+                "interactions": "the interactions this toolkit sends; whether one holds now: what='acceptance'"}
 
 
-@mcp.tool(description=_TT.DISCOVER + (_TT.DISCOVER_NOTES if _NOTES.enabled else ""))
+@mcp.tool(description=_TT.DISCOVER + (_TT.DISCOVER_NOTES if _NOTES.enabled else "") + _TT.discover_schemes(_reopened.schemes()))
 async def discover(
     what: Annotated[str, Field(description="What to check or list.",
                                json_schema_extra={"enum": [w for w in DISCOVER_WHATS
@@ -2653,7 +3002,8 @@ async def discover(
                                             "(informational).")] = "",
     action: Annotated[str, Field(description="targets: the action.",
                                  json_schema_extra={"enum": [""] + sorted(_TT.T.TARGETS_ACTIONS)})] = "",
-    title_id: Annotated[int | str, Field(description="targets with action=claim: the title.")] = 0,
+    title_id: Annotated[int | str, Field(description="targets with action=claim: the title; acceptance: "
+                                                          "the title the interaction is about.")] = 0,
     building: Annotated[str, Field(description="construction_check: the building key.")] = "",
     location_id: Annotated[int | str, Field(description="construction_check: the holding's barony or "
                                                         "county.")] = 0,
@@ -2662,9 +3012,7 @@ async def discover(
     max_results: Annotated[int, Field(description="scheme_targets: stop at this many valid.")] = 0,
     character_id: Annotated[int, Field(description="decisions, decisions_annotated, valid_decisions, "
                                                    "scheme_targets: the character (0 = yours).")] = 0,
-    decision_type: Annotated[str, Field(description="decision_why_blocked: the two it models.",
-                                        json_schema_extra={"enum": [""] + [x for d in _TT.T.SHIELD_DECISIONS
-                                                                          for x in (d, d.removesuffix("_decision"))]})] = "",
+    decision_type: Annotated[str, Field(description="decision_why_blocked: the decision's key.")] = "",
     decisions: Annotated[list, Field(description="decisions_annotated, valid_decisions: keys to "
                                                  "evaluate; decisions: name fragments.")] = None,
     scheme: Annotated[str, Field(description="scheme_targets: the scheme key (from scheme_types).")] = "",
@@ -2721,20 +3069,15 @@ async def discover(
                         "each row with its do_call",
                         fix={"tool": "do", "args": {"action_class": door}})
 
-    # Legibility (re/findings/re_shield_robustness.md (D)): per-clause pass/fail for
-    # the SHIELD decisions (negotiate_the_danelaw / found_kingdom) from CHEAP
-    # STRUCTURAL READS — the SAFE alternative to the hanging engine eval
-    # (decisions_annotated). Pure reads → works PAUSED; additive; crash-safe.
     if what == "decision_why_blocked":
-        return await _discover_decision_why_blocked(
-            state, decision_type or interaction_type or "negotiate_the_danelaw_decision",
-            actor_id or character_id, title_id)
+        # One decision put to the game, answered as the send and do(action_class='decisions') answer it
+        return await redesign.decision_why_impl(gw, decision_type, actor_id or character_id)
 
     if what == "acceptance":
         # `interaction` is taken as the same key (the live walk sent it and
         # was answered interaction_not_found under ok true); the send's own checks.
         return await redesign.acceptance_impl(gw, interaction_type or interaction, target_id,
-                                              actor_id or character_id)
+                                              actor_id or character_id, title_id=title_id or 0)
     if what == "war_targets":
         # Each row judged by the same casus-belli read cbs uses.
         return _fit.sent(await redesign.war_targets_impl(gw, actor_id or character_id), "discover", {"what": what})
@@ -2803,15 +3146,34 @@ async def discover(
         rows, refused = redesign.decision_eval_rows(result, decisions)
         if refused is not None:
             return _refused("discover", state, refused)
-        result = dict(result, decisions=rows)
+        import ai_terms
+        import event_prices
+
+        def _said(r):
+            name = r.get("id") or r.get("name")
+            if shut := ai_terms.closed_decision(name):
+                return {**r, "available": False, "blocked": shut}
+            if r.get("shown") is False:
+                return {**r, "blocked": "the game does not show it to you now"}
+            if r.get("available") is True and (unasked := event_prices.decision_unasked(name)):
+                return {**r, "available": None, "not_checked": unasked}
+            return r
+        result = dict(result, decisions=[_said(r) for r in rows])
     if what in ("decisions", "interactions") and isinstance(result, dict):
-        # 428 decisions were 28 KB live. Names only, filtered by the
+        # 428 decisions were 28 KB live (1.21.2 has 594). Names only, filtered by the
         # fragments in `decisions`, capped (redesign.NAME_LIST_CAP), the rest counted.
         key = "decisions" if what == "decisions" else "interactions"
         rows = [r.get("name") or r.get("type") for r in (result.get(key) or []) if isinstance(r, dict)]
-        names, more = redesign.filter_names([n for n in rows if isinstance(n, str)], decisions)
+        import ai_terms
+        rows = [n for n in rows if isinstance(n, str)]
+        # a name on the list is one a call here takes: none the toolkit closes, none only the game's own hands use
+        opened = [n for n in rows if not ai_terms.closed_decision(n)] if what == "decisions" else \
+            [n for n in rows if n in redesign._pr_open_interactions()]
+        names, more = redesign.filter_names(opened, decisions)
+        if what == "decisions":
+            redesign._seat_events.DECISIONS_NAMED.update(names)
         result = {k: v for k, v in result.items() if k not in (key, "count", "request_id")}
-        result.update({key: names, "count": len(rows)})
+        result.update({key: names, "count": len(opened), "lists": NAMES_LISTED[key]})
         if more:
             result["truncated"] = more
     shaped = shape_discover_response(resolver_params, result)
@@ -2941,7 +3303,7 @@ async def _attach_pushed(gw, env: dict[str, Any], facts: dict) -> dict[str, Any]
         except Exception as exc:                                # noqa: BLE001
             vassal_realms = {}
             unread = {"code": _pw.W_VASSAL_REALMS_UNREAD, "unread": len(vids), "of": len(vids),
-                      "vassal_ids": list(vids), "detail": f"{type(exc).__name__}: {exc}"}
+                      "vassal_ids": list(vids), "detail": f"the read failed ({type(exc).__name__})"}
         _PUSH_CACHE.update(key=key, vassal_realms=vassal_realms, unread=unread)
     if unread:
         env.setdefault("warnings", []).append(dict(unread))
@@ -2964,7 +3326,7 @@ async def _attach_goal(gw, env: dict[str, Any]) -> dict[str, Any]:
         goal = await _goal_block.goal_block(gw, actor_id=actor.get("id"),
                                             game_date=gw.game().get("date"))
     except Exception as exc:                                    # noqa: BLE001
-        goal = {"state": "unread", "detail": f"{type(exc).__name__}: {exc}"}
+        goal = {"state": "unread", "detail": f"the read failed ({type(exc).__name__})"}
     env["result"] = {"goal": goal, **{k: v for k, v in env["result"].items() if k != "goal"}}
     return env
 
@@ -2990,7 +3352,7 @@ async def _deliver_inbox(gw, env: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:                                    # noqa: BLE001
         env.setdefault("warnings", []).append(
             {"code": _channel.W_UNREAD,
-             "detail": f"the channel ledger could not be read: {type(exc).__name__}: {exc}"})
+             "detail": f"the channel ledger could not be read ({_CHANNEL.seat_refusal() or type(exc).__name__})"})
     return env
 
 
@@ -3020,12 +3382,9 @@ async def plan_war(character_id: Annotated[int, Field(description="The aggressor
                    goal_scoped: Annotated[bool, Field(description="true: claims, duchies you partly hold "
                                                                   "and toward; false adds every bordering "
                                                                   "duchy.")] = True,
-                   ally_free_only: Annotated[bool, Field(description="Leave out targets whose allies you "
-                                                                     "would fight.")] = True,
-                   exclude_straddling: Annotated[bool, Field(description="Leave out every row while a war "
-                                                                         "would run across your "
-                                                                         "succession.")] = True,
-                   max_results: Annotated[int, Field(description="Top rows by score.")] = 8,
+                   ally_free_only: Annotated[bool, Field(description="true leaves out targets who have an ally "
+                                                                     "(left_out_for_allies counts them).")] = False,
+                   max_results: Annotated[int, Field(description="The first rows of the order the tool states.")] = 8,
                    toward: Annotated[str, Field(description="A de-jure title key to conquer toward "
                                                             "(e.g. k_scotland).")] = "") -> dict[str, Any]:
     err = await _ensure_connected(_get_state(), "plan_war")
@@ -3033,7 +3392,7 @@ async def plan_war(character_id: Annotated[int, Field(description="The aggressor
         return err
     env = await redesign.plan_war_impl(await _gateway_now(), character_id=character_id,
                                        goal_scoped=goal_scoped, ally_free_only=ally_free_only,
-                                       exclude_straddling=exclude_straddling, max_results=max_results,
+                                       max_results=max_results,
                                        toward=toward)
     return _fit.sent(withhold_refused_offers(env, character_id, _REFUSALS), "plan_war")
 
@@ -3060,7 +3419,7 @@ def withhold_refused_offers(env: Any, character_id: int, memo: "refusal_memo.Mem
         moved.append({**{k: row.get(k) for k in ("declare_args", "target_name", "title") if k in row},
                       "blocked": redesign.why_blocked(
                           refusal_memo.GATE_REFUSED_UNCHANGED,
-                          summary=f"the game refused this declaration on {earlier['game_date']} ({gate}); "
+                          summary=f"this declaration was refused on {earlier['game_date']} ({gate}); "
                                   "it is offered again after a game day or a write of yours"),
                       "repeat_of": {"game_date": earlier["game_date"], "gate": gate}})
     if moved:
@@ -3079,9 +3438,7 @@ async def declare_war(character_id: Annotated[int, Field(description="The aggres
                                                                           "title fought for (key or id).")] = 0,
                       claimant_id: Annotated[Optional[int], Field(description="A claim casus belli's "
                                                                               "claimant; null or 0 = "
-                                                                              "none.")] = 0,
-                      confirm_straddle: Annotated[bool, Field(description="Required true for a war across "
-                                                                          "your succession.")] = False
+                                                                              "none.")] = 0
                       ) -> dict[str, Any]:
     err = await _ensure_connected(_get_state(), "declare_war")
     if err:
@@ -3095,9 +3452,8 @@ async def declare_war(character_id: Annotated[int, Field(description="The aggres
         return again                        # Refused at this tick, nothing changed; not sent
     env = await redesign.declare_war_impl(gw, character_id=character_id,
                                           declare_args=declare_args, target_id=target_id,
-                                          cb=cb, cb_title_id=cb_title_id, claimant_id=claimant_id or 0,
-                                          confirm_straddle=confirm_straddle)
-    _REFUSALS.note(key, env, env.get("game") if isinstance(env, dict) else None)
+                                          cb=cb, cb_title_id=cb_title_id, claimant_id=claimant_id or 0)
+    _remember(key, env)
     return env
 
 
@@ -3116,12 +3472,11 @@ async def succession_plan(character_id: Annotated[int, Field(description="The ru
 async def set_phase(
     phase: Annotated[
         Optional[str],
-        Field(description=_TT.phase_meanings(),
-              json_schema_extra={"enum": list(redesign.PHASES) + [None]}),
+        Field(description="Leave it out: there are no named postures, and a name is refused."),
     ] = None,
     character_id: Annotated[int, Field(description="The ruler (0 = your primary).")] = 0,
-    overrides: Annotated[dict, Field(description="{axis: integer} written over the phase's genome; an "
-                                                 "unknown axis or a value out of range is refused.")] = None
+    overrides: Annotated[dict, Field(description="{axis: integer}, each value your own; an unknown axis or a "
+                                                 "value out of range is refused. Omit to read.")] = None
 ) -> dict[str, Any]:
     err = await _ensure_connected(_get_state(), "set_phase")
     if err:
@@ -3166,7 +3521,7 @@ async def do(
     env = await redesign.do_impl(gw, intent=intent, action_class=action_class,
                                  candidates=candidates, character_id=character_id, args=args)
     if key is not None:
-        _REFUSALS.note(key, env, env.get("game") if isinstance(env, dict) else None)
+        _remember(key, env)
     # A listing's reply is cut to the cap (a write's reply is sent whole)
     return _fit.sent(env, "do", {"action_class": action_class, "intent": intent})
 
@@ -3210,7 +3565,7 @@ async def cbs(target_id: Annotated[int, Field(description="The defender: an inde
                                             include_invalid=include_invalid), "cbs")
 
 
-@mcp.tool(description=_TT.session_text(redesign.clock_owned_by_env()))
+@mcp.tool(description=_TT.session_text(redesign.clock_owned_by_env(), redesign.switches_closed()))
 async def session(
     action: Annotated[
         str,
@@ -3284,8 +3639,8 @@ async def msg_send(to: str, text: str) -> dict[str, Any]:
     game = gw.game()
     # The cycle comes from the episode's authority (channel.send_cycle: in a
     # cell, the schedule over the bridge's date at this call), never from this
-    # process's counter, which a resumed session starts at 0 (seat-review
-    # problem 3). An authority that cannot answer is a refusal, not cycle 0.
+    # process's counter, which a resumed session starts at 0 (as a
+    # recorded session showed). An authority that cannot answer is a refusal, not cycle 0.
     cycle, why = _channel.send_cycle(os.environ, game.get("date"), _SEAT.cycles)
     if cycle is None:
         return _blocked("msg_send", state, _channel.R_CYCLE_UNKNOWN,
@@ -3538,7 +3893,8 @@ def _shape_registered_schemas() -> None:
     """The served schemas, after every tool is registered. The titles go; and
     with CK3_CLOCK_OWNER=env (redesign.clock_owned_by_env) session lists no clock
     action and no clock argument (a call with one is refused unknown_argument, an
-    action refused clock_owned_by_env)."""
+    action refused clock_owned_by_env). With CK3_SWITCHES=closed (redesign.switches_closed)
+    session lists none of the toolkit's own switches, refused the same way (closed_by_run)."""
     for t in mcp._tool_manager.list_tools():
         _strip_titles(t.parameters)
         fn = globals().get(t.name)
@@ -3550,6 +3906,13 @@ def _shape_registered_schemas() -> None:
                                    if a not in redesign.SESSION_CLOCK_ACTIONS]
         for k in ("speed", "seconds", "game_days"):
             props.pop(k, None)
+    if redesign.switches_closed():
+        props = mcp._tool_manager.get_tool("session").parameters["properties"]
+        props["action"]["enum"] = [a for a in props["action"]["enum"]
+                                   if a not in redesign.SESSION_SWITCH_ACTIONS]
+        for k in redesign.SESSION_SWITCH_ARGS:
+            props.pop(k, None)
+        props["character_id"]["description"] = "control (required)."
 
 
 _shape_registered_schemas()
@@ -3642,7 +4005,7 @@ def _write_tool_surface_record() -> None:
         import datetime as _dt
         import hashlib as _hl
         doc = {
-            "criterion": "ck-jpej",
+            "criterion": "tool_surface",
             "written_utc": _dt.datetime.now(_dt.timezone.utc).strftime(
                 "%Y-%m-%dT%H:%M:%SZ"),
             "arm": (os.environ.get("CK3_EPISODE_ARM") or "").strip().lower(),
@@ -3705,8 +4068,9 @@ def _install_exit_signals() -> None:
     import threading
     if not os.environ.get(RELEASE_ON_EXIT_ENV) or threading.current_thread() is not threading.main_thread():
         return
-    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(sig, _on_exit_signal)
+    for name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        if hasattr(signal, name):                  # Windows has no SIGHUP
+            signal.signal(getattr(signal, name), _on_exit_signal)
 
 
 def _arm_exit_signals(state: "BridgeState") -> None:
@@ -3760,7 +4124,7 @@ def _record_session_at_handshake(client) -> None:
             pth = os.path.expanduser(out)
             tmp = f"{pth}.{os.getpid()}.tmp"
             try:
-                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(json.dumps(rec) + "\n")
                 os.replace(tmp, pth)
@@ -3795,7 +4159,7 @@ def _record_prebind(prebind: Optional[dict]) -> None:
         rec["prebind_wait"] = dict(prebind["wait"])
     tmp = f"{pth}.{os.getpid()}.tmp"
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(rec) + "\n")
         os.replace(tmp, pth)
@@ -3892,8 +4256,8 @@ if __name__ == "__main__":
     import os
 
     # Add file-based debug logging
-    _log_path = os.path.join(os.environ.get('HOME', '/tmp'), '.ck3-mcp-debug.log')
-    _debug_fh = logging.FileHandler(_log_path)
+    _log_path = os.path.join(os.environ.get('HOME') or os.path.expanduser('~'), '.ck3-mcp-debug.log')
+    _debug_fh = logging.FileHandler(_log_path, encoding='utf-8')
     _debug_fh.setLevel(logging.DEBUG)
     _debug_fh.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(name)s: %(message)s'))
     logging.getLogger('ck3-mcp').addHandler(_debug_fh)

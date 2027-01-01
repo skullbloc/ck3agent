@@ -101,7 +101,7 @@ def test_no_values_reads_the_personality(bridge, kw):
     assert env["ok"] is True and env["tool"] == "steer" and env["blocked"] is None
     assert env["result"] == {"personality": {"character_id": ME, "boldness": 40}}
     assert [a for p, a, q in bridge.sent if a != "query_character"
-            and a != "get_controlled_roster"] == ["get_ai_personality"]
+            and a not in ("get_controlled_roster", "get_bridge_state")] == ["get_ai_personality"]  # parity: whose rulers
     assert ("query", "get_ai_personality", {"character_id": ME}) in bridge.sent
     assert env["actor"]["id"] == ME
     assert "verdict" not in env, "a read has no verdict"
@@ -155,7 +155,7 @@ def test_a_write_the_bridge_did_not_confirm_is_pending_with_its_read(bridge):
     assert env["pending"]["drains_when"] == "next_pass"
     assert env["pending"]["verify_with"] == "steer()"
     # and when the read shows it, it is applied
-    bridge.replies["get_ai_personality"] = {"personality": {"boldness": 10}}
+    bridge.replies["get_ai_personality"] = {"personality": {"boldness": 10, "greed": R.GREED_MAX}}
     assert run(ms.steer(character_id=ME, personality={"boldness": 10}))["verdict"] == "applied"
 
 
@@ -198,7 +198,7 @@ def test_a_bad_axis_is_refused_and_nothing_is_written(bridge, personality, needl
 @pytest.mark.parametrize("value", [R.AXIS_MIN, R.AXIS_MAX, 0])
 def test_control_the_range_ends_are_written(bridge, value):
     _seat(bridge)
-    bridge.replies["set_ai_personality"] = {"success": True, "personality": {"energy": value}}
+    bridge.replies["set_ai_personality"] = {"success": True, "personality": {"energy": value, "greed": R.GREED_MAX}}
     env = run(ms.steer(character_id=ME, personality={"energy": value}))
     assert env["ok"] is True and env["verdict"] == "applied", env
 
@@ -266,7 +266,7 @@ def _python_axis_tables(roots):
                     names = {e.value for e in node.elts
                              if isinstance(e, ast.Constant) and isinstance(e.value, str)}
                     if axes <= names:
-                        found.append((str(path.relative_to(ROOT)), node.lineno))
+                        found.append((path.relative_to(ROOT).as_posix(), node.lineno))
     return found
 
 
@@ -304,9 +304,8 @@ def test_the_range_mirrors_the_bridge_rejection():
         "the out-of-range rejection no longer reads the header's range: re-read it"
 
 
-def test_every_phase_genome_uses_only_the_axes():
-    for phase, genome in R.PHASE_GENOME.items():
-        assert set(genome) <= set(R.AXES), phase
+def test_there_is_no_table_of_named_postures():
+    assert not {"PHASE_GENOME", "PHASES", "phase_of_genome"} & set(vars(R))
 
 
 def test_the_description_names_every_axis_and_no_toggle():

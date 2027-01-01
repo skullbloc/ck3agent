@@ -38,8 +38,10 @@ import news  # noqa: E402
 import redesign as R  # noqa: E402
 import reply_fit  # noqa: E402
 import seat_events as SE  # noqa: E402
+import shown as SH  # noqa: E402
 from test_ireland_walk_replies import Gw  # noqa: E402
-from test_seat_events import Table, TGw, actor  # noqa: E402
+from test_seat_events import TGw, actor  # noqa: E402
+from test_event_rule_attacker import EventTable, sets, told  # noqa: E402
 
 MURCHAD, BRIAN = 31762, 36303
 
@@ -171,44 +173,46 @@ def run(c):
 
 # ── 1: an else the event does not have ──────────────────────────────────────────────────────────────────────────────
 
-def test_1_RED_an_else_that_names_no_option_is_refused_with_the_free_one(game):
-    gw = TGw(Table())
-    env = run(SE.do_event_rule(gw, {"op": "set", "event": "ask_letter.0002", "answer": "pay_if", "currency": "gold",
-                                    "amount": 400, "else": "decline"}, 0, actor()))
-    assert env["ok"] is False and env["blocked"]["raw_reason"] == "bad_else_option_key", env
-    assert gw.writes == []
-    assert env["result"]["instead"]["args"]["args"]["else"] == "ask_letter.0001.b"
-    assert "the game's AI would pick instead" in env["blocked"]["summary"]
+PAY = {"op": "set", "event": "ask_letter.0002", "answer": "pay_if", "currency": "gold", "amount": 400}
+
+
+def test_1_an_else_that_names_no_option_shown_is_not_taken(game):
+    gw = TGw(EventTable())
+    env = run(SE.do_event_rule(gw, dict(PAY, **{"else": "decline"}), 0, actor()))
+    # not come: refused by the form of the call, as any name is
+    assert env["blocked"]["summary"] == SE.NAMES_AN_OPTION and "ask_letter.0001.b" not in json.dumps(env)
+    told("ask_letter.0002", me=actor()["id"])
+    env = run(SE.do_event_rule(gw, dict(PAY, **{"else": "decline"}), 0, actor()))
+    assert env["ok"] is False and env["blocked"]["raw_reason"] == "option_not_shown" and not sets(gw.table), env
 
 
 def test_1_an_else_of_the_event_still_sets(game):
-    gw = TGw(Table())
-    env = run(SE.do_event_rule(gw, {"op": "set", "event": "ask_letter.0002", "answer": "pay_if", "currency": "gold",
-                                    "amount": 400, "else": "ask_letter.0001.b"}, 0, actor()))
+    gw = TGw(EventTable())
+    told("ask_letter.0002", me=actor()["id"])
+    env = run(SE.do_event_rule(gw, dict(PAY, option="ask_letter.0002.a", **{"else": "ask_letter.0001.b"}), 0, actor()))
     assert env["verdict"] == "applied", env
-    assert gw.writes[0][1]["else"] == "ask_letter.0001.b"
+    assert sets(gw.table)[0]["else"] == "ask_letter.0001.b"
 
 
-def test_1_an_else_that_pays_gold_is_still_refused_with_the_free_one(game):
-    gw = TGw(Table())
-    env = run(SE.do_event_rule(gw, {"op": "set", "event": "ask_letter.0002", "answer": "pay_if", "currency": "gold",
-                                    "amount": 75, "option": "ask_letter.0002.a", "else": "ask_letter.0002.b"},
-                               0, actor()))
-    assert env["blocked"]["raw_reason"] == "else_pays_gold" and gw.writes == []
-    assert env["result"]["instead"]["args"]["args"]["else"] == "ask_letter.0001.b"
+def test_1_an_else_that_pays_gold_is_refused_once_the_event_was_met(game):
+    """Before, a refusal of its own would tell that the option takes gold."""
+    a = dict(PAY, amount=75, option="ask_letter.0001.b", **{"else": "ask_letter.0002.b"})
+    gw = TGw(EventTable())
+    env = run(SE.do_event_rule(gw, a, 0, actor()))
+    assert env["blocked"]["raw_reason"] == "names_an_option" and "gold too" not in json.dumps(env)
+    told("ask_letter.0002", me=actor()["id"])
+    env = run(SE.do_event_rule(gw, a, 0, actor()))
+    assert env["blocked"]["raw_reason"] == "else_pays_gold" and not sets(gw.table)
 
 
 # ── 2: a decision that pays gold through its on_action ──────────────────────────────────────────────────────────────
 
-def test_2_RED_a_decision_whose_on_action_event_takes_gold_is_not_free(game):
-    p = EP.decision_price("stress_loss_testy_decision", monthly_income=4.28)
-    assert not p.get("free"), p
-    (fired,) = p["fires"]
-    assert fired["event"] == "coping_test.0001" and fired["on_action"] == "stress_loss_testy"
-    assert p["gold"] == -50.0 and "6 months of income, at least 50" in p["gold_basis"]
+def test_2_a_decision_shows_the_price_its_window_names_and_no_event_that_follows(game):
     row = {"what": "decision", "key": "stress_loss_testy_decision"}
     SE.decision_row_price(row, {"monthly_income": 4.28})
-    assert row["price"]["gold"] == -50.0 and "free" not in json.dumps(row)
+    # show_as_tooltip: the window names the gold; the on_action and its event are not named
+    assert [e["effect"] for e in row["effects_shown"]] == ["remove_short_term_gold"]
+    assert row["price"] == SH.NO_PRICE and "coping_test" not in json.dumps(row) and "on_action" not in json.dumps(row)
 
 
 def test_2_the_gold_scale_by_income_and_its_floor(game):
@@ -222,53 +226,56 @@ def test_2_the_gold_scale_by_income_and_its_floor(game):
 def test_2_the_spending_preset_drops_both_stress_reliefs_that_pay_gold():
     assert {"stress_loss_improvident_decision", "stress_loss_profligate_decision"} <= set(SE.SPENDING_DECISION_KEYS)
     assert len(SE.SPENDING_DECISION_KEYS) <= SE.DECISION_KEYS_MAX
-    assert "the stress relief that pays nothing still passes" in SE.SPENDING_DECISIONS
+    # that the server adds some is said; which, or why, is not
+    assert "of its own" in SE.SPENDING_DECISIONS and not any(k in SE.SPENDING_DECISIONS for k in SE.SPENDING_DECISION_KEYS)
 
 
 # ── 3: the family guard ─────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_3_RED_a_family_rule_guards_each_event_whose_options_take_gold(game):
-    gw = TGw(Table())
+    gw = TGw(EventTable())
     env = run(SE.do_event_rule(gw, {"op": "set", "event": "stress_threshold.*", "answer": "decline"}, 0, actor()))
     assert env["verdict"] == "applied", env
-    sets = [p for a, p in gw.writes if a == "set_event_rule" and p.get("op") == "set"]
-    # 9002 has no option taking gold: no rule; 9001: the free option the AI weighs highest, else the opt-out
-    assert sets == [{"character_id": SE._R()._as_int(actor()["id"]), "op": "set", "event": "stress_threshold.9001",
-                     "answer": "option", "option": "stress_threshold.9001.journaller.gain",
-                     "else": "stress_threshold.9001.endure"}]
+    # 9002 has no option taking gold: no rule; 9001: the first two free options in the window's order,
+    # whatever the AI weighs (it weighs the third highest)
+    assert sets(gw.table) == [{"event": "stress_threshold.9001",
+                               "answer": "option", "option_index": 0,        # its name is written in blocks: by its place
+                               "else": "stress_threshold.9001.journaller.gain"}]
     res = env["result"]
-    assert res["family"] == "stress_threshold.*" and res["events_in_files"] == 2 and res["no_gold_option"] == 1
-    assert res["guarded"][0]["takes_gold"] == ["stress_threshold.9001.improvident.gain"]
-    assert res["guarded"][0]["read_back"] is True
+    # the reply names the family and no event of it: which events there are is not told
+    assert res["event"] == "stress_threshold.*" and res["does"] == SH.POLICY_DOES["decline"]
+    assert "stress_threshold.9001" not in json.dumps(res) and "stress_threshold.9002" not in json.dumps(res)
 
 
-def test_3_a_rule_of_yours_is_kept_and_a_full_table_refuses_whole(game):
-    t = Table()
-    t.watched = True
-    t.rules = [{"event": "stress_threshold.9001", "answer": "option", "option": "stress_threshold.9001.endure"}]
-    gw = TGw(t)
-    env = run(SE.do_event_rule(gw, {"op": "set", "event": "stress_threshold.*", "answer": "decline"}, 0, actor()))
-    assert env["result"]["kept_yours"] == ["stress_threshold.9001"] and gw.writes == []
-    t.rules = [{"event": f"other.{i}", "answer": "decline"} for i in range(SE.RULES_MAX)]
-    env = run(SE.do_event_rule(TGw(t), {"op": "set", "event": "stress_threshold.*", "answer": "decline"}, 0,
-                               actor()))
-    assert env["ok"] is False and env["blocked"]["raw_reason"] == "too_many_rules"
-
-
-def test_3_a_family_rule_takes_decline_only_and_clears_its_own(game):
-    env = run(SE.do_event_rule(TGw(Table()), {"op": "set", "event": "stress_threshold.*", "answer": "option",
-                                              "option": "x"}, 0, actor()))
-    assert env["ok"] is False and env["blocked"]["raw_reason"] == "family_answer"
-    t = Table()
-    gw = TGw(t)
+def test_3_a_rule_of_yours_on_one_event_stands_before_the_familys(game):
+    gw = TGw(EventTable())
+    me = actor()["id"]
+    told("stress_threshold.9001", me=me)
+    env = run(SE.do_event_rule(gw, {"op": "set", "event": "stress_threshold.9001", "answer": "option",
+                                    "option": "stress_threshold.9001.endure"}, 0, actor()))
+    assert env["verdict"] == "applied", env
     run(SE.do_event_rule(gw, {"op": "set", "event": "stress_threshold.*", "answer": "decline"}, 0, actor()))
+    assert [r["option"] for r in gw.table.rules] == ["stress_threshold.9001.endure"]
+    # cleared, the family's rule answers the event again
+    run(SE.do_event_rule(gw, {"op": "clear", "event": "stress_threshold.9001"}, 0, actor()))
+    assert [r["option_index"] for r in gw.table.rules] == [0] and "option" not in gw.table.rules[0]
+
+
+def test_3_a_family_rule_takes_general_words_only_and_clears_its_own(game):
+    gw = TGw(EventTable())
+    env = run(SE.do_event_rule(gw, {"op": "set", "event": "stress_threshold.*", "answer": "option", "option": "x"}, 0, actor()))
+    assert env["ok"] is False and env["blocked"]["raw_reason"] == "names_an_option"
+    run(SE.do_event_rule(gw, {"op": "set", "event": "stress_threshold.*", "answer": "decline"}, 0, actor()))
+    assert gw.table.rules
     env = run(SE.do_event_rule(gw, {"op": "clear", "event": "stress_threshold.*"}, 0, actor()))
-    assert env["result"]["cleared"] == [{"event": "stress_threshold.9001", "cleared": True}] and t.rules == []
+    assert env["result"]["cleared"] == "stress_threshold.*" and env["result"]["rules"] == [] and gw.table.rules == []
 
 
-def test_3_the_spending_preset_names_the_guard():
-    assert SE.SPENDING_EVENTS_ROW["guard"]["args"]["args"] == {"op": "set", "event": "stress_threshold.*",
-                                                                "answer": "decline"}
+def test_3_the_spending_preset_says_how_a_family_is_guarded_and_names_none():
+    """Naming one family would tell that its events, not met yet, take gold."""
+    row = SE.SPENDING_EVENTS_ROW
+    assert 'event="<family>.*" with answer=decline' in row["not_covered"] and row["guard_does"] == SE.FAMILY_RULE
+    assert "stress" not in str(row)
 
 
 # ── 4: the call offered after a pick that paid gold ────────────────────────────────────────────────────────────────
@@ -295,12 +302,12 @@ def test_4_a_pick_that_paid_nothing_keeps_its_call(game):
 
 # ── 5: the purse's event row with the option's own price ────────────────────────────────────────────────────────────
 
-def test_5_RED_the_event_row_carries_the_options_price_from_its_file(game):
+def test_5_RED_the_event_row_carries_the_fall_read_and_no_price_from_the_file(game):
     answered = [SE.pick_row(PICK)]
     prev = {"date": "1086.09.07", "gold": 297.73, "monthly_income": 4.28}
     snap = {"date": "1087.09.07", "gold": 262.49, "actor_id": MURCHAD}
     (row,) = news.ai_pick_gold(prev, snap, answered)
-    assert row["file_price"]["gold"] == -75.0 and "12 months of income, at least 75" in row["file_price"]["basis"]
+    assert "file_price" not in row and row["expected"] < 0
     assert row["next"]["args"]["args"]["event"] == "stress_threshold.*"
 
 
@@ -404,21 +411,21 @@ def test_8_every_read_records_the_wars_it_lists(monkeypatch):
 
 # ── 9: the levers that keep a duchy, on page one ────────────────────────────────────────────────────────────────────
 
-FC = {"younger_shares": [{"id": 15013, "name": "Lennan", "fate": "leaves_realm", "takes": [474],
-                          "takes_title": {"title": "d_ulster", "title_id": 473, "created": True}},
-                         {"id": 65944, "name": "Ennis", "fate": "stays_vassal", "takes": [524]}]}
+FC = {"younger_shares": [{"id": 15013, "name": "Lennan", "fate": "leaves_realm", "takes": ["c_ulster"],
+                          "created_for_him": [{"title": "d_ulster"}]},
+                         {"id": 65944, "name": "Ennis", "fate": "stays_vassal", "takes": ["c_desmond"]}]}
 ROWS = {"disinherit": [{"son_id": 15013, "price": {"prestige": 300, "renown": 150}, "allowed_now": False,
                         "why_not": ["spendable renown 120 < 150"], "to_allow": "more spendable renown",
                         "call": {"tool": "do", "args": {"intent": "interact", "args": {
-                            "interaction": "disinherit_interaction", "target_id": 15013}}}, "after": {"x": 1}}],
+                            "interaction": "disinherit_interaction", "target_id": 15013}}}}],
         "vows": [{"son_id": 15013, "price": {"piety": 500}, "allowed_now": True, "why_not": None,
                   "call": {"tool": "do", "args": {"intent": "interact", "args": {
-                      "interaction": "take_vows_interaction", "target_id": 15013}}}, "after": {"x": 1}}]}
+                      "interaction": "take_vows_interaction", "target_id": 15013}}}}]}
 
 
 def test_9_RED_the_first_page_names_the_lever_and_its_price_for_a_son_who_leaves():
     (row,) = R.prevent_split_rows(FC, ROWS)
-    assert row["son_id"] == 15013 and row["takes"] == "d_ulster"
+    assert row["son_id"] == 15013 and row["takes"] == ["c_ulster", "d_ulster"]
     assert row["disinherit"]["price"] == {"prestige": 300, "renown": 150} and row["disinherit"]["allowed_now"] is False
     assert row["vows"]["allowed_now"] is True and "after" not in row["vows"]
     order = reply_fit.PAGE_ORDER["succession_plan"]

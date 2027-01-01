@@ -1,19 +1,17 @@
-// test_realm_tally.cpp — NO GAME. realm_tally.h against the
-// per-ruler loop it replaced.
+// test_realm_tally.cpp — NO GAME. realm_tally.h against a loop that asks, for one ruler, of every holder: is he above him?
 //
-// THE CLAIM: for every ruler R, Tally::total(R, demesne(R)) and
-// Tally::unresolved_for(R) answer exactly what count_realm_counties(R) answered
-// when it walked the character table itself (the loop below is that function's
-// body as it stood in bridge/src/query_handlers.cpp, with the bridge's reads
-// replaced by a fake population), and a Tally is ONE walk however many rulers
-// it answers. The population mixes independent holders (top == self), vassals
-// of several tops, unwalkable chains (top 0), holders of no county, dead and
-// unlanded characters, and repeated ids.
+// THE CLAIM: for every ruler R, Tally::total(R, demesne(R)) is R's own counties plus those of every holder with R
+// somewhere in the chain above him, a king's or a vassal's alike; Tally::unresolved_for(R) counts the holders whose chain
+// could not be finished and did not reach R; and a Tally is ONE walk however many rulers it answers.
 
+#include "county_rule.h"
+#include "liege_walk.h"
 #include "realm_tally.h"
+#include "tier_and_id.h"
 
 #include <cstdio>
 #include <cstdint>
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -29,118 +27,108 @@ static void check(bool ok, const char* what, const std::string& detail = "") {
 
 struct Ch {
     uint32_t id;
-    bool alive, has_realm;
     int demesne;
-    uint32_t top;
+    uint32_t liege;   // 0: none
 };
 
 static int g_walks = 0;
 
-// The enumeration the bridge's walk makes (enumerate_ai_characters calls back
-// alive AI characters; dead ones are kept here so the alive guard is exercised).
-template <class Cb>
-static void each_of(const std::vector<Ch>& pop, Cb cb) {
-    g_walks++;
-    for (size_t i = 0; i < pop.size(); i++) cb(pop[i].id, pop[i].alive, pop[i].has_realm, i);
-}
-
-// count_realm_counties as it walked the table itself, its reads replaced by the fake population.
-static int reference(const std::vector<Ch>& pop, uint32_t ruler_id, int ruler_demesne, int* unresolved) {
-    ruler_id &= 0xFFFFFF;
-    int total = ruler_demesne;
-    each_of(pop, [&](uint32_t id, bool alive, bool has_realm, size_t i) {
-        if (!alive || !has_realm) return;
-        uint32_t vid = id & 0xFFFFFF;
-        if (vid == ruler_id) return;
-        int vc = pop[i].demesne;
-        if (vc == 0) return;
-        uint32_t top = pop[i].top;
-        if (top == ruler_id)
-            total += vc;
-        else if (top == 0 && unresolved)
-            (*unresolved)++;
-    });
-    return total;
-}
+struct World {
+    std::vector<Ch> pop;
+    std::map<uint32_t, size_t> at;
+    void add(Ch c) { at[c.id] = pop.size(); pop.push_back(c); }
+    bool lieges(size_t i, std::vector<uint32_t>* up) const {
+        return liege_walk::chain(pop[i].id, i + 1, [&](size_t h) { return pop[h - 1].liege; },
+                                 [&](uint32_t id) { auto it = at.find(id); return it == at.end() ? size_t(0) : it->second + 1; }, up);
+    }
+    realm_tally::Tally tally() const {
+        return realm_tally::build([&](auto cb) { g_walks++; for (size_t i = 0; i < pop.size(); i++) cb(i); },
+                                  [&](size_t i) { return pop[i].demesne; },
+                                  [&](size_t i, std::vector<uint32_t>* up) { return lieges(i, up); });
+    }
+    // One ruler's count by itself, hop by hop.
+    int reference(uint32_t r, int* unresolved) const {
+        int total = 0;
+        for (size_t i = 0; i < pop.size(); i++) {
+            if (pop[i].demesne <= 0) continue;
+            uint32_t cur = pop[i].id;
+            bool his = cur == r, whole = false;
+            for (int d = 0; d < 30; d++) {
+                auto it = at.find(cur);
+                if (it == at.end()) break;
+                const uint32_t up = pop[it->second].liege;
+                if (up == 0) { whole = true; break; }
+                if (at.find(up) == at.end()) break;
+                cur = up;
+                his = his || cur == r;
+            }
+            if (his) total += pop[i].demesne;
+            else if (!whole) (*unresolved)++;
+        }
+        return total;
+    }
+};
 
 int main() {
     printf("test_realm_tally\n");
     std::mt19937 rng(20261117);
-    int rounds_ok = 0, compared = 0, one_walk = 0;
+    int rounds_ok = 0, compared = 0;
     for (int round = 0; round < 40; round++) {
-        std::vector<Ch> pop;
-        const int n = 200 + int(rng() % 400);
-        std::vector<uint32_t> tops = {0};
-        for (int k = 0; k < 6; k++) tops.push_back(1 + rng() % uint32_t(n));
-        for (int i = 0; i < n; i++) {
-            Ch c;
-            c.id = 1 + uint32_t(i);
-            if (rng() % 50 == 0 && !pop.empty()) c.id = pop[rng() % pop.size()].id;   // a repeated id
-            c.alive = rng() % 10 != 0;
-            c.has_realm = rng() % 6 != 0;
-            c.demesne = (rng() % 3 == 0) ? 0 : int(rng() % 6);
-            switch (rng() % 4) {
-                case 0: c.top = c.id; break;                                  // independent
-                case 1: c.top = 0; break;                                     // walk not made
-                default: c.top = tops[1 + rng() % (tops.size() - 1)]; break;  // a vassal of a top
-            }
-            pop.push_back(c);
+        World w;
+        const uint32_t n = 200 + rng() % 400;
+        for (uint32_t id = 1; id <= n; id++) {
+            // a liege of a higher id, so no loop; now and then one who does not look up
+            const uint32_t liege = id == n || rng() % 5 == 0 ? 0 : rng() % 40 == 0 ? n + 1000 : id + 1 + rng() % (n - id);
+            w.add({id, rng() % 3 == 0 ? 0 : int(rng() % 6), liege});
         }
         g_walks = 0;
-        realm_tally::Tally t = realm_tally::build(
-            [&](auto cb) { each_of(pop, cb); },
-            [&](size_t i) { return pop[i].demesne; },
-            [&](size_t i) { return pop[i].top; });
-        const int walks_for_tally = g_walks;
-        bool all = true;
-        // Every id in the population, every top, and an id nobody holds.
-        std::vector<uint32_t> rulers = tops;
-        for (const Ch& c : pop) rulers.push_back(c.id);
-        rulers.push_back(uint32_t(n) + 77);
-        for (uint32_t r : rulers) {
-            if (r == 0) continue;
-            const int dem = int(r % 5);
-            int ref_unres = 0;
-            const int ref = reference(pop, r, dem, &ref_unres);
-            const int got = t.total(r, dem);
-            const int got_unres = t.unresolved_for(r);
+        const realm_tally::Tally t = w.tally();
+        bool all = g_walks == 1 && t.walks == 1;
+        for (const Ch& c : w.pop) {
+            int unresolved = 0;
+            const int ref = w.reference(c.id, &unresolved);
             compared++;
-            if (ref != got || ref_unres != got_unres) {
+            if (t.total(c.id, c.demesne) != ref || t.of(c.id) != ref || t.unresolved_for(c.id) != unresolved) {
                 all = false;
                 char buf[160];
-                snprintf(buf, sizeof buf, "round %d ruler %u: reference %d/%d, tally %d/%d",
-                         round, r, ref, ref_unres, got, got_unres);
-                check(false, "a ruler's total and unresolved equal the per-ruler loop's", buf);
+                snprintf(buf, sizeof buf, "round %d ruler %u: by himself %d/%d, tally %d/%d", round, c.id, ref, unresolved,
+                         t.total(c.id, c.demesne), t.unresolved_for(c.id));
+                check(false, "a ruler's total and unresolved are what asking every holder gives", buf);
                 break;
             }
         }
-        if (walks_for_tally == 1 && t.walks == 1) one_walk++;
         if (all) rounds_ok++;
     }
-    check(one_walk == 40, "every Tally of 40 was one walk of the table, however many rulers it answered");
-    check(rounds_ok == 40, "every ruler of 40 populations answers as the per-ruler loop did",
-          std::to_string(compared) + " rulers compared");
+    check(rounds_ok == 40, "every ruler of 40 populations, one walk each", std::to_string(compared) + " rulers compared");
+    {
+        using bridge::county_rule::is_county;
+        check(is_county(2, 3), "a county with three baronies");
+        check(!is_county(2, 0), "a nomad's or a noble family's title of the county's tier is none");
+        check(!is_county(3, 4) && !is_county(1, 0), "nor is a duchy or a barony");
+    }
+    {
+        using namespace bridge;
+        check(is_tier(6) && std::string(tier_word(6)) == "hegemony", "a hegemony is a tier, and has its word");
+        check(!is_tier(0) && !is_tier(7) && std::string(tier_word(7)).empty(), "0 and 7 are none");
+        check(is_culture_or_faith(0) && !is_culture_or_faith(0xFFFFFFFFu), "the culture and the faith with the id 0 are real; none is all ones");
+        check(is_house(0) && is_dynasty(0) && !is_house(kNoHouse) && !is_dynasty(kNoHouse), "so are the house and the dynasty with the id 0");
+    }
     // The cases named, one each.
     {
-        std::vector<Ch> pop = {
-            {10, true, true, 3, 10},   // the king himself, independent: his entry is his demesne
-            {11, true, true, 2, 10},   // a vassal of the king
-            {12, true, true, 4, 10},   // a sub-vassal: his top is the king, not his liege
-            {13, true, true, 5, 0},    // a chain that cannot be walked
-            {14, false, true, 9, 10},  // dead
-            {15, true, false, 9, 10},  // unlanded
-            {16, true, true, 0, 10},   // holds no county
-            {20, true, true, 7, 20},   // another king
-        };
-        realm_tally::Tally t = realm_tally::build(
-            [&](auto cb) { each_of(pop, cb); },
-            [&](size_t i) { return pop[i].demesne; },
-            [&](size_t i) { return pop[i].top; });
-        check(t.total(10, 3) == 3 + 2 + 4, "the king: demesne plus every holder under him, once");
-        check(t.total(11, 2) == 2, "a vassal: his demesne only (no holder walks to him)");
-        check(t.unresolved_for(10) == 1 && t.unresolved_for(13) == 0,
-              "the unwalkable holder is unresolved for everyone but himself");
-        check(t.total(20, 7) == 7, "the other king: his own");
+        World w;
+        w.add({10, 3, 0});    // the king
+        w.add({11, 2, 10});   // his vassal, a duke
+        w.add({12, 4, 11});   // the duke's own vassal
+        w.add({13, 5, 99});   // his liege does not look up
+        w.add({14, 6, 13});   // and one under him
+        w.add({16, 0, 10});   // holds no county
+        w.add({20, 7, 0});    // another king
+        const realm_tally::Tally t = w.tally();
+        check(t.total(10, 3) == 9, "the king: his own and everybody's below him");
+        check(t.total(11, 2) == 6, "a vassal: his own and his vassal's (it was his own alone)");
+        check(t.total(13, 5) == 11 && t.unresolved_for(13) == 0, "an unfinished walk counts for those it did reach");
+        check(t.unresolved_for(10) == 2 && t.unresolved_for(20) == 2, "and is unresolved for the others");
+        check(t.total(20, 7) == 7 && t.of(77) == 0, "the other king: his own; nobody: none");
     }
     // The batched read's ids (parse_batch): the whole list or a typed refusal.
     {

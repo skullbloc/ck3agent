@@ -23,7 +23,7 @@ that prices or attributes something says only what the game's files and the step
      wrapper too), and shows no company without its price; the mercenary price counts the hirer's own perks'
      mercenary_hire_cost_mult, and its months of income are on the estimate.
   7  A ruler change's purse stays on the news' first page.
-  8  An ally the reply's forced_allies list holds is is_forced in his alliance row too.
+  8  A spouse who is in the alliances too is one ally.
   9  A letter the game's script fires from other places too (an illness event) is "one of" its senders: no charge
      is counted for an interaction that may not have run.
 
@@ -49,6 +49,7 @@ import news  # noqa: E402
 import redesign as R  # noqa: E402
 import reply_fit  # noqa: E402
 import seat_events as SE  # noqa: E402
+import shown as SH  # noqa: E402
 from test_ireland_walk_replies import Gw  # noqa: E402
 
 ME, ALLY, ALLY2 = 36303, 31146, 33738
@@ -160,14 +161,9 @@ CBS = """independence_faction_war = {
 \ton_defeat = { scope:defender = { add_prestige = medium_prestige_value } }
 }
 """
-LAWS = """border_wars_laws = {
-\tdefault = top_liege_redirected_to_border_wars_law
-\ttop_liege_redirected_to_border_wars_law = { modifier = { can_vassals_be_attacked = no } }
-\ttop_liege_not_redirected_to_border_wars_law = { modifier = { can_vassals_be_attacked = yes } }
-}
-crown_authority = {
-\tcrown_authority_1 = { pass_cost = { prestige = 250 } }
-}
+LAWS = """top_liege_redirected_to_border_wars_law = { law_group_type = border_wars_laws modifier = { can_vassals_be_attacked = no } }
+top_liege_not_redirected_to_border_wars_law = { law_group_type = border_wars_laws modifier = { can_vassals_be_attacked = yes } }
+crown_authority_1 = { law_group_type = crown_authority pass_cost = { prestige = 250 } }
 """
 PERKS = """soldiers_of_lesser_fortune_perk = {
 \tgovernment_character_modifier = {
@@ -257,7 +253,7 @@ def test_1b_a_prestige_row_over_50_subtracts_its_income(game):
     prev, snap = _step("1082.03.03", "1083.03.03", "prestige", 819.23, 871.83, 3.98)
     row = news._resource_change(prev, snap, "prestige", {})
     assert row["income"]["expected"] == pytest.approx(47.72, abs=0.01)
-    assert "unexplained" not in row and "ruled_out" not in row          # 4.88 left: under the floor
+    assert row["unexplained"] == pytest.approx(4.88, abs=0.01)          # not the whole change; named from 1 up
 
 
 def test_1b_CONTROL_a_move_the_income_does_not_cover_stays_unexplained(game):
@@ -364,7 +360,7 @@ def test_1c_each_kind_of_priced_row_is_subtracted(game, monkeypatch):
             assert abs(rest) < max(1.0, 0.1 * abs(row["change"])), (producer, row)
         assert news.unexplained_of(row, key) == rest
         covered.add(producer)
-    assert covered >= set(news.PRICED_ROW_PRODUCERS) - {"letter_rows", "_law_decided", "count_hires_in_step",
+    assert covered >= set(news.PRICED_ROW_PRODUCERS) - {"letter_rows", "_law_decided", "_claim_expected", "count_hires_in_step",
                                                        "count_constructions_in_step"}
 
 
@@ -406,16 +402,18 @@ def test_2_a_letter_is_attributed_to_the_seats_call_that_asks_answered_names(gam
 def test_2_an_own_interaction_sent_in_an_earlier_step_is_its_letters_sender(game):
     news.note_act(ME, "1089.03.21", "interact call_ally_interaction", cost_known=False, unpriced_kind="deferred")
     prev, snap = _step("1089.03.25", "1089.06.01", "prestige", 1000.0, 900.0, 1.0)
-    (r,) = news.letter_rows(prev, snap, {"events_answered": [{"event": "call_ally.0100", "date": "1089.03.29"}]},
-                            "prestige")
-    assert r["sent_by"].startswith("you (your act interact call_ally_interaction, sent 1089.03.21")
+    out = {"events_answered": [{"event": "call_ally.0100", "date": "1089.03.29"}]}
+    r = news.letter_sender(prev, snap, out, out["events_answered"][0], EP.interaction_letter("call_ally.0100"))
+    # what it charged hangs on the ally's rank: the act's window shows it, and the purse names no amount for it
+    assert news.letter_rows(prev, snap, out, "prestige") == []
+    assert r["by"].startswith("you (your act interact call_ally_interaction, sent 1089.03.21")
 
 
 def test_2_CONTROL_with_no_act_and_no_ask_the_letter_is_the_ais(game):
     prev, snap = _step("1089.03.25", "1089.06.01", "prestige", 1000.0, 900.0, 1.0)
-    (r,) = news.letter_rows(prev, snap, {"events_answered": [{"event": "call_ally.0100", "date": "1089.03.29"}]},
-                            "prestige")
-    assert r["sent_by"].startswith("the game's AI for your ruler")
+    out = {"events_answered": [{"event": "call_ally.0100", "date": "1089.03.29"}]}
+    r = news.letter_sender(prev, snap, out, out["events_answered"][0], EP.interaction_letter("call_ally.0100"))
+    assert r["by"].startswith("the game's AI for your ruler")
 
 
 #: A recorded opening (1089.11.21 -> 1090.01.15): the ruler's AI called ally 31146 into war 184549441 on 1089.12.04
@@ -446,7 +444,7 @@ def test_2_an_ai_call_its_letter_answered_is_priced_by_the_allys_tier(game):
     assert [(j["ally_id"], j["prestige"]) for j in joined] == [(ALLY, -75)] and "ai_acted" in joined[0]["called_by"]
     out = {"events_answered": AI_LETTER, "ai_acted": AI_CALL, "wars_ended": WON, "allies_joined": joined}
     row = news._resource_change(prev, snap, "prestige", out)
-    assert "unexplained" not in row, row                      # -68.66 = -75 + 6.24 income (0.1 left)
+    assert abs(row.get("unexplained", 0)) < 3, row             # -68.66 = -75 + the income, and what is left
     (letter,) = [e for e in row["in_this_step"] if "call_ally.0100" in e["what"]]
     assert "ally-joined row" in letter["counted_in"] and "ai_acted" in letter["sent_by"]
 
@@ -460,10 +458,10 @@ def test_2_CONTROL_an_ai_call_no_letter_answered_adds_no_join(game):
 
 # ── 3. an if / else_if chain is one of its branches ──────────────────────────────────────────────────────────────
 
-def test_3_a_tier_chain_is_priced_as_one_of_never_the_sum(game):
+def test_3_a_tier_chain_is_told_with_no_amount(game):
+    """Which branch ran is not read, so neither the branches nor their sum are told."""
     lc = EP.letter_charge("call_ally.0100", "prestige", "call_ally_interaction")
-    assert lc["if_its_conditions_held"] == -750.0                       # the reply read -1,335
-    assert lc["one_of"] == [-750.0, -350.0, -150.0, -75.0, -10.0, 0.0]
+    assert lc == {"interaction": "call_ally_interaction", "block": "on_accept"}
 
 
 def test_3_CONTROL_independent_conditions_still_sum():
@@ -488,38 +486,37 @@ def test_4_a_law_with_no_pass_cost_block_costs_nothing_and_one_with_one_is_read(
     assert EP.law_pass_cost("top_liege_not_redirected_to_border_wars_law")["none"] is True
     assert EP.law_pass_cost("crown_authority_1")["prestige"] == -250.0
     row = news.law_row("top_liege_not_redirected_to_border_wars_law", {"date": "1080.01.01"}, {"date": "1081.01.01"})
-    assert row["expected"] == 0 and "no pass_cost block" in row["basis"]
+    assert row["expected"] == 0 and row["basis"] == news.LAW_COST_BASIS
 
 
 def test_4_a_letter_two_interactions_send_names_both_and_counts_neither_without_an_act(game):
     lc = EP.letter_charge("call_ally.0100", "prestige")
-    assert lc["senders"] == ["call_ally_interaction on_accept", "call_house_member_to_war_interaction on_accept"]
-    assert "amount" not in lc and "if_its_conditions_held" not in lc
+    assert lc["senders"] is True and "amount" not in lc
 
 
 # ── 5. an option's effects ───────────────────────────────────────────────────────────────────────────────────────
 
 def test_5_a_refuse_that_calls_its_files_own_effect_names_the_war_truce_and_events(game):
-    got = EP.option_effects_brief("faction_demand.0001", "FACTION_DEMAND_REFUSE")
-    eff = {(r["effect"], r.get("value")) for r in got["effects"]}
-    assert got["effects"] != "none: the option changes nothing the files name"
+    # what the files say; what a reply says of it passes shown.effect_rows (test_shown)
+    got = EP.option_effects_read("faction_demand.0001", "FACTION_DEMAND_REFUSE")
+    eff = {(r["effect"], r.get("value")) for r in got["rows"]}
     assert ("faction_start_war", None) in eff and ("add_truce_both_ways", None) in eff
-    assert ("trigger_event", "faction_demand.0003") in eff
-    assert ("trigger_event", "on_action on_faction_demand_rejected") in eff
-    war = next(r for r in got["effects"] if r["effect"] == "faction_start_war")
-    assert war["shown_in_tooltip"] is True and "shown_in_tooltip" in got
-    truce = next(r for r in got["effects"] if r["effect"] == "add_truce_both_ways")
+    war = next(r for r in got["rows"] if r["effect"] == "faction_start_war")
+    assert war["shown_in_tooltip"] is True
+    truce = next(r for r in got["rows"] if r["effect"] == "add_truce_both_ways")
     assert truce["for"] == "5 years"
 
 
 def test_5_a_branchs_condition_is_cut_at_a_word_and_a_value_is_written_out(game):
-    got = EP.option_effects_brief("court_chaplain_task.0301", "court_chaplain_task.0301.a")
-    pr = next(r for r in got["effects"] if r["effect"] == "add_prestige")
+    got = EP.option_effects_read("court_chaplain_task.0301", "court_chaplain_task.0301.a")
+    pr = next(r for r in got["rows"] if r["effect"] == "add_prestige")
     assert pr["value"] == "scope:councillor.court_chaplain_fabricate_claim_county_cost x -1"
     assert pr["when"].endswith(" ...") and "claims_in_region_cost_prestige_not_gold_" not in pr["when"].split()[-2:]
     words = pr["when"][:-4].split()
     assert all(w in CHAPLAIN.split() for w in words if w != "AND")    # every word whole, as the file writes it
-    assert any(r["effect"] == "trigger_event" and r["value"] == "court_chaplain_task.0311" for r in got["effects"])
+    # neither the event it fires, nor a branch, nor a value worked out in play is told
+    told = str(SH.effect_rows(got["rows"]))
+    assert "trigger_event" not in told and "fabricate_claim" not in told and "when" not in told
 
 
 def test_5_conditions_of_one_block_are_joined_by_and():
@@ -559,7 +556,7 @@ def test_6_the_hirers_perk_lowers_the_price(game):
     gw = Gw({"query_hireable_mercenaries": {"companies": [
                 {"company_id": 58, "in_range": True, "troops": 835,
                  "regiments": [{"maa_type": "levies", "men": 477}, {"maa_type": "light_footmen", "men": 358}]}]},
-             "query_character": {"id": ME, "ruler_tier": 3, "gold": 130.06,
+             "query_character": {"id": ME, "liege_id": 0, "ruler_tier": 3, "gold": 130.06,
                                  "income_breakdown": {"total_monthly": 3.14}},
              "query_realm": {"realm_total_counties": 4},
              "query_maa_types": {"types": [{"maa_type": "light_footmen", "recruit_cost": 45.0}]},
@@ -568,14 +565,16 @@ def test_6_the_hirers_perk_lowers_the_price(game):
     (r,) = rows
     assert r["price_estimate"] == pytest.approx(121.0, abs=0.5)
     assert r["months_of_income"] == pytest.approx(r["price_estimate"] / 3.14, abs=0.1)
-    assert r["months_of_income_at_upper"] > r["months_of_income"] and "soldiers_of_lesser_fortune_perk" in note
+    assert r["months_of_income_at_upper"] > r["months_of_income"] and "your_modifiers" in note
+    # the reply gives his own discounts as rows beside the note
+    assert "soldiers_of_lesser_fortune_perk" in str(R._MERC_LAST_READ["your_modifiers"])
 
 
 def test_6_CONTROL_without_the_perk_the_rank_price_stands(game):
     gw = Gw({"query_hireable_mercenaries": {"companies": [
                 {"company_id": 58, "in_range": True, "troops": 835,
                  "regiments": [{"maa_type": "levies", "men": 477}, {"maa_type": "light_footmen", "men": 358}]}]},
-             "query_character": {"id": ME, "ruler_tier": 3, "gold": 130.06,
+             "query_character": {"id": ME, "liege_id": 0, "ruler_tier": 3, "gold": 130.06,
                                  "income_breakdown": {"total_monthly": 3.14}},
              "query_realm": {"realm_total_counties": 4},
              "query_maa_types": {"types": [{"maa_type": "light_footmen", "recruit_cost": 45.0}]},
@@ -591,36 +590,29 @@ def test_7_a_ruler_changes_purse_is_kept():
     assert reply_fit.money_keep(res) == ["news.purse.new_ruler"]
 
 
-def test_7_CONTROL_a_small_ordinary_purse_is_not_kept():
+def test_7_a_small_ordinary_purse_is_kept_too():
     res = {"news": {"purse": {"gold": {"was": 1.0, "now": 3.0, "change": 2.0}}}}
-    assert reply_fit.money_keep(res) == []
+    assert reply_fit.money_keep(res) == ["news.purse.gold"]
 
 
-# ── 8. one reply, one answer about a forced ally ─────────────────────────────────────────────────────────────────
+# ── 8. an ally is counted once ───────────────────────────────────────────────────────────────────────────────────
 
-def test_8_an_ally_listed_forced_is_forced_in_his_alliance_row(monkeypatch):
-    async def rel(*_a, **_k):
-        return None
-    monkeypatch.setattr(R, "ally_relation", rel)
-    reply = {"character_id": ME, "alliances": [{"ally_id": 47792, "is_forced": False},
-                                               {"ally_id": 29585, "is_forced": False}],
-             "forced_allies": [{"ally_id": 47792, "is_forced": True}]}
-    out = run(R.alliance_rows(reply, Gw({}).read))
-    a, b = out["alliances"]
-    assert a["is_forced"] is True and "forced_allies" in a["forced_read"]
-    assert b["is_forced"] is False and "forced_read" not in b                       # CONTROL: not listed forced
+def test_8_a_spouse_who_is_in_the_alliances_too_is_one_ally():
+    """An older library listed him in both lists of one reply (47792 in a seated game)."""
+    reply = {"character_id": ME, "alliances": [{"ally_id": 47792, "military_strength": 900},
+                                               {"ally_id": 29585, "military_strength": 300}],
+             "spouse_allies": [{"ally_id": 47792, "military_strength": 900}, {"ally_id": 5, "military_strength": 10}]}
+    assert [a["ally_id"] for a in R.ally_rows(reply)] == [47792, 29585, 5]
+    assert R.allies_of(reply, ME) == [{"id": 47792, "strength": 900}, {"id": 29585, "strength": 300}, {"id": 5, "strength": 10}]
 
 
 # ── 9. a letter other scripts fire too is "one of" ───────────────────────────────────────────────────────────────
 
 def test_9_an_illness_letter_fired_elsewhere_counts_no_charge(game):
     lc = EP.letter_charge("health.1001", "piety")
-    assert lc["senders"] == ["execute_prisoner_interaction on_accept"]
-    assert lc["elsewhere"] == ["common/scripted_effects/20_health_effects.txt"] and "amount" not in lc
+    assert lc == {"interaction": "execute_prisoner_interaction", "block": "on_accept", "senders": True}
     prev, snap = _step("1090.03.01", "1090.06.01", "piety", 500.0, 400.0, 1.0)
-    (r,) = news.letter_rows(prev, snap, {"events_answered": [{"event": "health.1001", "date": "1090.05.18"}]}, "piety")
-    assert r["what"].startswith("letter health.1001 came on 1090.05.18: sent by execute_prisoner_interaction or by")
-    assert "expected" not in r
+    assert news.letter_rows(prev, snap, {"events_answered": [{"event": "health.1001", "date": "1090.05.18"}]}, "piety") == []
 
 
 def test_9_CONTROL_a_letter_one_interaction_alone_sends_is_priced(game, tmp_path):

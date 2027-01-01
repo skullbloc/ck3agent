@@ -31,6 +31,9 @@ import partition_forecast as PF  # noqa: E402
 import redesign as R  # noqa: E402
 import reply_fit as F  # noqa: E402
 import seat_events as SE  # noqa: E402
+import shown as SH  # noqa: E402
+from test_event_rule_attacker import sets, told, with_table  # noqa: E402
+from test_ireland_walk_replies import Gw  # noqa: E402
 
 MURCHAD, DONNCHAD, BRIAN = 31762, 71270, 36303
 FILES = SE.game_dir() is not None
@@ -100,7 +103,8 @@ def test_1a_the_spending_preset_carries_decision_with_the_gold_rule_and_the_inco
     assert dec and dec[0]["gold_cost"] == 1 and "take_vow_of_poverty_decision" in dec[0]["keys"].split(",")
     assert env["verdict"] == "applied", env
     d = env["result"]["decisions"]
-    assert d["by_gold_cost"] is True and "take_vow_of_poverty_decision" in d["keys"]
+    # which decisions the server adds of its own is not told: a list of them would say they cost something hidden
+    assert d["by_gold_cost"] is True and d["keys"] == [] and "take_vow_of_poverty_decision" not in str(env["result"])
 
 
 def test_1a_the_seats_own_keys_are_kept_and_an_old_bridge_is_named():
@@ -133,13 +137,13 @@ def test_1a_a_keyed_decision_set_keeps_the_gold_rule():
 
 
 @need_files
-def test_1a_the_vow_is_priced_by_its_income_not_free():
+def test_1a_the_vow_names_the_effect_its_window_shows():
     a = {"what": "decision", "key": "take_vow_of_poverty_decision"}
     SE.decision_row_price(a, {"actor_id": MURCHAD})
-    assert "-20%" in a["price"] and "free" not in a["price"]
+    assert "modifier" in str(a["effects_shown"]) and "free" not in str(a.get("price"))
     b = {"what": "decision", "key": "pet_dog_decision"}
     SE.decision_row_price(b, {"actor_id": MURCHAD})
-    assert str(b["price"]).startswith("free (no cost block")            # CONTROL: a free one stays free
+    assert b["price"] == SH.NO_PRICE                                    # CONTROL: no price block, none named
 
 
 # ── 1b. a decision the seat's take would be refused on reads so, with the condition ────────────────────────────
@@ -150,13 +154,11 @@ RENOUNCE_ROW = {"name": "renounce_vow_of_poverty_decision", "shown": True, "vali
 
 
 @need_files
-def test_1b_the_row_names_the_ai_potential_conditions():
+def test_1b_the_row_says_his_ai_will_not_and_not_why():
     row = R._decision_row(dict(RENOUNCE_ROW))
     b = row["blocked"]
     assert b["gate"] == "ai_potential_not_met"
-    assert "monthly_character_expenses > monthly_character_income" in b["summary"]
-    assert EP.decision_ai_potential("renounce_vow_of_poverty_decision")[0] == \
-        "has_character_modifier = vow_of_poverty_modifier"
+    assert "why is not told" in b["summary"] and "monthly_character" not in str(row) and "vow_of_poverty_modifier" not in str(row)
 
 
 def test_1b_RED_the_base_row_said_available():
@@ -286,25 +288,6 @@ def test_4_RED_the_base_offered_it_from_the_cache(monkeypatch):
 
 # ── 5. below the tier: the heir's vassal ─────────────────────────────────────────────────────────────────────
 
-def _kids():
-    return [{"id": BRIAN, "alive": True, "is_female": False, "traits": []},
-            {"id": DONNCHAD, "alive": True, "is_female": False, "traits": []}]
-
-
-def test_5_no_duchy_of_his_own_the_younger_son_stays():
-    f = PF.forecast(ruler_tier=3, succession_law=PF.CONFEDERATE, gender_law="male_preference_law",
-                    primary_heir_id=BRIAN, children=_kids(), held_counties=3, tier_shares=[])
-    s = f["younger_shares"][0]
-    assert s["id"] == DONNCHAD and s["fate"] == "stays_vassal" and s["why"] == PF.STAYS_BELOW_TIER
-
-
-def test_5_CONTROL_a_duchy_the_law_creates_still_leaves():
-    f = PF.forecast(ruler_tier=3, succession_law=PF.CONFEDERATE, gender_law="male_preference_law",
-                    primary_heir_id=BRIAN, children=_kids(), held_counties=3,
-                    tier_shares=[{"title": "d_ulster", "title_id": 400, "created": True}])
-    assert f["younger_shares"][0]["fate"] == "leaves_realm"
-
-
 def test_5_d_leinster_at_1_of_2_is_not_created():
     """The 1071 forecast's d_leinster: 1 of its 2 counties in the realm; the game requires 2 (more than half)."""
     assert 1 < R.dejure_need(2, 3)
@@ -333,64 +316,30 @@ def test_6_options_matched_by_what_they_do():
                  "option": "court_chaplain_task.0301.b"}
 
 
-class RuleGw:
-    def __init__(self):
-        self.writes, self.rules = [], []
-
-    def game(self):
-        return {"date": "1078.11.01"}
-
-    health = "ok"
-
-    async def write(self, action, params=None):
-        p = dict(params or {})
-        self.writes.append((action, p))
-        if action == "set_event_rule" and p.get("op") == "set":
-            self.rules = [r for r in self.rules if r["event"] != p["event"]] + [
-                {"event": p["event"], "answer": p["answer"]}]
-        return {"success": True}
-
-    async def read(self, action, params=None):
-        if action == "query_event_rules":
-            return {"success": True, "seats": [{"character_id": MURCHAD, "rules": list(self.rules)}], "picks": []}
-        if action in ("query_character", "query_council"):
-            return {}
-        return {}
-
-
 @need_files
 def test_6_a_gold_rule_on_0302_takes_the_decline_as_else_and_covers_0301(monkeypatch):
     async def none(*a, **k):
         return None
 
-    monkeypatch.setattr(SE, "letter_cost_warning", none)
-    monkeypatch.setattr(SE, "letter_facts", none)
-    gw = RuleGw()
+    import news
+    monkeypatch.setattr(news, "chaplain_learning", none)
+    gw = with_table(Gw(date="1078.11.01"))
+    for e in ("court_chaplain_task.0301", "court_chaplain_task.0302"):
+        told(e, me=MURCHAD)
     env = run(SE.do_event_rule(gw, {"op": "set", "event": "court_chaplain_task.0302", "answer": "pay_if",
                                     "option": "court_chaplain_task.0302.a", "currency": "gold", "amount": 91},
                                MURCHAD, {"id": MURCHAD}))
     assert env["verdict"] == "applied", env
-    sent = [p for a, p in gw.writes if a == "set_event_rule"]
+    sent = sets(gw.table)
     assert sent[0]["else"] == "court_chaplain_task.0301.b"
-    assert env["result"]["event_check"]["else_by_effect"] == "court_chaplain_task.0301.b"
+    assert env["result"]["warning"] == SH.CLAIM_PRICE_UNREAD
     assert sent[1]["event"] == "court_chaplain_task.0301" and sent[1]["option"] == "court_chaplain_task.0301.a"
-    assert env["result"]["variants"][0]["set"] is True
-
-
-@need_files
-def test_6_RED_the_base_refused_pay_if_on_0302(monkeypatch):
-    """The recorded refusal (turn 11): needs_two_options. With the free option unread the refusal still stands."""
-    monkeypatch.setattr(SE, "free_option", lambda e: None)
-    env = run(SE.do_event_rule(RuleGw(), {"op": "set", "event": "court_chaplain_task.0302", "answer": "pay_if",
-                                          "option": "court_chaplain_task.0302.a", "amount": 91}, MURCHAD,
-                               {"id": MURCHAD}))
-    assert env["blocked"]["raw_reason"] == "needs_two_options"
+    assert env["result"]["claim_letter"] == SH.CLAIM_RULE
 
 
 def test_6_the_claim_letter_levers_are_gold_rules():
-    calls = N.letter_rule_calls(91)
-    assert calls["court_chaplain_task.0302"]["args"]["args"]["answer"] == "pay_if"
-    assert calls["court_chaplain_task.0302"]["args"]["args"]["else"] == N.CLAIM_DECLINE_OPTION
+    call = N.letter_rule_call()["args"]["args"]
+    assert (call["event"], call["answer"]) == ("claim_letter", "pay_up_to") and "else" not in call and "91" not in str(call)
 
 
 # ── 7. small ones ────────────────────────────────────────────────────────────────────────────────────────────

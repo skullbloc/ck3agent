@@ -36,7 +36,7 @@ body:
     attributes:
       label: Binary identity
       description: SHA-256 from `inspect_binary`, plus game version and platform.
-      placeholder: "sha256 5c99..., 1.18.3.1, windows"
+      placeholder: "sha256 0000..., 1.21.2, windows"
     validations:
       required: true
   - type: textarea

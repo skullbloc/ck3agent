@@ -2,7 +2,8 @@
 
 The C++ library `libck3_bridge.so`. Loaded into CK3 with `LD_PRELOAD`, it hooks
 the AI tick, reads game memory, and serves NDJSON on a Unix socket. It knows
-nothing about LLMs; `ck3agent/server/` is the client.
+nothing about LLMs; `ck3agent/server/` is the client. On Windows it is
+`msacm32.dll` beside the game, on a TCP port of 127.0.0.1.
 
 | Path | What |
 |------|------|

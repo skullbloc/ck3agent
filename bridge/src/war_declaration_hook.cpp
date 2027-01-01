@@ -17,6 +17,7 @@
 #include "war_side.h"      // a war's participant ids: the one reader of that layout
 
 #include <shared_mutex>
+#include <cinttypes>
 #include <deque>
 #include <unordered_set>
 #include <chrono>
@@ -42,6 +43,8 @@ struct WarDeclarationRecord {
     char     war_name[256];      // generated war name
     char     attacker_name[128]; // attacker character name
     char     defender_name[128]; // defender character name
+    uint32_t attacker_ref;       // their full ids, generation byte included: what the name cache is keyed on
+    uint32_t defender_ref;
     // Participant data
     uint32_t atk_participants[16]; // attacker-side participant char IDs
     int      atk_participant_count;
@@ -121,7 +124,7 @@ static void read_war_fields(uintptr_t war_ptr, WarDeclarationRecord& rec) {
 
     // Character names. ad_read_char_name is cache-first and otherwise falls
     // back to the raw loc key. We run on the game thread (check_war_db_tick →
-    // on_tick), so SCHEDULE resolution for both principals — but do NOT drain
+    // on_tick), and its miss SCHEDULES the resolution — but do NOT drain
     // the cache synchronously here.
     //
     // A recorded crash: synchronously draining populate_name_cache() for both
@@ -133,18 +136,17 @@ static void read_war_fields(uintptr_t war_ptr, WarDeclarationRecord& rec) {
     // a war record captured on the same tick as its declaration falls back to
     // the raw loc key (or numeric id) and picks up the resolved display name
     // on the next read once the on_tick drain has run.
-    request_name_resolution(rec.attacker_id);
-    request_name_resolution(rec.defender_id);
-
     // Character names
     uintptr_t atk_char = ad_db_lookup(ck3::globals::CHARACTER_DB, rec.attacker_id);
     if (atk_char) {
+        rec.attacker_ref = safe_read<uint32_t>(atk_char + ck3::character::ID);
         std::string name = ad_read_char_name(atk_char);
         strncpy(rec.attacker_name, name.c_str(), sizeof(rec.attacker_name) - 1);
     }
 
     uintptr_t def_char = ad_db_lookup(ck3::globals::CHARACTER_DB, rec.defender_id);
     if (def_char) {
+        rec.defender_ref = safe_read<uint32_t>(def_char + ck3::character::ID);
         std::string name = ad_read_char_name(def_char);
         strncpy(rec.defender_name, name.c_str(), sizeof(rec.defender_name) - 1);
     }
@@ -225,7 +227,7 @@ void check_war_db_tick() {
         for (int i = 0; i < scan.new_war_count; i++) {
             g_known_war_ids.insert(scan.new_wars[i].war_id);
         }
-        ADLOG("war_monitor: initialized with %d active wars at tick=%lu\n",
+        ADLOG("war_monitor: initialized with %d active wars at tick=%" PRIu64 "\n",
               scan.active_count, tick);
         return;
     }
@@ -237,7 +239,7 @@ void check_war_db_tick() {
     }
 
     // New wars detected — read and log them
-    ADLOG("war_monitor: count change %d → %d (+%d new) at tick=%lu\n",
+    ADLOG("war_monitor: count change %d → %d (+%d new) at tick=%" PRIu64 "\n",
           g_last_active_count, scan.active_count, scan.new_war_count, tick);
 
     for (int i = 0; i < scan.new_war_count; i++) {
@@ -259,7 +261,7 @@ void check_war_db_tick() {
         // Log
         ADLOG("WAR DETECTED: war_id=%u attacker=%u(%s) defender=%u(%s) "
               "cb=%s(idx=%u) claimant=%u titles=%d name=\"%s\" "
-              "atk_participants=%d def_participants=%d tick=%lu\n",
+              "atk_participants=%d def_participants=%d tick=%" PRIu64 "\n",
               rec.war_id, rec.attacker_id, rec.attacker_name,
               rec.defender_id, rec.defender_name,
               rec.cb_type_name, rec.cb_type_index,
@@ -290,9 +292,9 @@ void init_war_declaration_hook() {
     // Just log that the monitor is ready. Actual initialization happens
     // on the first call to check_war_db_tick().
     ADLOG("war_monitor: WAR_DB count-change monitor ready "
-          "(WAR_DB=0x%lx, base=0x%lx)\n",
-          (unsigned long)ck3::globals::WAR_DB,
-          (unsigned long)g_base_addr);
+          "(WAR_DB=0x%" PRIxPTR ", base=0x%" PRIxPTR ")\n",
+          (uintptr_t)ck3::globals::WAR_DB,
+          (uintptr_t)g_base_addr);
 }
 
 // =============================================================================
@@ -347,9 +349,9 @@ bool do_query_war_declarations(const char* params_json, std::string* out) {
 
             r.key("war_name"); r.value_string(it->war_name);
             r.key("attacker_name");
-            r.value_string(recorded_or_cached_name(it->attacker_name, it->attacker_id).c_str());
+            r.value_string(recorded_or_cached_name(it->attacker_name, it->attacker_ref).c_str());
             r.key("defender_name");
-            r.value_string(recorded_or_cached_name(it->defender_name, it->defender_id).c_str());
+            r.value_string(recorded_or_cached_name(it->defender_name, it->defender_ref).c_str());
 
             // Participant arrays
             r.key("atk_participants"); r.begin_array();

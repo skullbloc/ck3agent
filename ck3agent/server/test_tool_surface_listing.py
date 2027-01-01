@@ -44,10 +44,9 @@ def _code_numbers() -> set:
     nums = {T.CHARACTERS_DEFAULT_ROWS, T.MARRIAGE_DEFAULT_ROWS, T.CONQUEST_TARGETS_DEFAULT_ROWS,
             T.MAP_GRAPH_HOPS_DEFAULT, T.MAP_GRAPH_MAX_NODES_DEFAULT, ms.QUERY_BATCH_MAX, T.QUERY_REPLY_KB,
             R.PENDING_RING_SIZE, R.PENDING_RING_SIZE + 1, R.PENDING_LIST_MAX, R.INSPECT_MAX_RESULTS_DEFAULT,
-            R.SCHEME_TARGETS_DEFAULT, R.WAR_SCORE_MIN, R.WAR_SCORE_MAX, R.STRADDLE_AGE, R.SPEED_MIN,
-            R.SPEED_MAX, R.WAIT_CAP_S, PA.AXIS_MIN, PA.AXIS_MAX, len(PA.AXES)}
-    for g in R.PHASE_GENOME.values():
-        nums |= set(g.values())
+            R.SCHEME_TARGETS_DEFAULT, R.WAR_SCORE_MIN, R.WAR_SCORE_MAX, R.SPEED_MIN,
+            R.SPEED_MAX, R.WAIT_CAP_S, PA.AXIS_MIN, PA.AXIS_MAX, PA.GREED_MAX, len(PA.AXES),
+            0}                                                      # "0 = yours", the ids' own default
     return nums
 
 
@@ -76,9 +75,10 @@ def test_the_constants_the_texts_quote_are_the_owning_codes():
     assert re.search(r"int max_results = (\d+);", _src("bridge/src/scheme_engine.cpp")).group(1) == \
         str(R.SCHEME_TARGETS_DEFAULT)
     qh = _src("bridge/src/query_handlers.cpp")
-    assert f"if (fallback > {R.WAR_SCORE_MAX}) fallback = {R.WAR_SCORE_MAX};" in qh
-    assert f"if (fallback < {R.WAR_SCORE_MIN}) fallback = {R.WAR_SCORE_MIN};" in qh
-    assert '(attacker_advantage > 0) ? "attacker"' in qh
+    total = _src("bridge/include/war_total.h")
+    assert f"s > {R.WAR_SCORE_MAX} ? {R.WAR_SCORE_MAX} : s < {R.WAR_SCORE_MIN} ? {R.WAR_SCORE_MIN} :" in total
+    assert "war_score_estimate(" in qh and "war_favored_side(war_score)" in qh
+    assert 'score > 0 ? "attacker"' in total
     sk = qh[qh.index("static int64_t extract_sort_key("):]
     sk = sk[:sk.index("\n}\n")]
     assert set(re.findall(r'strcmp\(sort_field, "([a-z_]+)"\)', sk)) | {"realm_counties"} == set(T.CHARACTER_SORTS)
@@ -113,8 +113,7 @@ def test_the_closed_sets_are_enums_read_from_the_code():
     assert set(q["detail"]["enum"]) >= set(T.CONQUEST_TARGETS_DETAILS)
     d = _defs()["discover"]["input_schema"]["properties"]
     assert set(d["action"]["enum"]) == {""} | set(T.TARGETS_ACTIONS)
-    sp = _defs()["set_phase"]["input_schema"]["properties"]["phase"]
-    assert all(p in sp["description"] for p in R.PHASES)
+    assert "no named postures" in _defs()["set_phase"]["input_schema"]["properties"]["phase"]["description"]
     args = _defs()["do"]["input_schema"]["properties"]["args"]["description"]
     for (intent, key), vals in __import__("do_intent_args").arg_values().items():
         assert f"{key}={'|'.join(vals)}" in args, (intent, key)
@@ -188,3 +187,46 @@ def test_a_clockless_seat_is_refused_a_clock_action_and_nothing_is_written(monke
         gw = Gw()
         env = asyncio.run(R.session_impl(gw, action=action))
         assert env["blocked"]["gate"] == "clock_owned_by_env" and gw.writes == [], action
+
+
+SWITCH_WORDS = ("disable_native_ai", "experimental", "release", "add ", "MULTI_REALM", "flag")
+
+
+def test_a_run_that_closes_the_switches_lists_none_of_them():
+    closed = _session_listing({R.CLOCK_OWNER_ENV_VAR: R.CLOCK_OWNER_ENV, R.SWITCHES_ENV_VAR: "closed"})
+    assert closed["enum"] == ["control", "whoami", "health"] and closed["props"] == ["action", "character_id"]
+    assert not [w for w in SWITCH_WORDS if w in closed["desc"]], closed["desc"]
+    # CONTROL: a server that is not told so lists what it listed before
+    open_ = _session_listing({R.CLOCK_OWNER_ENV_VAR: R.CLOCK_OWNER_ENV})
+    assert set(R.SESSION_SWITCH_ACTIONS) <= set(open_["enum"]) and set(R.SESSION_SWITCH_ARGS) <= set(open_["props"])
+    assert open_["desc"] == TT.SESSION_CORE + TT.SESSION_CLOCKLESS
+
+
+def test_a_run_that_closes_the_switches_refuses_each_and_writes_nothing(monkeypatch):
+    import asyncio
+
+    class Gw:
+        health = "ok"
+
+        def __init__(self):
+            self.sent = []
+
+        async def write(self, a, p=None):
+            self.sent.append(a)
+            return {"success": True}
+
+        async def read(self, a, p=None):
+            self.sent.append(a)
+            return {}
+
+        def game(self):
+            return {"date": "1066.9.15"}
+    monkeypatch.setenv(R.SWITCHES_ENV_VAR, "closed")
+    calls = [{"action": a, "character_id": 5, "flag": "off_goal_veto", "enabled": True} for a in R.SESSION_SWITCH_ACTIONS]
+    for kw in [*calls, {"action": "control", "character_id": 5, "disable_native_ai": True}]:
+        gw = Gw()
+        env = asyncio.run(R.session_impl(gw, **kw))
+        assert env["blocked"]["gate"] == "closed_by_run" and gw.sent == [], kw
+    gw = Gw()
+    env = asyncio.run(R.session_impl(gw, action="control", character_id=5))
+    assert (env.get("blocked") or {}).get("gate") != "closed_by_run" and gw.sent

@@ -123,8 +123,8 @@ def _plan_row(row: dict, res: dict) -> dict:
     out = {k: v for k, v in row.items() if k != "cb_options"}
     pc = out.get("precheck")
     if isinstance(pc, dict):
-        res.setdefault("precheck_rule", {k: pc[k] for k in ("limit", "not_checked") if k in pc})
-        out["precheck"] = {k: v for k, v in pc.items() if k not in ("limit", "not_checked")}
+        res.setdefault("precheck_rule", {k: pc[k] for k in ("limit", "not_checked", "basis") if k in pc})
+        out["precheck"] = {k: v for k, v in pc.items() if k not in ("limit", "not_checked", "basis")}
     return out
 
 
@@ -138,7 +138,7 @@ SPECS: dict = {
         # The titles lost, the highest tier first (k_france among 40 counties and baronies)
         "rank": {"news.titles_lost": lambda r: ("ekdcb".find(str(r.get("key") or "x")[:1]) % 6,)},
         "explain": ["money.breakdown_absent", "money.expenses_absent", "money.unit", "standing.monthly_note",
-                    "standing.succession_eta_basis", "military.unit", "military.who_commands",
+                    "military.unit", "military.who_commands",
                     "standing_policies.holds", "standing_policies.not_offered", "since.withheld.note",
                     "succession.scope", "news.ai_spends.what"],
         "drop": [("posture", "steer (its read form)"), ("standing_policies", "steer (its read form)"),
@@ -146,7 +146,10 @@ SPECS: dict = {
                  ("military", "inspect subject=armies")],
         "cut": [("evaluations", None), ("news.events_answered", None)],
         "keep": list(("news." + k for k in ("wars_ended", "liege_changed", "titles_lost", "ruler_changed",
-                                            "dynasty_head_changed", "rules_answered"))),
+                                            "dynasty_head_changed", "rules_answered",
+                                            "writes_resolved")))
+                # The creation price beside the land when the land is close (redesign.next_title_block)
+                + ["de_jure.next_title.price_in_hand"],
         "narrow": "depth=news reads the news alone; each dropped block names the call that reads it whole",
     },
     "plan_war": {
@@ -156,11 +159,14 @@ SPECS: dict = {
         "narrow": "max_results (rows by score), toward=<title key>; cbs target_id=<id> gives one target whole",
     },
     "succession_plan": {
-        "explain": ["partition_forecast.rule", "partition_forecast.titles_by", "levers.take_out_of_split.vows_rule",
-                    "levers.take_out_of_split.disinherit_rule", "death_estimate.source",
-                    "succession_eta_basis", "levers.*.readback", "partition_forecast.excluded_children.why"],
+        "explain": ["partition_forecast.rule", "levers.take_out_of_split.vows_rule",
+                    "levers.take_out_of_split.disinherit_rule",
+                    "levers.*.readback"],
         "drop": [("per_title_map", "inspect subject=title_succession title_id=<title>")],
-        "cut": [("partition_forecast.excluded_children", None), ("primary_heir.keeps_titles", None)],
+        "cut": [("primary_heir.keeps_titles", None)],
+        # invariant: page one always carries partition_verdict whole (each younger heir's verdict and the realm's
+        # bottom line), however many heirs; only the forecast's detail may move to a later page
+        "keep": ["partition_verdict"],
         "narrow": "inspect subject=heir_plan reads the heirs; inspect subject=title_succession one title",
     },
     "inspect:title": {
@@ -219,33 +225,39 @@ SPECS: dict = {
     "discover:scheme_types": {"compact": {"scheme_types": ("is_basic", "max_breaches")},
                               "cut": [("scheme_types", None)], "ids": {"scheme_types": "scheme"},
                               "narrow": "discover what=scheme_targets scheme=<key> for one"},
+    # The rows the game shows him first: a cut took them and left rows that only say "not shown"
+    **{f"discover:{_w}": {"rank": {"decisions": lambda r: (r.get("shown") is False,)},
+                          "cut": [("decisions", None)], "ids": {"decisions": "name"},
+                          "rest": {"decisions": lambda ids, w=_w: {"tool": "discover", "args": {"what": w, "decisions": ids}}},
+                          "narrow": "fewer keys in decisions; those cut are in the call beside them", "whole_rows": True}
+       for _w in ("decisions_annotated", "valid_decisions")},
 }
+# a listing's rows with a condition nobody read (`unchecked`) are shaped and cut as its `available` ones
+for _name, _spec in SPECS.items():
+    if _name.startswith("do:"):
+        for _part in ("rank", "compact", "ids", "rest"):
+            if "available" in _spec.get(_part, {}):
+                _spec[_part]["unchecked"] = _spec[_part]["available"]
+        _spec["cut"] = [c for (path, keep) in _spec.get("cut", []) for c in
+                        ([("unchecked", keep)] if path == "available" else []) + [(path, keep)]]
 DEFAULT_NARROW = "a narrower read: max_results, candidates, a title_key or a character_id where the call takes one"
-#: A purse row (gold, prestige, piety) whose change or unexplained part is at least this size stays on the news'
-#: first page, as `rules_answered` does: a fall of that size on a later page is a fall the seat may never read
-PURSE_KEEP_MIN = 50.0
+#: Every purse row stays on the news' first page, as `rules_answered` does: a fall on a later page is a fall the seat
+#: may never read
 PURSE_KEEP_CURRENCIES = ("gold", "prestige", "piety")
 
 
 def money_keep(res: Any) -> list:
-    """The paths of the purse rows a cut or a page must keep on the first page (PURSE_KEEP_MIN): news.purse.<currency>
-    for each currency whose |change| or |unexplained| is at least the threshold, and a ruler change's purse
-    (news.purse.new_ruler) whatever its size."""
+    """The paths of the purse rows a cut or a page must keep on the first page: news.purse.<currency> for each
+    currency that has a row, and a ruler change's purse (news.purse.new_ruler)."""
     purse = _value_at(res, "news.purse")
     if not isinstance(purse, dict):
         return []
     out = []
     if isinstance(purse.get("new_ruler"), dict):
-        # A ruler change: the purse is the new ruler's own (no change row to size); it is kept whole, as is every
-        # step kind's purse of that size
+        # A ruler change: the purse is the new ruler's own (no change row); it is kept whole
         out.append("news.purse.new_ruler")
     for cur in PURSE_KEEP_CURRENCIES:
-        row = purse.get(cur)
-        if not isinstance(row, dict):
-            continue
-        big = [abs(row[k]) for k in ("change", "unexplained")
-               if isinstance(row.get(k), (int, float)) and not isinstance(row.get(k), bool)]
-        if big and max(big) >= PURSE_KEEP_MIN:
+        if isinstance(purse.get(cur), dict):
             out.append("news.purse." + cur)
     return out
 
@@ -319,12 +331,42 @@ def _lists(o: Any, path: tuple = ()):
             yield from _lists(v, path + (k,))
 
 
+#: PLAYER PARITY: the fitted death band and the succession ETA built on it (ruler_death.estimate / eta_years) are
+#: not a player's reading. observe and succession_plan no longer produce them (ruler_death.health_view instead); a
+#: reply that still carries one (an older server, a recorded reply replayed) loses them here, on the one path
+#: every reply leaves by, ETA explanation included ("the year the game's monthly death check ... gives a 25 %
+#: chance of death"). {tool: (the dict's path in result, ("" = result itself), its fitted keys)}.
+FITTED_DEATH = {"observe": (("standing", ("succession_eta_years", "succession_eta_basis", "death_years_band")),),
+                "succession_plan": (("", ("succession_eta_years", "succession_eta_basis", "death_estimate")),)}
+
+
+def drop_fitted_death(env: Any, tool: str) -> Any:
+    """The reply without FITTED_DEATH's keys (a new envelope when any is there; the reply itself when none is)."""
+    paths = FITTED_DEATH.get(tool)
+    res = env.get("result") if isinstance(env, dict) else None
+    if not paths or not isinstance(res, dict):
+        return env
+    new_res = None
+    for path, keys in paths:
+        holder = (new_res or res) if not path else (new_res or res).get(path)
+        if not isinstance(holder, dict) or not any(k in holder for k in keys):
+            continue
+        new_res = dict(new_res or res)
+        kept = {k: v for k, v in holder.items() if k not in keys}
+        if path:
+            new_res[path] = kept
+        else:
+            new_res = kept
+    return env if new_res is None else dict(env, result=new_res)
+
+
 def sent(env: Any, tool: str, args: Optional[dict] = None) -> Any:
     """THE rule the server applies to a tool's reply (mcp_server calls this for each tool): a read is fit to CAP; a
     write's reply (do with an intent, declare_war, pass_turn, session) is sent whole; query fits its own replies
     first (mcp_server.fit_reply) and is not shaped again. With pages on (`pages_on`), a PAGED
     tool's reply is left whole here and paged once, in `delivered`."""
     a = args or {}
+    env = drop_fitted_death(env, tool)
     if tool in ("query", "declare_war", "pass_turn", "session") or (tool == "do" and a.get("intent")):
         return env
     if paged_key(tool, a) and pages_on():
@@ -345,6 +387,7 @@ def delivered(env: Any, tool: str, args: Optional[dict] = None, store: bool = Tr
     the shim's wrapper are at most CAP bytes. Writes are sent whole, as in `sent`; a read already shaped by `sent`
     is shaped again only if the prefix or the wrapper took it over, its earlier cuts kept in `truncated`."""
     a = args or {}
+    env = drop_fitted_death(env, tool)
     if tool in ("declare_war", "pass_turn", "session") or (tool == "do" and a.get("intent")):
         return env
     k = paged_key(tool, a)
@@ -742,7 +785,7 @@ PAGE_ORDER = {
     "observe": ["goal", "standing", "de_jure", "wars", "war_brief", "war_stance_brief", "money", "liege",
                 "succession", "since", "self", "news", "military", "council_brief", "council", "posture",
                 "standing_policies", "evaluations"],
-    "plan_war": ["empty_reason", "offensive_war_open", "committed_strength", "lifecycle", "precheck_rule",
+    "plan_war": ["empty_reason", "offensive_war_open", "committed_strength", "lifecycle", "checked", "left_out_for_allies", "precheck_rule",
                  "targets", "excluded"],
     # The summary first (a harness's de-jure metric reads summary.held off the first page; live, with the
     # counties split from page 1 the summary went to page 2 and the metric read unreadable), what the title needs and
@@ -751,14 +794,17 @@ PAGE_ORDER = {
     "cbs": ["target_state", "valid_options", "strength_verdict", "committed_strength", "offensive_war_open",
             "ducal_conquest", "defender_allies", "invalid_by_gate", "by_family"],
     "succession_plan": ["dynasty_warning", "line_risk", "outcome", "passes_intact", "at_war", "eligible_heir_count",
-                        "succession_eta_years", "crown_titles", "primary_heir", "breaker", "prevent_split",
-                        "death_estimate", "partition_forecast",
+                        "ruler_health", "partition_verdict", "crown_titles", "primary_heir", "breaker",
+                        "prevent_split",
+                        "partition_forecast",
                         "levers", "per_title_map"],
 }
 #: The news rows in the order the goal reads them, when the news is laid out by its rows (after the kept ones):
 #: a threat to the realm, what the realm gained or will lose, what the AI did or was stopped from doing on the goal's
-#: chain, the purse; the rest (council, events, schemes, the map) after, in reply order
-NEWS_FIRST = ("attackers_new", "wars_started", "war_declared_on", "factions_against_you", "faction_demands_answered",
+#: chain, the purse; the rest (council, events, schemes, the map) after, in reply order. The faction line (a faction
+#: over its demand threshold, faction_war_read) leads them
+NEWS_FIRST = ("faction_line",
+              "attackers_new", "wars_started", "war_declared_on", "factions_against_you", "faction_demands_answered",
               "titles_gained", "counties_left_realm", "asks_answered", "split_leaves_realm", "heir_split_ahead", "succession_turned_split", "claims_lost",
               "claims_gained", "wars_at_we_win", "allies_joined", "ai_vetoed", "idle", "purse", "fabrication",
               "letter_rule_raised", "claim_declined", "ai_acted")
@@ -770,6 +816,19 @@ KEPT_UNTIL = "the same call again, or the game date moving; other calls' pages a
 #: names its row), so more whole rows fit on the first page; nothing is dropped (plan_war: a row's cb_options were
 #: 2.2 of its 4 KB at Munster, where 2 rows filled a page)
 PAGE_DETAIL = {"plan_war": {"targets": (("cb_options",), "rank")}}    # rank: unique in a reply (names repeat)
+#: per tool, the parts laid out after every other block (each where room is), so the block holding them keeps its
+#: other parts where they were: observe's succession block with the law and heir reads (2 KB) went whole to page 2
+#: in the recorded West Francia reply, its outcome and heirs with it; the first-page `succession_line` names them
+PAGE_LATE = {"observe": ("succession.laws", "succession.heirs_two_deep")}
+#: per tool, the first-page lines (scalars, laid out first) whose bytes come out of the `more` reserve rather than the
+#: page's room, at most FIRST_LINE_MAX each: the recorded West Francia reply's first page was full to 8 bytes and its
+#: `more` block took 304 of its 600, so a line laid in the room moved a news block to page 2
+FIRST_LINES = {"observe": ("succession_line", "faction_line")}
+FIRST_LINE_MAX = 400
+#: the most the first-page lines together take out of the `more` reserve: with a faction line beside the succession
+#: line, the reserve keeps 100 bytes and the 220 of a later page's line for the `more` block (304 in the recorded
+#: West Francia reply; the block's id lists give way first when it is over)
+FIRST_LINES_TOTAL_MAX = 500
 #: the fields that name a row in the `more` block, first found wins
 ROW_ID_FIELDS = ("id", "target_id", "character_id", "title_id", "key", "target_name", "law", "label", "name", "title")
 #: the bytes the `more` block may take on the first page
@@ -946,7 +1005,9 @@ def paginate(env: Any, tool: str, args: Optional[dict] = None, cap: int = CAP, s
                                     for r in rows if isinstance(r, dict) and any(f in r for f in fields)]
     frame = {k: v for k, v in env.items() if k != "result"}
     room = cap - size({**frame, "result": {}}) - 220          # a later page's own `more` line
-    pager = _Pager(room, room - MORE_RESERVE, split=tool in PAGE_SPLIT)
+    lines = min(FIRST_LINES_TOTAL_MAX, sum(min(FIRST_LINE_MAX, size({k: res[k]}) - 1) for k in FIRST_LINES.get(tool)
+                                           or () if isinstance(res.get(k), str)))
+    pager = _Pager(room, room - MORE_RESERVE + lines, split=tool in PAGE_SPLIT)
     # The spec's `keep` parts go first, after the summary
     keep = keep_paths_of(SPECS.get(tool) or {}, res, tool)
     ordered = _ordered(res, tool)
@@ -976,10 +1037,14 @@ def paginate(env: Any, tool: str, args: Optional[dict] = None, cap: int = CAP, s
                 # every other row, went WHOLE to page 2, unread): the rest goes by its keys, the goal's first
                 # (NEWS_FIRST), each on the first page with room
                 pager.add(path + (kk,), vv)
+    late = [kp for kp in PAGE_LATE.get(tool) or () if kp not in keep and _value_at(res, kp) not in (None, [], {})]
+    placed |= {tuple(kp.split(".")) for kp in late}
     for k, v in ordered:
         if not isinstance(v, (dict, list)):
             continue
         rest_of((k,), v)
+    for kp in late:
+        pager.add(tuple(kp.split(".")), _value_at(res, kp))
     pages = pager.pages
     n = len(pages)
     if n == 1:                                                # it fitted once laid out (never over by much)

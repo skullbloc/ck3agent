@@ -29,7 +29,7 @@ from typing import Any, Optional
 #: marriage send (a marriage test run), take_vows sent and answered; divorce not yet.
 LEVERS_OTHER_DYNASTY = (
     "take_vows_interaction on him (target him; 10 or older, your courtier; devoted blocks inheritance; "
-    "350 piety for your child; he may refuse)",
+    "350 piety for your child; he may refuse; only if you head your faith and it has no monastic order)",
     "disinherit cannot: it needs him in your dynasty",
     "a son of a later marriage is younger: he does not displace him",
     "live past him, or have him outlived: the line is read at your death",

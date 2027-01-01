@@ -75,7 +75,7 @@ def _probe(env: dict) -> tuple[int, list, str]:
     code = ("import json, mcp_server as m; "
             "print(json.dumps(sorted(t['name'] for t in m.registered_tool_definitions())))")
     r = subprocess.run([sys.executable, "-c", code], cwd=str(HERE), capture_output=True,
-                       text=True, timeout=180, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                       text=True, timeout=180, env={**{k: v for k, v in os.environ.items() if k in ("SYSTEMROOT", "USERPROFILE", "CK3_BRIDGE_ENDPOINT")}, "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                                                     **env})
     names = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 else []
     return r.returncode, names, r.stderr
@@ -217,8 +217,7 @@ def test_session_action_enum_is_its_branches_and_has_add():
     assert _enum("session", "action") == list(R.SESSION_ACTIONS)
 
 
-def test_set_phase_observe_and_query_enums_are_their_constants():
-    assert _enum("set_phase", "phase") == list(R.PHASES) == list(R.PHASE_GENOME)
+def test_observe_and_query_enums_are_their_constants():
     assert _enum("observe", "depth") == list(R.OBSERVE_DEPTHS)
     assert _enum("query", "domain") == list(T.QUERY_DOMAINS)
     assert _enum("query", "domains") == list(T.QUERY_DOMAINS)
@@ -630,8 +629,7 @@ def test_NIT3_a_war_under_another_or_an_unread_cb_is_not_already_at_war(row_cb):
     old war back as the one declared (before: `applied` on any attacker war)."""
     gw = Gw({"get_active_wars": {"wars": [_war(row_cb)]}},
             write_reply={"success": False, "reason": "invalid_cb"})
-    env = run(R.declare_war_impl(gw, character_id=30853, target_id=555, cb="claim_cb",
-                                 confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, character_id=30853, target_id=555, cb="claim_cb"))
     assert not any(w.get("code") == "already_at_war" for w in env["warnings"]), env
     assert env.get("verdict") != "applied", env
     assert [a for a, _ in gw.writes], "the declaration was dispatched"
@@ -639,8 +637,7 @@ def test_NIT3_a_war_under_another_or_an_unread_cb_is_not_already_at_war(row_cb):
 
 def test_NIT3_the_readback_does_not_take_a_pre_existing_war_under_another_cb():
     gw = Gw({"get_active_wars": {"wars": [_war("county_conquest_cb")]}})
-    env = run(R.declare_war_impl(gw, character_id=30853, target_id=555, cb="claim_cb",
-                                 confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, character_id=30853, target_id=555, cb="claim_cb"))
     assert env.get("verdict") != "applied" or env["result"]["war_id"] != 77, env
 
 
@@ -670,7 +667,7 @@ def test_m7_a_war_for_another_or_an_unread_title_is_not_already_at_war(titles):
     gw = Gw({"get_active_wars": {"wars": [_titled(titles)]}},
             write_reply={"success": False, "reason": "invalid_cb"})
     env = run(R.declare_war_impl(gw, character_id=30853, target_id=555,
-                                 cb="county_conquest_cb", cb_title_id=1201, confirm_straddle=True))
+                                 cb="county_conquest_cb", cb_title_id=1201))
     assert not any(w.get("code") == "already_at_war" for w in env["warnings"]), env
     assert env.get("verdict") != "applied", env
     assert [a for a, _ in gw.writes], "the declaration was dispatched"
@@ -678,7 +675,7 @@ def test_m7_a_war_for_another_or_an_unread_title_is_not_already_at_war(titles):
 
 @pytest.mark.parametrize("cb", ["tribal_subjugation_cb", "vassalization_cb", "make_tributary_cb"])
 def test_m7_a_mode0_cb_names_no_title_and_matches_on_the_cb(cb):
-    """Witness n5: make_tributary_cb is mode 0 too (target_mode 0, live rows
+    """make_tributary_cb is mode 0 too (target_mode 0, live rows
     target_titles []); RED without the rule for it: a nonzero cb_title_id could never
     match its war, and the declaration was dispatched again."""
     gw = Gw({"get_active_wars": {"wars": [_titled([], cb=cb)]}})
@@ -693,7 +690,7 @@ def test_n5_a_mode0_cb_is_dispatched_with_no_title():
     actor for every CB, before and after this code.)"""
     gw = Gw({"get_active_wars": {"wars": []}}, write_reply={"success": False, "reason": "invalid_cb"})
     run(R.declare_war_impl(gw, character_id=30853, target_id=555, cb="make_tributary_cb",
-                           cb_title_id=1201, confirm_straddle=True))
+                           cb_title_id=1201))
     assert gw.writes, "the declaration was dispatched"
     sends = [w for w in gw.writes if w[1].get("template") != "activity"]   # The activity read first
     assert sends[0][1].get("cb_title_id") == 0, sends[0][1]
@@ -710,12 +707,10 @@ def test_m7_a_failed_pre_read_refuses_and_sends_nothing(reply, gate):
     """RED without the rule: a failed get_active_wars read was "no wars": the war cap
     and the idempotency check were skipped and the war was dispatched."""
     gw = Gw({"get_active_wars": reply})
-    env = run(R.declare_war_impl(gw, character_id=30853, target_id=555, cb="claim_cb",
-                                 confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, character_id=30853, target_id=555, cb="claim_cb"))
     assert env["ok"] is False and env["blocked"]["gate"] == gate, env
     assert gw.writes == [], "nothing was declared"
     # the control: the same call over a read that came back is dispatched
     ok = Gw({"get_active_wars": {"wars": [], "war_count": 0}})
-    run(R.declare_war_impl(ok, character_id=30853, target_id=555, cb="claim_cb",
-                           confirm_straddle=True))
+    run(R.declare_war_impl(ok, character_id=30853, target_id=555, cb="claim_cb"))
     assert ok.writes, "a read that came back lets the declaration through"

@@ -1,10 +1,12 @@
 """A seat's orders to its own ruler's armies, `do(intent="army")`.
 
-Built from static evidence (re/findings/re_army_orders.md) and run on a live game
+Built from static evidence and run on a live game
 (disbands executed and the army gone at once, the game's
 refusal reasons, a move the AI cleared within a day, a hold that kept the move for its days and
-dropped the AI's orders, a release the AI took back the next day; no crash). OFF unless the
-environment turns it on:
+dropped the AI's orders, a release the AI took back the next day; no crash; raiding switched off and
+on with the flag read back, and the game's refusal at war). The raid order has since carried the
+ruler's whole id: the same number for a ruler of the start save, and not run for one born in the
+game. OFF unless the environment turns it on:
 
   CK3_BRIDGE_ARMY_ORDERS=1  disband, move and raid (the bridge's army_disband / army_move /
                             army_raid)
@@ -25,7 +27,7 @@ army_orders_off / army_hold_off before the bridge is asked.
                                           the game's move order (CMoveUnitCommand); the
                                           reply says whether the army's path now ends there
   action=raid {army_id, on, check}        the army window's raid toggle (CToggleRaidingCommand,
-                                          NOT RUN LIVE): on=true starts raiding, false
+                                          run live, as said above): on=true starts raiding, false
                                           stops it; sent only when the army is not already so; the
                                           reply reads the army's raiding flag back
   action=hold {army_id, days}             the AI's own move orders for that army are dropped
@@ -97,17 +99,9 @@ def listed(environ=None) -> bool:
     return orders_on(environ) or hold_on(environ)
 
 
-#: The args table's mark on an action no live run has proven. Raid is proven
-#: (a test run, rows 9-10: check, apply off and on with the flag read back, and the game's refusal at war), so no
-#: action is marked
-UNPROVEN_LIVE: dict = {}
-
-
 def listed_actions(environ=None) -> tuple:
-    """The army actions do's args table lists: those of the switches that are on, an action not yet run on a live
-    game marked so (UNPROVEN_LIVE); empty with both off."""
-    acts = (_ORDER_ACTIONS if orders_on(environ) else ()) + (_HOLD_ACTIONS if hold_on(environ) else ())
-    return tuple(UNPROVEN_LIVE.get(a, a) for a in acts)
+    """The army actions do's args table lists: those of the switches that are on; empty with both off."""
+    return (_ORDER_ACTIONS if orders_on(environ) else ()) + (_HOLD_ACTIONS if hold_on(environ) else ())
 
 
 def do_sentence(environ=None) -> str:
@@ -122,6 +116,46 @@ def do_sentence(environ=None) -> str:
     if hold_on(environ):
         parts.append("army action=hold drops the AI's own move orders for days=1..365")
     return ("Armies: the game's AI raises them; " + "; ".join(parts) + "; " + tail)
+
+
+def _orders_words(environ=None) -> str:
+    """What the seat can order its armies, for the switches this server booted with; "" with both off."""
+    parts = []
+    if orders_on(environ):
+        parts.append("disband an army, move it to a barony or county (the AI replaces a move within a day unless the army is "
+                     "held) and start or stop its raiding")
+    if hold_on(environ):
+        parts.append("hold an army, which drops the AI's own move orders for its days")
+    return "; ".join(parts)
+
+
+def who_moves(environ=None) -> str:
+    """session whoami's `armies_are_moved_by`."""
+    o = _orders_words(environ)
+    if not o:
+        return ("the game's own AI for this character; it is influenced by the personality weights in posture, not "
+                "commanded directly")
+    return ("the game's own AI for this character, influenced by the personality weights in posture; with do intent army you "
+            f"can {o}. No call raises, merges or splits armies")
+
+
+def who_commands(environ=None) -> str:
+    """observe's military.who_commands."""
+    out = ("the game's AI raises and leads your armies; you set the war (declare_war, plan_war), the posture (set_phase) and "
+           "the men-at-arms you recruit (do intent men_at_arms)")
+    o = _orders_words(environ)
+    return out + (f"; with do intent army you can {o}" if o else "")
+
+
+def no_siege_words(environ=None) -> str:
+    """The war view's words on a war of the seat's with no siege in it."""
+    tail = "call allies into the war (do(intent=\"call_ally\")), or leave it open"
+    if orders_on(environ):
+        return ("the game's AI leads your armies and none is besieging in this war; no call orders a siege, but an army that "
+                "stands on an enemy holding besieges it: move one there (do intent army action=move; "
+                + ("hold it there with action=hold" if hold_on(environ) else "the AI may lead it off again within a day")
+                + "), " + tail)
+    return ("the game's AI leads your armies and is not besieging in this war, and no lever here makes it; " + tail)
 
 
 async def title_key_of(gw, value) -> tuple:
@@ -173,10 +207,9 @@ def _int(v) -> Optional[int]:
 
 #: A recorded game (1068.03-12) refused twelve disbands "hostile Armies are around" while no read named
 #: whose. Where the game's disband check looks (ArmyDisbandCore: the army's county and the counties next to it,
-#: every unit of a ruler hostile to you there; re/findings/re_armies_around.md)
+#: every unit of a ruler hostile to you there)
 AROUND_RULE = ("the game counts any unit of a ruler hostile to you (at war with you, or raiders) in your army's "
                "county or a county next to it, wherever that is: move away from them, then disband")
-AROUND_UNPROVEN = "built, not proven live"
 
 
 #: The game's own refusal words that name their cause, and that cause in full (the hostile-army rule is only
@@ -190,6 +223,17 @@ GAME_REASON_WHY = (
 def game_reason_why(reason: Any) -> Optional[str]:
     low = str(reason or "").lower()
     return next((w for needle, w in GAME_REASON_WHY if needle in low), None)
+
+
+#: What the map says of an army's way over the sea (NFleet's embark cost and maintenance; the fleet concept's text)
+EMBARK_RULE = ("an army whose way crosses the sea embarks by itself and pays gold for it: 1 for every 100 men, and its upkeep is "
+               "25% dearer while at sea; it also starts to lose supplies after 30 days there")
+
+
+def sea_words(sent: bool) -> str:
+    """The fee of a move over the sea; whether this one's way crosses it is not read."""
+    return (f"whether this way crosses the sea is not read. {EMBARK_RULE}"
+            + ("" if sent else ". The game picks the way when the order is sent"))
 
 
 def around_words(raw: Mapping[str, Any]) -> Optional[str]:
@@ -320,7 +364,7 @@ async def do_army(gw, a: dict, character_id: int, actor, environ=None) -> dict[s
             summary += f". {why}"
         elif words is not None:
             # Whose armies the game's check counts, and the rule
-            summary += f". {words}. {AROUND_RULE} ({AROUND_UNPROVEN})"
+            summary += f". {words}. {AROUND_RULE}"
         if echo:
             result["titles_named"] = echo
         if action in _ORDER_ACTIONS:
@@ -329,6 +373,8 @@ async def do_army(gw, a: dict, character_id: int, actor, environ=None) -> dict[s
         return refuse(code, summary, result=result)
     if action in ("disband", "move", "raid") and raw.get("check") is True:
         result["checked_only"] = True
+    if action == "move":
+        result["embarking"] = sea_words(raw.get("check") is not True)
     if echo:
         result["titles_named"] = echo
     return R.envelope("do", actor=actor, game=gw.game(), bridge_health=gw.health, result=result)

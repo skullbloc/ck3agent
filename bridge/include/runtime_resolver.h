@@ -129,7 +129,7 @@ struct ResolvedOffsets {
 
 // RTTI target definition
 struct RttiTarget {
-    const char* mangled_name;   // e.g. "11CAIManager"
+    const char* mangled_name;   // the class name behind its own length: "10CAIManager"
     int vtable_slot;            // which vtable entry (-1 = just find vtable base)
     size_t result_offset;       // offsetof(ResolvedOffsets, field)
     size_t vtable_offset;       // offsetof for vtable storage (0 = don't store)

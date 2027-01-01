@@ -184,29 +184,12 @@ def test_the_games_error_text_is_the_refusal():
 
 
 def test_a_marker_the_logger_wrote_late_is_read_back():
-    gw = Gw(ran("council_task", guard="unseen", seat="councillor_spymaster",
-                task_used="task_find_secrets"),
-            state={"late_guard": "refused"})
-    env = run(R.do_impl(gw, intent="council_task", character_id=ME,
-                        args={"task": "task_find_secrets", "target_character_id": FOE}))
+    gw = Gw(ran("sway", guard="unseen"), state={"late_guard": "refused"})
+    env = run(R.do_impl(gw, intent="interact", character_id=ME,
+                        args={"interaction": "sway_interaction", "target_id": FOE}))
     assert any(a == "query_script_log" and p.get("token") == "SACT_9" for a, p in gw.reads)
-    assert env["verdict"] == "rejected" and env["blocked"]["gate"] == "engine_refused"
-    assert env["blocked"]["raw_reason"] == "no_councillor_in_seat"
+    assert env["verdict"] == "rejected" and env["blocked"]["gate"] == "interaction_invalid"
     assert env["result"]["marker_read_late"] is True
-
-
-def test_a_council_task_applies_on_the_councils_read_back():
-    def set_task(st, _p):
-        st["council"][0]["current_task"] = "task_find_secrets"
-    gw = Gw(ran("council_task", seat="councillor_spymaster", task_used="task_find_secrets"),
-            on_write=set_task)
-    env = run(R.do_impl(gw, intent="council_task", character_id=ME,
-                        args={"task": "task_find_secrets", "target_character_id": FOE}))
-    (p,) = scripts_sent(gw)
-    assert p == {"actor_id": ME, "task": "task_find_secrets", "seat": "",
-                 "target_character_id": FOE, "template": "council_task"}
-    assert env["verdict"] == "applied", env
-    assert env["result"]["readback"]["previous_task"] == "task_disrupt_schemes"
 
 
 def test_no_answer_from_the_bridge_is_pending_not_rejected():
@@ -222,8 +205,7 @@ def test_declare_war_runs_start_war_under_can_declare_war():
         st["wars"].append({"war_id": 77, "attacker_id": ME, "defender_id": FOE, "cb_type": "claim_cb",
                            "target_titles": [1141], "name": "War"})
     gw = Gw(ran("declare_war"), on_write=war)
-    env = run(R.declare_war_impl(gw, ME, target_id=FOE, cb="claim_cb", cb_title_id=1141,
-                                 confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, ME, target_id=FOE, cb="claim_cb", cb_title_id=1141))
     (p,) = scripts_sent(gw)
     assert p == {"actor_id": ME, "target_id": FOE, "cb": "claim_cb", "cb_title_id": 1141,
                  "claimant_id": ME, "template": "declare_war"}
@@ -235,8 +217,7 @@ def test_declare_war_runs_start_war_under_can_declare_war():
 
 def test_a_war_the_games_check_refuses_says_so_with_the_doors():
     gw = Gw(ran("declare_war", guard="refused"))
-    env = run(R.declare_war_impl(gw, ME, target_id=FOE, cb="claim_cb", cb_title_id=1141,
-                                 confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, ME, target_id=FOE, cb="claim_cb", cb_title_id=1141))
     assert env["verdict"] == "rejected"
     assert env["blocked"]["gate"] == "cb_invalid_for_target"
     assert env["blocked"]["raw_reason"] == "can_declare_war_false"
@@ -246,8 +227,7 @@ def test_a_war_the_games_check_refuses_says_so_with_the_doors():
 
 def test_a_war_that_ran_and_is_not_listed_is_not_applied():
     gw = Gw(ran("declare_war"))
-    env = run(R.declare_war_impl(gw, ME, target_id=FOE, cb="claim_cb", cb_title_id=1141,
-                                 confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, ME, target_id=FOE, cb="claim_cb", cb_title_id=1141))
     assert env["verdict"] == "rejected" and env["blocked"]["gate"] == "write_not_applied"
 
 
@@ -261,9 +241,9 @@ def test_an_unaddressable_character_goes_the_native_way_and_says_so():
 
 
 def test_a_bridge_refusal_before_the_game_is_typed():
-    gw = Gw({"success": False, "action": "script_action", "reason": "task_not_found",
-             "detail": "task_nope"})
-    env = run(R.do_impl(gw, intent="council_task", character_id=ME, args={"task": "task_nope"}))
+    gw = Gw({"success": False, "action": "script_action", "reason": "bad_character_ref",
+             "detail": "target_id"})
+    env = run(R.do_impl(gw, intent="interact", character_id=ME, args={"interaction": "sway_interaction", "target_id": FOE}))
     assert env["verdict"] == "rejected" and [a for a, _ in gw.writes] == ["script_action"]
 
 
@@ -279,7 +259,7 @@ def test_peace_and_the_war_intents_stay_native():
 def test_set_policy_is_refused_without_the_mod():
     gw = Gw(ran("set_policy"), state={"mod_enabled": False})
     env = run(R.do_impl(gw, intent="set_policy", character_id=ME,
-                        args={"policy": "join_liege_wars", "on": True}))
+                        args={"policy": "stay_out_of_liege_factions", "on": False}))
     assert env["verdict"] == "rejected" and env["blocked"]["raw_reason"] == "policy_mod_not_loaded"
     assert scripts_sent(gw) == []
 
@@ -298,7 +278,7 @@ def test_an_unread_mod_check_is_a_read_failure_not_mod_absent(monkeypatch):
         return await real(action, params)
     monkeypatch.setattr(gw, "read", read)
     env = run(R.do_impl(gw, intent="set_policy", character_id=ME,
-                        args={"policy": "join_liege_wars", "on": True}))
+                        args={"policy": "stay_out_of_liege_factions", "on": False}))
     assert env["verdict"] == "rejected" and env["blocked"]["gate"] == "read_timeout"
     assert env["blocked"]["raw_reason"] == "policy_mod_check_unread" and env["blocked"]["retryable"] is True
     assert scripts_sent(gw) == []
@@ -307,13 +287,13 @@ def test_an_unread_mod_check_is_a_read_failure_not_mod_absent(monkeypatch):
 def test_set_policy_applies_when_the_game_reads_the_variable_back():
     def ledger(st, p):
         st["policies"][p["policy"]] = p["template"] == "set_policy"
-    gw = Gw(ran("set_policy"), on_write=ledger)
+    gw = Gw(ran("clear_policy"), state={"policies": {"stay_out_of_liege_factions": True}}, on_write=ledger)
     env = run(R.do_impl(gw, intent="set_policy", character_id=ME,
-                        args={"policy": "stay_out_of_liege_factions", "on": True}))
+                        args={"policy": "stay_out_of_liege_factions", "on": False}))
     assert scripts_sent(gw) == [{"actor_id": ME, "policy": "stay_out_of_liege_factions",
-                                 "template": "set_policy"}]
+                                 "template": "clear_policy"}]
     assert env["verdict"] == "applied", env
-    assert env["result"]["policies"]["policies"]["stay_out_of_liege_factions"] is True
+    assert env["result"]["policies"]["policies"]["stay_out_of_liege_factions"] is False
     gw2 = Gw(ran("clear_policy", guard="refused"))
     env2 = run(R.do_impl(gw2, intent="set_policy", character_id=ME,
                          args={"policy": "stay_out_of_liege_factions", "on": False}))
@@ -350,7 +330,7 @@ def test_observe_carries_the_standing_policies():
     assert found
     view = run(R.policies_of(Gw(None, state={"policies": {"join_liege_wars": True}}), ME))
     assert view["policies"] == {"join_liege_wars": True, "stay_out_of_liege_factions": False}
-    assert view["mod_enabled"] is True and "set_policy" in view["set_with"]
+    assert view["mod_enabled"] is True and view["set_with"] is None and "none can be switched on" in view["holds"]
 
 
 # The bridge pins the seat a seat set (council_pin.h) and says so
@@ -362,27 +342,16 @@ def _council_warning(env):
 
 
 def test_the_council_warning_carries_the_bridges_pin_word():
-    def set_task(st, _p):
-        st["council"][0]["current_task"] = "task_find_secrets"
-    gw = Gw(ran("council_task", seat="councillor_spymaster", task_used="task_find_secrets",
-                ai_pin="pinned"), on_write=set_task)
-    env = run(R.do_impl(gw, intent="council_task", character_id=ME,
-                        args={"task": "task_find_secrets", "target_character_id": FOE}))
-    assert env["verdict"] == "applied", env
-    w = _council_warning(env)
-    assert w["ai_pin"] == "pinned", w
-    assert w["is_known_limitation"] is True   # unproven live: still a limitation
+    for pin in ("pinned", None):                             # a reply without the word reads None, never "pinned"
+        gw = Gw({})
 
-
-def test_a_reply_without_the_pin_word_is_none_not_pinned():
-    def set_task(st, _p):
-        st["council"][0]["current_task"] = "task_find_secrets"
-    gw = Gw(ran("council_task", seat="councillor_spymaster", task_used="task_find_secrets"),
-            on_write=set_task)
-    env = run(R.do_impl(gw, intent="council_task", character_id=ME,
-                        args={"task": "task_find_secrets", "target_character_id": FOE}))
-    w = _council_warning(env)
-    assert "ai_pin" in w and w["ai_pin"] is None, w
+        async def write(action, params=None, _pin=pin):
+            return {"success": True, "action": action, "applied": True, **({"ai_pin": _pin} if _pin else {})}
+        gw.write = write
+        env = run(R.do_impl(gw, intent="council_task", character_id=ME, args={"task": "task_disrupt_schemes"}))
+        assert env["verdict"] == "applied", env
+        w = _council_warning(env)
+        assert w["ai_pin"] == pin and w["is_known_limitation"] is True, w
 
 
 # ── A marker the closed channel could not carry is not "not applied" ──
@@ -418,9 +387,9 @@ def test_the_re_pilots_case_a_closed_channel_is_pending_unreadable_never_not_app
 def test_set_policy_with_a_closed_channel_is_pending_not_write_not_applied():
     """A recorded game's set_policy replies of two seats (1090.11): write_not_applied while
     the log was dark."""
-    gw = Gw(unseen("set_policy", CLOSED))
+    gw = Gw(unseen("clear_policy", CLOSED))
     env = run(R.do_impl(gw, intent="set_policy", character_id=ME,
-                        args={"policy": "join_liege_wars", "on": True}))
+                        args={"policy": "stay_out_of_liege_factions", "on": False}))
     assert env["verdict"] == "pending" and env["pending"]["raw_reason"] == "script_log_unreadable", env
 
 
@@ -439,6 +408,13 @@ def test_a_reply_with_no_channel_reading_is_never_read_as_open():
                             args={"interaction": "gift_interaction", "target_id": FOE}))
         assert env["verdict"] == "pending" and env["result"]["guard"] == "log_unreadable", (ch, env)
         assert env["result"]["script_log_channel"]["state"] in ("unmeasured", "not_reported")
+
+
+def test_a_full_error_log_is_said_and_never_read_as_no_error():
+    for r, want in ((dict(ran("gift"), errors_unread="error_log_full"), "error_log_full"), (ran("gift"), None)):
+        env = run(R.do_impl(Gw(r), intent="interact", character_id=ME,
+                            args={"interaction": "gift_interaction", "target_id": FOE}))
+        assert env["result"].get("errors_unread") == want, env
 
 
 def test_a_late_read_that_finds_the_channel_open_keeps_unseen():

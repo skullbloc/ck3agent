@@ -23,7 +23,7 @@ import sys
 import uuid
 from pathlib import Path
 
-PROXY_DLLS = ("version.dll", "winmm.dll", "dinput8.dll")
+PROXY_DLLS = ("msacm32.dll", "version.dll", "winmm.dll", "dinput8.dll")
 
 
 class InspectError(ValueError):

@@ -8,7 +8,7 @@ imperial_policy_faction on the 867 save). The cleaners drop the bare header
 reason then says redesign.NO_GAME_DETAIL instead of an empty header or nothing.
 
 inspect(pending): a rejected row always carries either the game's reason or that
-sentence, also when the bridge sent no detail at all (w12-full-r2: designate_heir
+sentence, also when the bridge sent no detail at all (a recorded game: designate_heir
 11657 -> 14778 rejected, interaction_not_valid_for_target, detail None, and the
 player read nothing).
 """

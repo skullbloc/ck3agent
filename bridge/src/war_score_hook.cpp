@@ -18,10 +18,12 @@
 // that should never fire during normal gameplay.
 
 #include "action_dispatch_internal.h"
+#include "war_reads.h"
 #include "init_order.h"   // CK3_EARLY_INIT
 #include "world_epoch.h"
 
 #include <shared_mutex>
+#include <cinttypes>
 #include <unordered_map>
 
 namespace bridge {
@@ -132,7 +134,7 @@ static void* g_orig_war_score_update = nullptr;
 //                        functions in the breakdown sum.
 //   LandlessScore      — resolves the CB primary attacker (war+0x228) via
 //                        CharacterDB, walks the attacker's title_realm_data
-//                        (char+0x1B8), and iterates the MAA_REGIMENT_REFS
+//                        (char+0x1B8), and iterates the RAISED_ARMY_IDS
 //                        CPdxArray at title_realm+0x278, looking up each
 //                        regiment id in OWNER_LINK_DB. Defended by
 //                        landless_realm_valid(): validates the
@@ -329,7 +331,7 @@ static bool occupation_chain_valid(uintptr_t wp) {
 //           occupation_chain_valid does not cover it.
 //       (c) Resolved attacker's title_realm_data ptr — sentinel/freed value
 //           crashes the +0x1F8 and +0x278 reads.
-//       (d) MAA_REGIMENT_REFS CPdxArray sanity — count bound + data ptr
+//       (d) RAISED_ARMY_IDS CPdxArray sanity — count bound + data ptr
 //           mapping; a garbage count or unmapped data ptr crashes the loop.
 //       (e) OWNER_LINK_DB slot table contents — sentinel 0x1 in a slot
 //           (analogous to the participant trap) crashes the +0x10 verify
@@ -356,7 +358,7 @@ static bool landless_realm_valid(uintptr_t wp) {
     // theoretical max is bounded by holding count (typically << 50). 4096
     // is the same bound used for the battle list — generous-but-rejects-garbage.
     constexpr int32_t MAA_REFS_MAX_COUNT = 4096;
-    // ck3::title_realm::MAA_REGIMENT_REFS is a CPdxArray (count at
+    // ck3::title_realm::RAISED_ARMY_IDS is a CPdxArray (count at
     // pdx_array::COUNT). The is_landless predicate's read at
     // title_realm+0x1F8 (CAPITAL_BARONY_ID) is implicitly covered by the
     // title_realm mapping check below.
@@ -403,10 +405,10 @@ static bool landless_realm_valid(uintptr_t wp) {
     if (title_realm == 0) return true;   // unlanded — function returns 0 early
     if (!is_mapped(title_realm)) return false;
 
-    // (d) MAA_REGIMENT_REFS CPdxArray sanity. The +0x1F8 read for the
+    // (d) RAISED_ARMY_IDS CPdxArray sanity. The +0x1F8 read for the
     // is_landless predicate is implicitly covered by is_mapped(title_realm)
     // (struct is ≥0x500 bytes for any populated title_realm).
-    uintptr_t maa_arr   = title_realm + ck3::title_realm::MAA_REGIMENT_REFS;
+    uintptr_t maa_arr   = title_realm + ck3::title_realm::RAISED_ARMY_IDS;
     int32_t   maa_count = safe_read<int32_t>(maa_arr + pdx_array::COUNT);
     if (maa_count < 0 || maa_count > MAA_REFS_MAX_COUNT) return false;
     if (maa_count == 0) return true;
@@ -661,10 +663,10 @@ void init_war_score_hook() {
     g_orig_war_score_update = install_hook(target, reinterpret_cast<void*>(on_war_score_update));
 
     if (g_orig_war_score_update) {
-        ADLOG("war_score_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("war_score_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_war_score_update);
     } else {
-        ADLOG("war_score_hook: FAILED to install at 0x%lx\n", target);
+        ADLOG("war_score_hook: FAILED to install at 0x%" PRIxPTR "\n", target);
     }
 }
 

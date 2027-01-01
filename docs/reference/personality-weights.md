@@ -19,6 +19,7 @@ that honor is a *reputation asset*, not a moral principle. Spend it when ROI is 
 **-low:** Generous with gold, gifts freely, distributes titles, invests in relationships
 **Sociopath note:** Capital allocation. High greed = building war chest. Low greed = investing
 in social capital. Toggle based on whether you need liquidity or loyalty right now.
+**Written at -1 or below only:** from 0 up the game gives an AI ruler things no player gets by choice.
 
 ### rationality (-100 to +100)
 **+high:** Calculates risk carefully, avoids long-shot schemes, prefers safe options
@@ -70,37 +71,3 @@ connections — more connections = more optionality.
 There is no dominance axis: the engine keeps nine personality bytes (honor through
 sociability) and no dominance byte, so `steer` and `set_phase` refuse the key. Control
 vassals with the levers that exist (laws, obligations, councillors, titles, hooks).
-
----
-
-## Common Profiles
-
-### "The Consolidator" (post-expansion stabilization)
-```json
-{"rationality": 70, "energy": -20, "boldness": -40, "compassion": 50, "sociability": 40}
-```
-
-### "The Acquirer" (aggressive expansion)
-```json
-{"energy": 70, "boldness": 60, "greed": -20, "sociability": 50, "rationality": 40}
-```
-
-### "The Schemer" (internal power plays)
-```json
-{"honor": -40, "rationality": 80, "boldness": 20, "energy": 40, "compassion": -30}
-```
-
-### "The Diplomat" (alliance building phase)
-```json
-{"sociability": 80, "honor": 50, "compassion": 40, "energy": 30, "boldness": -30}
-```
-
-### "The Crisis Manager" (faction revolt / war defense)
-```json
-{"rationality": 80, "boldness": 30, "energy": 50, "compassion": -20}
-```
-
-### "The Successor" (preparing for leadership transition)
-```json
-{"rationality": 70, "energy": -10, "greed": 40, "boldness": -50}
-```

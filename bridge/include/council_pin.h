@@ -118,12 +118,14 @@ enum class Arm {
     kNotApplied,   // the read-back does not show the asked task: nothing to hold
     kNoPosition,   // the seat could not be found on the actor's council
     kRefused,      // the pin set refused the ids
+    kNoHook,       // the game's own pass is not hooked on this build: nothing could hold the seat
 };
 
-inline Arm arm_verdict(bool have_position, bool readback_matches, bool seated) {
+inline Arm arm_verdict(bool have_position, bool readback_matches, bool seated, bool hooked) {
     if (!have_position) return Arm::kNoPosition;
     if (!readback_matches) return Arm::kNotApplied;
     if (!seated) return Arm::kNotSeated;
+    if (!hooked) return Arm::kNoHook;
     return Arm::kPinned;
 }
 
@@ -134,6 +136,7 @@ inline const char* arm_name(Arm a) {
     case Arm::kNotApplied: return "not_applied";
     case Arm::kNoPosition: return "no_position";
     case Arm::kRefused: return "refused";
+    case Arm::kNoHook: return "not_held_on_this_build";
     }
     return "refused";
 }

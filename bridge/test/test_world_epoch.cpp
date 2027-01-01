@@ -14,6 +14,7 @@
 // documented test seam set_character_name_resolver(), which lets the cache's
 // real population path (populate_name_cache) run with no game attached.
 
+#include "ck3_offsets.h"
 #include "bridge.h"        // MemRange, and the globals the two sources reference
 #include "world_epoch.h"
 #include "name_tables.h"
@@ -258,12 +259,72 @@ static int test_name_cache_is_registered() {
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// 5. A person renamed in play (1099: Alix 66440 took on another culture and is Alijse in the save; the bridge told Alix for
+//    the rest of the game). One character in a table laid out as the game's.
+// ---------------------------------------------------------------------------
+static int test_a_renamed_person_is_asked_again() {
+    alignas(8) static uint8_t db[0x40], table[0x20], man[0x1000];
+    static uintptr_t slot = reinterpret_cast<uintptr_t>(db);
+    static char first[32], reign[32];
+    const uint32_t id = 1;
+    auto put = [&](size_t at, char* room, const char* s) {
+        strcpy(room, s);
+        const uint64_t text[2] = {s[0] ? reinterpret_cast<uint64_t>(room) : 0, strlen(s)};
+        memcpy(man + at, text, sizeof text);
+    };
+    const uint64_t t = reinterpret_cast<uint64_t>(table), m = reinterpret_cast<uint64_t>(man);
+    const uint32_t cap = 2;
+    memcpy(db + ck3::hash_map::TABLE_PTR, &t, 8);
+    memcpy(db + ck3::hash_map::CAPACITY, &cap, 4);
+    memcpy(table + ck3::hash_map::ENTRY_HEADER_SIZE + ck3::hash_map::ENTRY_STRIDE, &m, 8);
+    memcpy(man + ck3::character::ID, &id, 4);
+    put(ck3::character::FIRST_NAME, first, "Alix");
+    {   // the test's own memory, as the bridge knows the game's
+        std::unique_lock<std::shared_mutex> lock(g_ranges_mutex);
+        g_valid_ranges.push_back({0x10000, 0x7FFFFFFFFFFF});
+    }
+    g_base_addr = reinterpret_cast<uintptr_t>(&slot) - ck3::globals::CHARACTER_DB;
+
+    static std::map<uint32_t, std::string> world;
+    world = {{id, "Alix"}};
+    g_world = &world;
+    set_character_name_resolver(&fake_resolver);
+    clear_name_cache();
+    CHECK_EQ_STR(resolve_through_cache(id), "Alix");
+    world[id] = "unasked";
+    CHECK_EQ_STR(get_cached_character_name(id), "Alix");       // the same key: the name kept
+    world[id] = "Alijse";
+    put(ck3::character::FIRST_NAME, first, "Alijse");
+    CHECK_EQ_STR(get_cached_character_name(id), "");           // renamed: no old name, and queued
+    populate_name_cache();
+    CHECK_EQ_STR(get_cached_character_name(id), "Alijse");
+    world[id] = "Honorius";
+    put(ck3::character::OVERRIDE_NAME, reign, "Honorius");
+    CHECK_EQ_STR(resolve_through_cache(id), "Honorius");       // takes a name to reign under
+    world[id] = "Lulach";
+    put(ck3::character::OVERRIDE_NAME, reign, "Lulach");
+    g_valid_ranges.clear();                                    // a journal's reader looks nobody up: the name as it stands,
+    CHECK_EQ_STR(recorded_or_cached_name("", id), "Honorius");
+    g_valid_ranges.push_back({0x10000, 0x7FFFFFFFFFFF});
+    populate_name_cache();                                     // and the game thread asks again
+    CHECK_EQ_STR(recorded_or_cached_name("", id), "Lulach");
+
+    g_base_addr = 0;
+    g_world = nullptr;
+    set_character_name_resolver(nullptr);
+    clear_name_cache();
+    printf("  ok: a renamed person is asked again\n");
+    return 0;
+}
+
 int main() {
     printf("test_world_epoch\n");
     if (test_fingerprint_logic()) return 1;
     if (test_registry()) return 1;
     if (test_name_cache_survives_no_reload_but_not_a_reload()) return 1;
     if (test_name_cache_is_registered()) return 1;
+    if (test_a_renamed_person_is_asked_again()) return 1;
     printf("ALL PASS\n");
     return 0;
 }

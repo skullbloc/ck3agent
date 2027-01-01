@@ -48,6 +48,10 @@ def recorded(monkeypatch):
             return {"ok": True, "tool": _n, "ran": True}
         monkeypatch.setattr(tool, "fn", _rec)
     monkeypatch.setattr(ms, "_get_state", lambda: ms.BridgeState())
+
+    async def _mine(gw):
+        return [7]
+    monkeypatch.setattr(R, "seat_ruler_ids", _mine)       # 7 is the seat's ruler: a call about another is refused
     return ran
 
 

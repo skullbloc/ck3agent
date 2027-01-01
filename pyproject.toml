@@ -17,6 +17,7 @@ classifiers = [
   "Environment :: Console",
   "Intended Audience :: Science/Research",
   "Operating System :: POSIX :: Linux",
+  "Operating System :: Microsoft :: Windows",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
@@ -33,7 +34,7 @@ dependencies = [
 test = ["pytest>=8"]
 
 [project.scripts]
-ck3agent = "ck3agent.cli:main"
+ck3agent = "ck3agent._windows:main"
 
 [project.urls]
 Homepage = "https://github.com/skullbloc/ck3agent"
@@ -54,8 +55,6 @@ exclude = ["**/__pycache__"]
 
 [tool.pytest.ini_options]
 testpaths = ["ck3agent/server", "tests"]
-# deselected: ck3agent/server/test_handshake_observer_kwarg.py::test_the_HARNESS_client_forwards_it_to_a_callee_that_accepts_it
-#   reads ck3agent/server/harness_client.py, which does not ship
 # deselected: ck3agent/server/test_seat_declaration.py::TheSeatDeclaration::test_agent_py_deliberately_does_NOT_declare
 #   reads agent.py, the retired loop, which does not ship
 # deselected: ck3agent/server/test_no_clock_advice_in_prose.py::test_every_allowed_line_still_exists_and_still_matches
@@ -92,4 +91,4 @@ testpaths = ["ck3agent/server", "tests"]
 #   runs scripts/bridge_action_census.py, which does not ship
 # deselected: ck3agent/server/test_inline_safety_static.py::test_CONTROL_pinned_base_the_uint64_spelling_was_seen
 #   reads the bridge at a pinned research-tree commit through git, which an export's history does not hold
-addopts = "-q -p no:cacheprovider --deselect ck3agent/server/test_handshake_observer_kwarg.py::test_the_HARNESS_client_forwards_it_to_a_callee_that_accepts_it --deselect ck3agent/server/test_seat_declaration.py::TheSeatDeclaration::test_agent_py_deliberately_does_NOT_declare --deselect ck3agent/server/test_no_clock_advice_in_prose.py::test_every_allowed_line_still_exists_and_still_matches --deselect ck3agent/server/test_proposals.py::test_the_classes_mirror_the_generators_first_set_and_the_design_table --deselect ck3agent/server/test_reply_key_census.py::test_CONTROL_live_replies_sit_inside_the_parse --deselect ck3agent/server/test_seat_reservations.py::test_PRE_FIX_CONTROL_the_pre_fix_tree_sends_the_reserved_add --deselect ck3agent/server/test_seat_reservations.py::test_NON_DISCRIMINATING_CONTROL_an_unreserved_add_applies_in_both_trees --deselect ck3agent/server/test_seat_reservations.py::test_NEGATIVE_CONTROL_without_the_env_add_is_byte_for_byte_the_pre_fix --deselect ck3agent/server/test_seat_reservations.py::test_R1_CONTROL_the_superseded_parser_locked_the_seat --deselect ck3agent/server/test_reply_paging.py::test_the_base_pin_is_the_base_commits_file --deselect ck3agent/server/test_succession_verdict.py::test_the_verdict_reads_the_simulation_the_bridge_emits --deselect ck3agent/server/test_succession_verdict.py::test_succession_plan_observe_and_the_hook_say_the_same --deselect ck3agent/server/test_succession_verdict.py::test_no_reply_states_a_retired_succession_field --deselect ck3agent/server/test_succession_verdict.py::test_one_crown_title_and_no_map_keeps_the_simulation_verdict --deselect ck3agent/server/test_succession_levers.py::test_a_renamed_field_keeps_its_windows_probe_agreement --deselect ck3agent/server/test_crown_loss_news_cut.py::test_1_RED_the_base_drops_the_loss_news_and_leaves_room --deselect ck3agent/server/test_crown_loss_news_cut.py::test_3_RED_the_base_offers_the_veto_that_is_set --deselect ck3agent/server/test_inline_safety_static.py::test_the_registry_reading_agrees_with_the_census --deselect ck3agent/server/test_inline_safety_static.py::test_CONTROL_pinned_base_the_uint64_spelling_was_seen"
+addopts = "-q -p no:cacheprovider --deselect ck3agent/server/test_seat_declaration.py::TheSeatDeclaration::test_agent_py_deliberately_does_NOT_declare --deselect ck3agent/server/test_no_clock_advice_in_prose.py::test_every_allowed_line_still_exists_and_still_matches --deselect ck3agent/server/test_proposals.py::test_the_classes_mirror_the_generators_first_set_and_the_design_table --deselect ck3agent/server/test_reply_key_census.py::test_CONTROL_live_replies_sit_inside_the_parse --deselect ck3agent/server/test_seat_reservations.py::test_PRE_FIX_CONTROL_the_pre_fix_tree_sends_the_reserved_add --deselect ck3agent/server/test_seat_reservations.py::test_NON_DISCRIMINATING_CONTROL_an_unreserved_add_applies_in_both_trees --deselect ck3agent/server/test_seat_reservations.py::test_NEGATIVE_CONTROL_without_the_env_add_is_byte_for_byte_the_pre_fix --deselect ck3agent/server/test_seat_reservations.py::test_R1_CONTROL_the_superseded_parser_locked_the_seat --deselect ck3agent/server/test_reply_paging.py::test_the_base_pin_is_the_base_commits_file --deselect ck3agent/server/test_succession_verdict.py::test_the_verdict_reads_the_simulation_the_bridge_emits --deselect ck3agent/server/test_succession_verdict.py::test_succession_plan_observe_and_the_hook_say_the_same --deselect ck3agent/server/test_succession_verdict.py::test_no_reply_states_a_retired_succession_field --deselect ck3agent/server/test_succession_verdict.py::test_one_crown_title_and_no_map_keeps_the_simulation_verdict --deselect ck3agent/server/test_succession_levers.py::test_a_renamed_field_keeps_its_windows_probe_agreement --deselect ck3agent/server/test_crown_loss_news_cut.py::test_1_RED_the_base_drops_the_loss_news_and_leaves_room --deselect ck3agent/server/test_crown_loss_news_cut.py::test_3_RED_the_base_offers_the_veto_that_is_set --deselect ck3agent/server/test_inline_safety_static.py::test_the_registry_reading_agrees_with_the_census --deselect ck3agent/server/test_inline_safety_static.py::test_CONTROL_pinned_base_the_uint64_spelling_was_seen"

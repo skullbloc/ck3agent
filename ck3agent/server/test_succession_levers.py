@@ -64,7 +64,9 @@ class FamilyGateway:
                     "name": f"c{cid}", "age": self.ages.get(cid, 30),
                     "is_female": False, "children": FAMILY.get(cid, []),
                     "dynasty_id": 555,
-                    "primary_title_id": 77 if cid == RULER else 0}
+                    "primary_title_id": 77 if cid == RULER else 0, "ruler_tier": 3}
+        if action == "query_title_hierarchy" and action not in self.replies:
+            return {"title": {"title_id": p.get("title_id"), "key": "c_x", "tier": 2}}
         if action == "query_realm_laws":
             return {"active_laws": self.laws}
         if action == "query_dynasty":
@@ -162,10 +164,10 @@ def test_own_court_marriage_may_name_the_actor_as_recipient_only_with_secondarie
     gw = FamilyGateway()
     env = _run(redesign.do_impl(gw, intent="interact", character_id=RULER, args={
         "interaction": "arrange_marriage_interaction", "target_id": RULER}))
-    assert env["blocked"]["raw_reason"] == "self_target" and gw.writes == []
+    assert env["blocked"]["raw_reason"] == "pair_required" and gw.writes == []
     env = _run(redesign.do_impl(gw, intent="interact", character_id=RULER, args={
         "interaction": "gift_interaction", "target_id": RULER, "secondary_actor_id": SON}))
-    assert env["blocked"]["raw_reason"] == "self_target" and gw.writes == []
+    assert env["blocked"]["raw_reason"] == "secondary_not_offered" and gw.writes == []
 
 
 def test_send_options_accepts_a_comma_string():
@@ -204,7 +206,8 @@ def test_the_pipeline_applies_the_window_choices_after_set_target():
 def test_succession_interactions_are_sent_not_refused(itype):
     gw = FamilyGateway()
     env = _run(redesign.do_impl(gw, intent="interact", character_id=RULER,
-                                args={"interaction": itype, "target_id": SON, "title_id": 9}))
+                                args={"interaction": itype, "target_id": SON,
+                                      **({} if itype.startswith("designate") else {"title_id": 9})}))
     assert env["verdict"] == "pending", env.get("blocked")
     assert [a for a, _ in gw.writes] == ["send_interaction"]
 
@@ -319,15 +322,15 @@ def test_succession_plan_reports_heir_ages_and_laws():
         (SON, 24, True, True), (13463, 9, False, True)]
     assert lev["succession_laws"] == ["confederate_partition_succession_law", "male_preference_law"]
     assert lev["partition"] == {"eligible_heirs": 2, "adult_heirs": 1}
-    assert lev["designate_heir"]["available"] is False and lev["designate_heir"]["why_not"]
+    assert lev["designate_heir"]["available"] is None and lev["designate_heir"]["unread"]      # the game was not heard
     assert lev["disinherit"]["candidates"] == [SON, 13463]
     assert lev["title_law"]["primary_title_id"] == 77
 
 
-def test_designate_heir_exists_only_under_a_law_that_allows_it():
+def test_designate_heir_names_the_law_that_allows_it():
     gw = FamilyGateway(laws=[{"name": "crown_authority_3", "group_name": "crown_authority"}])
     lev = _plan(gw)["result"]["levers"]
-    assert lev["designate_heir"]["available"] is True
+    assert lev["designate_heir"]["available"] is None      # the game was not heard
     assert lev["designate_heir"]["granted_by"] == ["crown_authority_3"]
 
 
@@ -354,7 +357,7 @@ def test_succession_plan_falls_back_to_the_per_title_map_when_the_simulation_is_
     # Measured on the 867 save: an empty simulation
     # read passes_intact=true while the per-title map split the realm between two sons.
     gw = FamilyGateway(ages={SON: 24, 13463: 19}, replies={
-        "query_succession_simulation": {"heirs": []},
+        "query_succession_simulation": {"error": "no heirs found on primary title"},
         "query_title_succession_map": {
             "primary_title_id": 998, "primary_heir_id": SON, "any_splits": True,
             "titles": [
@@ -419,48 +422,39 @@ class _DesignateGateway(FamilyGateway):
             if c["id"] == RULER:
                 c["prestige"] = self.prestige
                 c["designated_heir_id"] = self.designated
+        if action == "query_interaction_check" and params.get("interaction_type") == "designate_heir_interaction":
+            return {"success": True, "result": {"results": [{"target_id": c, "sendable": self.game_says}
+                                                            for c in params["candidates"] if self.game_says is not None]}}
         return r
 
+    game_says = True
 
 
-def test_designate_heir_is_not_available_below_its_prestige_cost():
-    # A recorded run: the lever said available=true and the engine
-    # refused every child. The prestige the interaction costs is checked from the read.
-    gw = _DesignateGateway(prestige=601.11, laws=[{"name": "crown_authority_3",
-                                                   "group_name": "crown_authority"}])
-    lev = _plan(gw)["result"]["levers"]["designate_heir"]
-    assert lev["available"] is False
-    assert lev["prestige_cost"] == redesign.DESIGNATE_HEIR_PRESTIGE_COST
-    assert "prestige" in lev["why_not"] and "601" in lev["why_not"]
+
+def _designate(gw):
+    return _plan(gw)["result"]["levers"]["designate_heir"]
 
 
-def test_designate_heir_names_only_children_the_engine_takes():
-    gw = _DesignateGateway(prestige=5000.0, houses={13463: 9}, traits={SON: ["bastard"]},
-                           laws=[{"name": "crown_authority_3", "group_name": "crown_authority"}])
-    lev = _plan(gw)["result"]["levers"]["designate_heir"]
-    assert lev["candidates"] == [] and lev["available"] is False
-    assert {b["id"]: b["why"] for b in lev["barred"]} == {SON: ["bastard"],
-                                                          13463: ["another house"]}
-    gw = _DesignateGateway(prestige=5000.0, designated=SON,
-                           laws=[{"name": "crown_authority_3", "group_name": "crown_authority"}])
-    lev = _plan(gw)["result"]["levers"]["designate_heir"]
-    assert lev["candidates"] == [13463] and lev["available"] is True and lev["why_not"] is None
+def test_designate_heir_is_the_games_answer_for_each_child_not_the_law_or_the_price_read_here():
+    # neither a law known here nor the prestige: the game passes each child, so the lever is open
+    gw = _DesignateGateway(prestige=0.0, laws=[{"name": "a_law_this_tool_does_not_know", "group_name": "x"}])
+    lev = _designate(gw)
+    assert lev["available"] is True and set(lev["candidates"]) == {SON, 13463} and lev["granted_by"] == []
+    assert lev["prestige_cost"] == redesign.DESIGNATE_HEIR_PRESTIGE_COST and lev["prestige_have"] == 0.0
+    gw.game_says = False
+    lev = _designate(gw)
+    assert lev["available"] is False and {b["id"] for b in lev["barred"]} == {SON, 13463} and "the game refuses" in lev["why_not"]
+    gw.game_says = None
+    lev = _designate(gw)
+    assert lev["available"] is None and "did not say" in lev["unread"] and lev["why_not"] is None
 
 
-def test_designate_heir_in_an_administrative_realm_does_not_claim_the_unread_influence():
-    # A live 867 game: 10357 (japanese_bureaucracy_1, japanese_regency_succession_law)
-    # was refused "does not have influence 150"; no read carries influence.
+def test_designate_heir_in_an_administrative_realm_names_its_own_price():
     gw = _DesignateGateway(prestige=2919.0, laws=[
         {"name": "japanese_bureaucracy_1", "group_name": "japanese_bureaucracy"},
         {"name": "japanese_regency_succession_law", "group_name": "succession_order_laws"}])
-    lev = _plan(gw)["result"]["levers"]["designate_heir"]
-    assert lev["available"] is None and "150 influence" in lev["unread"]
+    lev = _designate(gw)
     assert lev["prestige_cost"] == 500 and lev["influence_cost"] == 150
-    gw = _DesignateGateway(prestige=400.0, laws=[
-        {"name": "imperial_bureaucracy_1", "group_name": "imperial_bureaucracy"},
-        {"name": "acclamation_succession_law", "group_name": "succession_order_laws"}])
-    lev = _plan(gw)["result"]["levers"]["designate_heir"]
-    assert lev["available"] is False and "500 prestige" in lev["why_not"]
 
 
 def test_revoke_names_the_law_that_allows_it():
@@ -514,4 +508,4 @@ def test_an_engine_refusal_carries_the_engines_text_from_the_bridge():
     assert "INTERACTION_CTX_VALIDATE_WITH_TEXT" in src[i - 900:i]
     j = src.index('why = "send_conditions_not_met";')
     assert "intent->console_output = cascade_text" in src[j:j + 200]
-    assert "reinterpret_cast<intptr_t>(&cascade_text)" in src[j - 300:j]
+    assert "reinterpret_cast<intptr_t>(cascade_text.engine_out())" in src[j - 300:j]

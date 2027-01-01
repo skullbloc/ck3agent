@@ -83,7 +83,10 @@ def test_P_pruned_rows_say_raise_max_results_not_replan():
     pruned = [e["blocked"] for e in res["excluded"]
               if (e.get("blocked") or {}).get("gate") == "low_priority_pruned"]
     assert len(pruned) == 20 - 16, res["excluded"]          # cap = max(12, 2*8)
-    assert "re-plan" not in pruned[0]["summary"] and "raise max_results" in pruned[0]["summary"]
+    # the reply says how many it asked the game about, of how many, and in what order
+    assert res["checked"]["rulers"] == "the first 16 of 20 put to the game's check"
+    assert res["checked"]["order_checked"].startswith("this tool's: ")
+    assert "re-plan" not in pruned[0]["summary"] and "max_results=10" in pruned[0]["summary"]
     assert pruned[0]["fix"] == {"max_results": 10} and pruned[0]["retryable"] is False
 
 

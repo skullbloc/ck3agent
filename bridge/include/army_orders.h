@@ -82,8 +82,13 @@ inline constexpr int32_t kTicksPerDay = 24;
 inline bool hold_days_ok(int d) { return d >= 1 && d <= kMaxHoldDays; }
 
 //: CMoveUnitCommand's mode (UNIT_MOVE_MODE, FUN_06688fd0): 3 is "this unit cannot be
-//: ordered there"; the plain validator FUN_066886d0 refuses it first.
+//: ordered there"; the plain validator FUN_066886d0 refuses it first. On 1.21.2 the mode "halt" is gone (a command
+//: of its own) and refused is 2: UNIT_MOVE_MODE 0x6402560 returns it, the validator 0x6401d40 refuses it first.
+#ifdef CK3_TARGET_1_21_2
+inline constexpr uint32_t kModeRefused = 2;
+#else
 inline constexpr uint32_t kModeRefused = 3;
+#endif
 
 // ---------------------------------------------------------------------------
 // The hold table: fixed slots of atomics. The game thread writes (under the

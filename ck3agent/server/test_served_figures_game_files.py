@@ -51,20 +51,14 @@ def value(text: str, name: str) -> float:
 
 
 def note(note_id: str) -> str:
-    texts = set()
-
-    def walk(x):
-        if isinstance(x, dict):
-            if x.get("id") == note_id and isinstance(x.get("text"), str):
-                texts.add(x["text"])
-            for v in x.values():
-                walk(v)
-        elif isinstance(x, list):
-            for v in x:
-                walk(v)
-    walk(json.loads((HERE / "notes.json").read_text(encoding="utf-8")))
-    (t,) = texts
-    return t
+    """The text of a note as the default set, or the one set that has it, serves it."""
+    import notes
+    doc = json.loads((HERE / "notes.json").read_text(encoding="utf-8"))
+    for name in (None, *doc["sets"]):
+        for n in notes.derive(doc, name)["notes"]:
+            if n["id"] == note_id:
+                return n["text"]
+    raise KeyError(note_id)
 
 
 def basic() -> str:
@@ -89,45 +83,9 @@ def _defeat(file, cb):
     return d, (int(gold.group(1)) if gold else None), (int(years.group(1)) if years else None)
 
 
-def test_the_surrender_cost_states_each_casus_belli_family_s_defeat_as_its_file_gives_it():
-    src = (HERE / "redesign.py").read_text(encoding="utf-8")
-    i = src.index('"surrender_cost": (')
-    s = "".join(re.findall(r'"([^"]*)"', src[i:src.index("),", i)]))
-    # claim and de jure: 10 x the factor, 3 years
-    for file, cb in (("00_claim.txt", "claim_cb"), ("00_dejure_war.txt", "de_jure_cb")):
-        d, gold, _ = _defeat(file, cb)
-        assert "LOSER_FAME_SCALE = -10" in d and gold == 3, cb
-        assert "add_legitimacy_attacker_defeat_effect = yes" in d, cb
-    assert re.search(r"remove_claim\s*=\s*prev", cb_end("00_claim.txt", "claim_cb", "on_defeat"))
-    assert ("a claim or de jure war: 10 x the war's prestige factor in prestige, legitimacy and 3 years of your "
-            "income, and a claim war's claim is lost") in s
-    # conquest: 150 or 350, 2 or 3 years
-    got = set()
-    for cb in ("county_conquest_cb", "duchy_conquest_cb", "ducal_conquest_cb"):
-        d, gold, _ = _defeat("00_conquest.txt", cb)
-        assert "add_legitimacy_attacker_defeat_effect = yes" in d, cb
-        loss = re.search(r"add_prestige\s*=\s*(medium_prestige_loss|\{\s*value\s*=\s*(\w+)\s*multiply\s*=\s*-1)", d)
-        name = "medium_prestige_value" if loss.group(1) == "medium_prestige_loss" else loss.group(2)
-        got.add((prestige(name), gold))
-    assert got == {(150, 2), (350, 3)}, got
-    assert "a conquest: 150 or 350 prestige, legitimacy and 2 or 3 years by its casus belli" in s
-    # vassalization: 350 and 3 years; tributary: 350, none
-    d, gold, _ = _defeat("00_vassalization.txt", "vassalization_cb")
-    assert "value = major_prestige_value" in block(d, "add_prestige") and gold == 3 and "legitimacy" not in d
-    d, gold, years = _defeat("00_tributarize.txt", "make_tributary_cb")
-    assert "value = major_prestige_value" in block(d, "add_prestige") and gold is None and years is None
-    assert "legitimacy" not in d
-    assert prestige("major_prestige_value") == 350
-    assert "a vassalization war: 350 prestige and 3 years; a tributary war: 350 prestige" in s
-    # holy wars: no prestige, legitimacy, 2 to 4 years by tier
-    yrs = []
-    for cb in ("minor_religious_war", "religious_war", "major_religious_war"):
-        d, gold, years = _defeat("00_religious_war.txt", cb)
-        assert "add_legitimacy_attacker_defeat_effect = yes" in d and gold is None
-        assert not re.search(r"(?m)^\s*scope:attacker\s*=\s*\{\s*add_prestige", d), cb
-        yrs.append(years)
-    assert yrs == [2, 3, 4]
-    assert "a holy war: no prestige, legitimacy and 2 to 4 years of income" in s
+def test_the_ways_out_name_no_other_war_s_price():
+    import redesign as R
+    assert not re.search(r"\d|holy|conquest|tributary|vassali[sz]ation", R.WAYS_OUT["surrender_cost"])
 
 
 def test_CONTROL_the_reader_finds_a_figure_the_file_does_not_give():
@@ -139,9 +97,9 @@ def test_CONTROL_the_reader_finds_a_figure_the_file_does_not_give():
 
 def test_reparations_are_years_of_the_game_s_yearly_income_and_the_yield_line_says_its_read_differs():
     t = block(game_file("common/scripted_effects/00_war_effects.txt"), "pay_short_term_gold_reparations_effect")
-    assert "yearly_income = yes" in t and "more_gold_for_successful_defensive_wars" in t
+    assert "multiply = yearly_character_income" in t and "more_gold_for_successful_defensive_wars" in t
     s = R.PEACE_PRICE_MEASURED
-    assert "3 years of the game's yearly income" in s and "can differ" in s and "within" not in s
+    assert "3 years of the game's yearly income" in s and "not read here" in s and "within" not in s
 
 
 STANDARD_TRUCE_EFFECTS = ("add_truce_attacker_victory_effect", "add_truce_white_peace_effect",
@@ -149,9 +107,22 @@ STANDARD_TRUCE_EFFECTS = ("add_truce_attacker_victory_effect", "add_truce_white_
 TRUCE_ENDINGS = (("victory", "on_victory"), ("white_peace", "on_white_peace"), ("defeat", "on_defeat"))
 
 
+def _with_endings(b: str) -> str:
+    """The ending with the text of the shared ending effects it calls (on_..._effect = yes), one level into the next."""
+    fx = re.sub(r"#[^\n]*", "", game_file("common/scripted_effects/00_war_effects.txt"))
+    seen: set = set()
+    while True:
+        new = [n for n in re.findall(r"\b(on_\w+_effect) = yes", b) if n not in seen and f"\n{n} = {{" in fx]
+        if not new:
+            return b
+        for n in new:
+            seen.add(n)
+            b += block(fx, n)
+
+
 def _truce_calls(file: str, cb: str, ending: str) -> tuple[bool, bool, bool]:
     """(calls a standard truce effect, adds a truce both ways of 1825 days, adds any truce) for one ending."""
-    b = re.sub(r"#[^\n]*", "", cb_end(file, cb, ending))
+    b = _with_endings(re.sub(r"#[^\n]*", "", cb_end(file, cb, ending)))
     both = re.search(r"add_truce_both_ways\s*=\s*\{[^{}]*days\s*=\s*1825\b", b) is not None
     return any(e in b for e in STANDARD_TRUCE_EFFECTS), both, "add_truce" in b
 
@@ -176,9 +147,9 @@ def test_the_truce_each_priced_casus_belli_s_ending_makes_is_the_one_its_file_ca
                 assert std and not both and not _own_truce_days(row["file"], cb), (cb, ending)
                 assert made["days"] == 1825 and "(one way)" in made["on"], (cb, ending)
             elif kind == "both_ways":
-                assert both and not std and made["days"] == 1825 and row["file"] in made["source"], (cb, ending)
+                assert both and not std and made["days"] == 1825 and ".txt" not in made["source"], (cb, ending)
             elif kind == "none":
-                assert not anyt and made["days"] == 0 and row["file"] in made["source"], (cb, ending)
+                assert not anyt and made["days"] == 0 and ".txt" not in made["source"], (cb, ending)
             else:
                 pytest.fail(f"{cb} {ending}: a priced casus belli whose truce is not read")
 
@@ -198,15 +169,14 @@ def test_the_white_peace_and_yield_notes_are_the_claim_family_s_rule():
     for file, cb in (("00_conquest.txt", "county_conquest_cb"), ("00_vassalization.txt", "vassalization_cb")):
         w = cb_end(file, cb, "on_white_peace")
         assert "value = minor_prestige_value" in w and "multiply = -5" not in w, cb
-    assert "A claim or de jure war's white peace costs its attacker 5 x the war's prestige factor" in \
-        note("truce-after-any-war-end")
-    assert "a claim war's yield costs 10 x the war's prestige factor" in note("prestige-flow")
+    assert "A claim or de jure war's white peace costs its attacker prestige" in note("truce-after-any-war-end")
+    assert "a claim war's yield costs prestige" in note("prestige-flow")
     t = game_file("common/script_values/00_war_values.txt")
     std = block(t, "standard_truce_duration_days")
     assert re.search(r"value = 1825", std) and "flexible_truces_perk" in std and "add = -450" in std
     assert "government_is_nomadic" in std and "subtract = 730" in std and "add = 900" in std
     assert std.count("has_perk") == 1, "one perk shortens the truce"
-    assert "usually bars its attacker from declaring on that defender for 1825 days (less with the flexible truces perk)" \
+    assert "usually puts its attacker in a truce for 1825 days (less with the flexible truces perk)" \
         in note("truce-after-any-war-end")
     import truces
     assert all(x in truces.TRUCE_RULE for x in ("1375 with the flexible truces perk", "730 days less between two "
@@ -241,18 +211,13 @@ def test_a_won_war_s_served_text_and_table_give_the_attacker_no_prestige():
         assert re.search(r"every_in_list\s*=\s*\{\s*list\s*=\s*target_titles\s*scope:attacker\s*=\s*\{\s*"
                          r"add_prestige_experience\s*=\s*" + word, v), cb
         assert not re.search(r"scope:attacker\s*=\s*\{\s*add_prestige\s*=", v), cb
-        assert f"a win gives {prestige(word):g} prestige experience per title taken" in dg.OUTCOME_PRICE[cb]["basis"]
+        assert dg.OUTCOME_PRICE[cb]["basis"] == dg.OUTCOME_NOTE
 
 
-def test_the_hunt_s_prestige_names_its_main_modifiers_and_says_there_are_others():
-    t = block(game_file("common/script_values/04_ep2_hunt_values.txt"), "hunt_prestige_reward_value")
-    assert t.count("divide = 2") == 2 and "hunt_success ?= flag:no" in t and "female_quarry" in t
-    assert "multiply = 1.25" in t and "multiply = 1.5" in t
-    assert "hunt_type_legendary" in t and "hunt_type_falconry" in t
+def test_the_hunt_s_prestige_is_said_without_the_scripts_modifiers():
     import activities
     g = activities.FACTS["hunt"]["gives"]
-    assert "among other modifiers: halved for a failed hunt or a female quarry, x1.25 or x1.5 by the party's size, " \
-           "x2 for a legendary hunt or falconry" in g
+    assert "prestige" in g and "x1.25" not in g and "halved" not in g
 
 
 # ── the declare price of a claim war by tier ─────────────────────────────────────────────────
@@ -262,10 +227,11 @@ def test_the_claim_price_note_gives_the_file_s_price_per_title_tier_and_the_pres
     own = t[:t.index("else = {\n\t\t# When pressing a 3rd party's claims")]
     got = re.findall(r"tier = tier_(\w+) \}\s*add = \{\s*value = (\d+).*?add = (-\d+)", own, re.S)
     assert [(k, int(v), int(p)) for k, v, p in got] == [
-        ("county", 100, -25), ("duchy", 200, -50), ("kingdom", 400, -100), ("empire", 800, -200)]
+        ("county", 100, -25), ("duchy", 200, -50), ("kingdom", 400, -100), ("empire", 800, -200),
+        ("hegemony", 1600, -400)]
     assert all(-p * 4 == v for _, v, p in [(k, int(v), int(p)) for k, v, p in got])
     n = note("claim-war-prestige-price")
-    assert "per title 100 a county, 200 a duchy, 400 a kingdom, 800 an empire, a quarter less pressed" in n
+    assert "per title 100 a county, 200 a duchy, 400 a kingdom, 800 an empire, 1600 a hegemony, a quarter less pressed" in n
     assert "value = 1.25" in own and "x1.25 vs another faith" in n
 
 
@@ -297,7 +263,7 @@ def test_the_fabrication_rate_terms_are_the_task_s_progress_block():
     assert re.search(r"court_chaplain_fabricate_claim_base = \{\s*add = 3", vals)
     assert re.search(r"court_chaplain_fabricate_claim_monthly_increase_base = \{\s*add = learning\s*divide = 5", vals)
     for s in (news.FABRICATION_MEASURED, news.FABRICATION_RULE):
-        assert "x0.3 on a county held inside your realm" in s and "x0.7" in s and "x0.8" in s, s
+        assert not re.search(r"x0\.\d", s), s                # the estimate uses them; the reply does not give the script's numbers
 
 
 # ── the coping trait's gold ──────────────────────────────────────────────────────────────────
@@ -311,8 +277,9 @@ def test_the_coping_trait_gold_floor_is_the_least_floor_of_the_options_that_add_
         if g:
             golds.add(g.group(1))
     floors = {k: value(basic(), f"{k}_gold_min_value") for k in golds}
-    assert min(floors.values()) == 50 and floors.get("medium") == 50, floors
-    assert "takes 50 gold or more at once" in seat_events.SPENDING_EVENTS_ROW["not_covered"]
+    assert min(floors.values()) == value(basic(), "minor_gold_min_value") > 0 and "minor" in floors, floors
+    # how much is not said before an event's window shows it
+    assert not re.search(r"\b(10|20|30|40|50)\b", seat_events.SPENDING_EVENTS_ROW["not_covered"])
 
 
 # ── the disinherit price of a son who would take a share ─────────────────────────────────────
@@ -322,11 +289,11 @@ def test_disinheriting_a_landless_title_heir_is_300_prestige_and_150_renown_x_th
     cost = block(t, "cost")
     pres, ren = block(cost, "prestige"), block(cost, "renown")
     for b, unit in ((pres, "medium_prestige_value"), (ren, "medium_dynasty_prestige_value")):
-        heir = b[b.index("is_landed_or_landless_administrative = no"):]
+        heir = b[b.index("is_landed_or_landless_administrative_or_theocratic = no"):]
         assert "any_heir_title" in heir and unit in heir and b.count(unit) == 2, b
     assert prestige("medium_prestige_value") == 150
     assert re.search(r"medium_dynasty_prestige_value = \{\s*value = 75", basic())
     era = block(basic(), "scale_dynasty_prestige_by_era")
-    assert re.findall(r"add = (\d)", era) == ["3", "2", "1"]   # late, high, early: factors 4, 3, 2
+    assert re.findall(r"add = (\d)", era) == ["3", "2", "1"] * 2   # his dynast, or his dynasty's: late, high, early: factors 4, 3, 2
     n = note("vows-or-disinherit")
-    assert "a share's heir: 300 prestige, 150 renown x the era factor" in n
+    assert "landless heir: 300 prestige, 150 renown x the era factor; landed: more" in n

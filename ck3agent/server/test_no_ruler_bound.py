@@ -17,6 +17,11 @@ import sys
 
 import pytest
 
+#: nine values a seat might choose
+GENOME = {"boldness": 85, "energy": 90, "greed": -20, "rationality": 50, "vengefulness": 30, "compassion": -10,
+          "honor": 20, "zeal": 40, "sociability": 30}
+
+
 sys.path.insert(0, os.path.dirname(__file__))
 
 redesign = pytest.importorskip("redesign")
@@ -90,7 +95,7 @@ def test_an_error_reply_keeps_its_code():
 
 def test_set_phase_unbound_writes_nothing():
     gw = Gw(DECLINED)
-    out = run(redesign.set_phase_impl(gw, phase="expansion", character_id=0))
+    out = run(redesign.set_phase_impl(gw, overrides=GENOME, character_id=0))
     assert out["blocked"]["gate"] == "no_ruler_bound"
     assert gw.writes == []
 
@@ -156,16 +161,15 @@ def test_control_without_an_id_is_refused_and_sends_nothing():
 
 # ── no phase arms the off-goal veto ─────────────────────────
 #
-# set_phase("expansion") armed the veto process-wide although every reply about
+# set_phase armed the veto process-wide although every reply about
 # it says "unvalidated". Neither the experiment design nor
-# its conditions declare a phase genome or the veto, so the
+# its conditions declare a genome or the veto, so the
 # posture tool stops arming it; the explicit set_experimental call still does.
 
-@pytest.mark.parametrize("phase", sorted(redesign.PHASE_GENOME))
-def test_no_phase_writes_the_veto(phase):
+def test_set_phase_writes_no_veto():
     redesign._FLAG_WRITES.clear()
     gw = Gw(BOUND, write_reply={"success": True, "action": "set_offgoal_veto", "enabled": True})
-    out = run(redesign.set_phase_impl(gw, phase=phase, character_id=0))
+    out = run(redesign.set_phase_impl(gw, overrides=GENOME, character_id=0))
     assert out["verdict"] == "applied", out
     assert "set_offgoal_veto" not in [a for a, _ in gw.writes], gw.writes
     assert "offgoal_veto_armed" not in out["result"] and "offgoal_veto_scope" not in out["result"]
@@ -349,7 +353,7 @@ BLOCKS = {
                                                         cb="claim_cb"),
     "cbs": lambda gw: redesign.cbs_impl(gw, target_id=1, character_id=0),
     "succession_plan": lambda gw: redesign.succession_plan_impl(gw, character_id=0),
-    "set_phase": lambda gw: redesign.set_phase_impl(gw, phase="expansion", character_id=0),
+    "set_phase": lambda gw: redesign.set_phase_impl(gw, overrides=GENOME, character_id=0),
     "do": lambda gw: redesign.do_impl(gw, intent="pass", character_id=0),
     "steer": lambda gw: redesign.steer_impl(gw, character_id=0, personality={"boldness": 1}),
 }

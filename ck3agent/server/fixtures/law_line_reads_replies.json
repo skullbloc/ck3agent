@@ -1,0 +1,888 @@
+{
+ "_provenance": {
+  "munster_1089": "query_character replies of a recorded Munster game's call log at 1089.01.16 (Murchad of the Dal gCais, 62, and his five sons), and its query_succession_simulation reply of that date; trimmed to the fields read here (traits to their names)",
+  "ui_cheinnselaig": "query_character replies of two recorded Leinster-seat call logs: the ruler Murchad (31506) read at 1083.02.20, his son Domnall (36124) and Domnall's two sons read at 1088.01.31; a composite of two dates, used for the shape and the arithmetic of two generations, not for one day",
+  "realm_laws": "a query_realm_laws reply as the bridge sent it (a West Francia seat at 1066.09.15, read through inspect(subject='laws'), its request ids removed)",
+  "law_rows": "the do(action_class='laws') rows of the same read, as recorded",
+  "law_rows_priced": "the first crown_authority row of a recorded Munster do(action_class='laws') reply at 1096 (the rest of the reply was truncated in the record)",
+  "munster_laws": "the succession laws a recorded Munster preflight report read for this seat (its partition_forecast inputs)"
+ },
+ "munster_1089": {
+  "characters": {
+   "31762": {
+    "id": 31762,
+    "name": "Murchad",
+    "age": 62,
+    "alive": true,
+    "is_female": false,
+    "traits": [
+     {
+      "name": "temperate"
+     },
+     {
+      "name": "gregarious"
+     },
+     {
+      "name": "impatient"
+     },
+     {
+      "name": "education_diplomacy_3"
+     },
+     {
+      "name": "family_first"
+     },
+     {
+      "name": "rough_terrain_expert"
+     },
+     {
+      "name": "logistician"
+     }
+    ],
+    "dynasty_id": 2044,
+    "dynasty_name": "Dál gCais",
+    "house_id": 10446,
+    "children": [
+     36303,
+     66049,
+     69576,
+     71992,
+     64065
+    ],
+    "ruler_tier": 3,
+    "has_realm": true,
+    "liege_id": 0,
+    "faith_id": 37,
+    "father_id": 26445,
+    "mother_id": null,
+    "health": 2.5,
+    "primary_title_key": "d_munster",
+    "relation": "self"
+   },
+   "36303": {
+    "id": 36303,
+    "name": "Brian",
+    "age": 41,
+    "alive": true,
+    "is_female": false,
+    "traits": [
+     {
+      "name": "arrogant"
+     },
+     {
+      "name": "generous"
+     },
+     {
+      "name": "impatient"
+     },
+     {
+      "name": "education_martial_2"
+     },
+     {
+      "name": "loyal"
+     }
+    ],
+    "dynasty_id": 2044,
+    "dynasty_name": "Dál gCais",
+    "house_id": 10446,
+    "children": [],
+    "has_realm": false,
+    "liege_id": 0,
+    "faith_id": 37,
+    "father_id": 31762,
+    "mother_id": null,
+    "health": 3.69,
+    "relation": "child"
+   },
+   "66049": {
+    "id": 66049,
+    "name": "Cainnech",
+    "age": 19,
+    "alive": true,
+    "is_female": true,
+    "traits": [
+     {
+      "name": "temperate"
+     },
+     {
+      "name": "vengeful"
+     },
+     {
+      "name": "chaste"
+     },
+     {
+      "name": "education_learning_2"
+     }
+    ],
+    "dynasty_id": 2044,
+    "dynasty_name": "Dál gCais",
+    "house_id": 10446,
+    "children": [
+     78538,
+     53396
+    ],
+    "has_realm": false,
+    "liege_id": 0,
+    "faith_id": 37,
+    "father_id": 31762,
+    "mother_id": 47793,
+    "health": 5.34,
+    "relation": "child"
+   },
+   "69576": {
+    "id": 69576,
+    "name": "Ben-Ulad",
+    "age": 17,
+    "alive": true,
+    "is_female": true,
+    "traits": [
+     {
+      "name": "vengeful"
+     },
+     {
+      "name": "impatient"
+     },
+     {
+      "name": "gregarious"
+     },
+     {
+      "name": "education_stewardship_3"
+     }
+    ],
+    "dynasty_id": 2044,
+    "dynasty_name": "Dál gCais",
+    "house_id": 10446,
+    "children": [],
+    "has_realm": false,
+    "liege_id": 0,
+    "faith_id": 37,
+    "father_id": 31762,
+    "mother_id": 50191,
+    "health": 5.08,
+    "relation": "child"
+   },
+   "71992": {
+    "id": 71992,
+    "name": "Éicnechán",
+    "age": 12,
+    "alive": true,
+    "is_female": false,
+    "traits": [
+     {
+      "name": "zealous"
+     },
+     {
+      "name": "fickle"
+     },
+     {
+      "name": "curious"
+     }
+    ],
+    "dynasty_id": 2044,
+    "dynasty_name": "Dál gCais",
+    "house_id": 10446,
+    "children": [],
+    "has_realm": false,
+    "liege_id": 0,
+    "faith_id": 37,
+    "father_id": 31762,
+    "mother_id": 50191,
+    "health": 4.83,
+    "relation": "child"
+   },
+   "64065": {
+    "id": 64065,
+    "name": "Oissíne",
+    "age": 9,
+    "alive": true,
+    "is_female": false,
+    "traits": [
+     {
+      "name": "wheezing"
+     },
+     {
+      "name": "rowdy"
+     }
+    ],
+    "dynasty_id": 2044,
+    "dynasty_name": "Dál gCais",
+    "house_id": 10446,
+    "children": [],
+    "has_realm": false,
+    "liege_id": 0,
+    "faith_id": 37,
+    "father_id": 31762,
+    "mother_id": 50191,
+    "health": 4.8,
+    "relation": "child"
+   }
+  },
+  "replies": {
+   "query_succession_simulation": {
+    "game_date": "1089.01.16",
+    "action": "query_succession_simulation",
+    "character_id": 31762,
+    "primary_title_id": 518,
+    "primary_title_tier": 3,
+    "total_titles": 4,
+    "partition_heir_basis": "children_in_line",
+    "partition_heirs": [
+     36303,
+     71992,
+     64065
+    ],
+    "line_not_partition_heirs": [
+     78538,
+     35367,
+     35536,
+     39445,
+     36125,
+     36469,
+     36124,
+     41017
+    ],
+    "succession_types": {
+     "partition": 4,
+     "single_heir": 0,
+     "elective": 0
+    },
+    "player_heir": {
+     "character_id": 36303,
+     "name": "Brian",
+     "titles_kept": 3,
+     "titles_lost": 1,
+     "is_partition": true,
+     "partition_type": "confederate"
+    },
+    "heirs": [
+     {
+      "character_id": 36303,
+      "name": "Brian",
+      "is_player_heir": true,
+      "title_count": 3,
+      "titles": [
+       {
+        "title_id": 518,
+        "tier": 3,
+        "key": "d_munster",
+        "name": "Munster",
+        "succession_type": "partition"
+       },
+       {
+        "title_id": 519,
+        "tier": 2,
+        "key": "c_thomond",
+        "name": "Thomond",
+        "succession_type": "partition"
+       },
+       {
+        "title_id": 524,
+        "tier": 2,
+        "key": "c_ennis",
+        "name": "Ennis",
+        "succession_type": "partition"
+       }
+      ]
+     },
+     {
+      "character_id": 71992,
+      "name": "Éicnechán",
+      "is_player_heir": false,
+      "title_count": 1,
+      "titles": [
+       {
+        "title_id": 473,
+        "tier": 3,
+        "key": "d_ulster",
+        "name": "Ulster",
+        "succession_type": "partition"
+       }
+      ]
+     }
+    ],
+    "titles_lost": [
+     {
+      "title_id": 473,
+      "tier": 3,
+      "key": "d_ulster",
+      "name": "Ulster",
+      "heir_id": 71992,
+      "heir_name": "Éicnechán"
+     }
+    ],
+    "status": "ok"
+   }
+  }
+ },
+ "ui_cheinnselaig": {
+  "characters": {
+   "31506": {
+    "id": 31506,
+    "name": "Murchad",
+    "age": 57,
+    "alive": true,
+    "is_female": false,
+    "traits": [
+     {
+      "name": "lustful"
+     },
+     {
+      "name": "honest"
+     },
+     {
+      "name": "humble"
+     },
+     {
+      "name": "temperate"
+     },
+     {
+      "name": "education_martial_1"
+     },
+     {
+      "name": "reckless"
+     },
+     {
+      "name": "contrite"
+     }
+    ],
+    "dynasty_id": 1838,
+    "dynasty_name": "ua Cheinnselaig",
+    "house_id": 1838,
+    "children": [
+     36124,
+     37111,
+     37528,
+     70237
+    ],
+    "ruler_tier": 2,
+    "has_realm": true,
+    "liege_id": 31762,
+    "faith_id": 37,
+    "father_id": 27052,
+    "mother_id": 28444,
+    "health": 3.6,
+    "primary_title_key": "c_dublin",
+    "relation": "self"
+   },
+   "36124": {
+    "id": 36124,
+    "name": "Domnall",
+    "age": 41,
+    "alive": true,
+    "is_female": false,
+    "traits": [
+     {
+      "name": "fickle"
+     },
+     {
+      "name": "humble"
+     },
+     {
+      "name": "lazy"
+     },
+     {
+      "name": "education_intrigue_2"
+     },
+     {
+      "name": "open_terrain_expert"
+     }
+    ],
+    "dynasty_id": 1838,
+    "dynasty_name": "ua Cheinnselaig",
+    "house_id": 1838,
+    "children": [
+     42587,
+     47117
+    ],
+    "ruler_tier": 2,
+    "has_realm": true,
+    "liege_id": 36303,
+    "faith_id": 37,
+    "father_id": 31506,
+    "mother_id": 31658,
+    "health": 4.2,
+    "primary_title_key": "c_dublin",
+    "relation": "self"
+   },
+   "42587": {
+    "id": 42587,
+    "name": "Corccán",
+    "age": 6,
+    "alive": true,
+    "is_female": false,
+    "traits": [
+     {
+      "name": "intellect_good_1"
+     },
+     {
+      "name": "rowdy"
+     }
+    ],
+    "dynasty_id": 1838,
+    "dynasty_name": "ua Cheinnselaig",
+    "house_id": 1838,
+    "children": [],
+    "has_realm": false,
+    "liege_id": 0,
+    "faith_id": 37,
+    "father_id": 36124,
+    "mother_id": 62946,
+    "health": 4.6,
+    "relation": "child"
+   },
+   "47117": {
+    "id": 47117,
+    "name": "Niallgus",
+    "age": 4,
+    "alive": true,
+    "is_female": false,
+    "traits": [
+     {
+      "name": "curious"
+     }
+    ],
+    "dynasty_id": 1838,
+    "dynasty_name": "ua Cheinnselaig",
+    "house_id": 1838,
+    "children": [],
+    "has_realm": false,
+    "liege_id": 0,
+    "faith_id": 37,
+    "father_id": 36124,
+    "mother_id": 62946,
+    "health": 4.71,
+    "relation": "child"
+   }
+  }
+ },
+ "realm_laws": {
+  "game_date": "1066.09.15",
+  "character_id": 37067,
+  "active_laws": [
+   {
+    "law_id": 0,
+    "name": "crown_authority_0",
+    "group_id": 0,
+    "group_name": "crown_authority",
+    "level": 0,
+    "max_level": 3
+   },
+   {
+    "law_id": 40,
+    "name": "crowned_king",
+    "group_id": 9,
+    "group_name": "crowned_laws",
+    "level": 1,
+    "max_level": 2
+   },
+   {
+    "law_id": 43,
+    "name": "partition_succession_law",
+    "group_id": 10,
+    "group_name": "succession_order_laws",
+    "level": 1,
+    "max_level": 28
+   },
+   {
+    "law_id": 72,
+    "name": "male_preference_law",
+    "group_id": 11,
+    "group_name": "succession_gender_laws",
+    "level": 1,
+    "max_level": 4
+   },
+   {
+    "law_id": 112,
+    "name": "top_liege_redirected_to_border_wars_law",
+    "group_id": 20,
+    "group_name": "border_wars_laws",
+    "level": 0,
+    "max_level": 1
+   }
+  ],
+  "law_count": 5
+ },
+ "law_rows": [
+  {
+   "label": "crown_authority: crown_authority_0 -> crown_authority_1",
+   "group": "crown_authority",
+   "current_law": "crown_authority_0",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "crown_authority_1"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "crown_authority: crown_authority_0 -> crown_authority_2",
+   "group": "crown_authority",
+   "current_law": "crown_authority_0",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "crown_authority_2"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "crown_authority: crown_authority_0 -> crown_authority_3",
+   "group": "crown_authority",
+   "current_law": "crown_authority_0",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "crown_authority_3"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "crowned_laws: crowned_king -> uncrowned",
+   "group": "crowned_laws",
+   "current_law": "crowned_king",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "uncrowned"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "crowned_laws: crowned_king -> crowned_emperor",
+   "group": "crowned_laws",
+   "current_law": "crowned_king",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "crowned_emperor"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> confederate_partition_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "confederate_partition_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> high_partition_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "high_partition_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> single_heir_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "single_heir_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> single_heir_succession_kurultai_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "single_heir_succession_kurultai_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> single_heir_succession_law_youngest",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "single_heir_succession_law_youngest"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> single_heir_dynasty_house",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "single_heir_dynasty_house"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> acclamation_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "acclamation_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> appointment_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "appointment_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> landless_adventurer_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "landless_adventurer_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> bishop_theocratic_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "bishop_theocratic_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> holy_order_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "holy_order_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> mercenary_company_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "mercenary_company_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> city_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "city_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> clan_antagonistic_partition_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "clan_antagonistic_partition_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> clan_competitive_partition_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "clan_competitive_partition_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> clan_impassive_partition_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "clan_impassive_partition_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> clan_friendly_partition_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "clan_friendly_partition_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> clan_harmonious_partition_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "clan_harmonious_partition_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> herder_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "herder_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> celestial_appointment_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "celestial_appointment_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> celestial_military_appointment_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "celestial_military_appointment_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> japanese_regency_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "japanese_regency_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> japanese_appointment_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "japanese_appointment_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> japanese_military_appointment_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "japanese_military_appointment_succession_law"
+    }
+   },
+   "blocked": null
+  },
+  {
+   "label": "succession_order_laws: partition_succession_law -> mandala_succession_law",
+   "group": "succession_order_laws",
+   "current_law": "partition_succession_law",
+   "do_call": {
+    "intent": "change_law",
+    "args": {
+     "law": "mandala_succession_law"
+    }
+   },
+   "blocked": null
+  }
+ ],
+ "law_rows_priced": [
+  {
+   "label": "crown_authority: crown_authority_0 -> crown_authority_1",
+   "group": "crown_authority",
+   "current_law": "crown_authority_0",
+   "do_call": {
+    "tool": "do",
+    "args": {
+     "intent": "change_law",
+     "args": {
+      "law": "crown_authority_1"
+     }
+    }
+   },
+   "blocked": null,
+   "prestige_price": 194.4
+  }
+ ],
+ "munster_laws": [
+  "confederate_partition_succession_law",
+  "male_preference_law"
+ ]
+}

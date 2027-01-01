@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "birth_date.h"
 #include "game_date.h"
 
 using namespace ck3::game_date;
@@ -185,6 +186,16 @@ static void test_e0_series_dates_are_impossible_now() {
     }
 }
 
+// A day of birth is told only when it makes the age the game gives
+static void test_a_birth_date_agrees_with_the_age() {
+    using bridge::birth_date::agrees;
+    const int32_t today = ck3::game_date::ymd_to_raw(1070, 3, 4), born = ck3::game_date::ymd_to_raw(1040, 3, 4);
+    const bool right = agrees(born, today, 30) && agrees(born + 24, today, 29) && agrees(born + 24, today, 30) && agrees(born, today, 29)
+                    && !agrees(born, today, 31) && !agrees(born, today, 28) && !agrees(born + 48, today, 30)
+                    && !agrees(-1, today, 30) && !agrees(0, today, 30) && !agrees(today + 24, today, 0) && !agrees(born, 0, 30);
+    if (!right) { std::fprintf(stderr, "FAIL: a birth date and an age\n"); failures++; }
+}
+
 int main() {
     test_month_table_matches_engine();
     test_ground_truth_william_1066();
@@ -193,6 +204,7 @@ int main() {
     test_sub_day_ticks();
     test_epoch_and_negative();
     test_month_index();
+    test_a_birth_date_agrees_with_the_age();
     test_e0_series_dates_are_impossible_now();
 
     if (failures) {

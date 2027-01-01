@@ -58,7 +58,23 @@ def test_1_the_shares_are_the_games_concept_texts():
     assert "at least half of the" in desc("game_concept_kingdom_desc")
     assert "more than 80% of the" in desc("game_concept_empire_desc")
     # The texts say "at least half"; the game's own check counts more than half (a recorded game k_ireland 14 -> 8)
-    assert R.GAME_DEJURE_SHARE == {3: (True, 1, 2), 4: (True, 1, 2), 5: (True, 4, 5)}
+    assert R.GAME_DEJURE_SHARE == {3: (True, 1, 2), 4: (True, 1, 2), 5: (True, 4, 5), 6: (True, 4, 5)}
+
+
+def test_1_the_shares_and_what_lowers_them_are_the_games_script_value():
+    import seat_events as _se
+    root = _se.game_dir()
+    p = root / "common" / "script_values" / "00_title_tiers_values.txt" if root else None
+    if p is None or not p.is_file():
+        pytest.skip("no game install here")
+    text = re.sub(r"#[^\n]*", "", p.read_text(encoding="utf-8-sig"))
+    body = re.search(r"^create_title_counties_percentage = \{(.*?)^\}", text, re.S | re.M)[1]
+    nums = [float(x) for x in re.findall(r"(?:value|add|subtract) = (-?[\d.]+)", body)]
+    assert {0.5, 0.8} <= set(nums) and {abs(x) for x in nums} - {0.0, 0.5, 0.8} == {0.05, 0.1, 0.15, 0.2, 0.25}, nums
+    flags = set(re.findall(r"(\w*reduced_title_creation_cost)", body))
+    assert flags == {"reduced_title_creation_cost", "very_reduced_title_creation_cost", "extra_reduced_title_creation_cost"}
+    # nothing else moves it
+    assert not re.search(r"has_trait|has_perk|has_realm_law|government_has_flag|has_government", body)
 
 
 def test_1_the_bridge_mirrors_the_empire_row():
@@ -96,7 +112,7 @@ def test_1_e_france_reads_94_unmet_and_the_tier_rule_from_his_two_kingdoms():
     assert row["measured"]["need"] == 94 and blk["gate"] == "de_jure_control"
     tr = req["tier_rule"]
     assert tr["met"] is True and "Kingdom" not in tr["rule"] and "hold 2 kingdom titles (you hold 2)" in tr["rule"]
-    assert "CREATE_TITLE_OR_TIER_EMPIRE" in tr["source"]
+    assert "any one of which suffices" in tr["source"] and "CREATE_TITLE" not in tr["source"]
 
 
 @need_files
@@ -152,7 +168,7 @@ def test_2_the_unset_law_veto_row_prices_the_raise_before_the_ai_sends_it():
             "learning": 18, "law_levels": {"crown_authority": {"law": "crown_authority_0", "level": 0, "max_level": 3}}}
     row = news.veto_unset(snap)["law"]
     assert row["price_estimate"]["prestige"] == 792.0 and "price_unread" not in row
-    assert row["next"] == news.ai_veto_call("law") and "(8 - his learning) / 50" in row["why"]
+    assert row["next"] == news.ai_veto_call("law") and "/ 50" not in row["why"]
     # CONTROL: unread learning keeps the unread wording
     row = news.veto_unset(dict(snap, learning=None))["law"]
     assert "price_estimate" not in row and "price_unread" in row
@@ -163,7 +179,7 @@ def test_2_the_turn_one_note_states_the_rule_and_the_preset_covers_law():
     text = " ".join(N.turn_one_texts(N.load()))
     # No price a read gives (the unset law row prices the raise: test above), so the note names laws only
     assert "~140" not in text and "100 prestige +10 a realm county" not in text
-    assert text.index("Before step 1: do ai_veto what=spending") < text.index("laws, ")
+    assert "the AI buys" not in text and "AI buys laws, " in text and "do ai_veto what=spending stops it" in text
     assert "law" in SE.AI_VETO_PRESETS["spending"]
 
 
@@ -173,11 +189,14 @@ def test_2_the_laws_listing_prices_each_crown_authority_raise():
          "options": [{"name": "crown_authority_1"}, {"name": "crown_authority_2"}]},
         {"group_name": "succession_order_laws", "current_law": "confederate_partition_succession_law",
          "options": [{"name": "partition_succession_law"}]}]},
+        "query_maa_types": {"government": "feudal_government"},
         "query_realm": {"realm_total_counties": 89},
-        "query_character": {"id": CHARLES, "skills": {"learning": 18}}})
+        "query_character": {"id": CHARLES, "liege_id": 0, "skills": {"learning": 18}}})
     env = run(R.do_impl(gw, intent=None, action_class="laws", candidates=None, character_id=CHARLES, args=None))
-    rows = env["result"]["available"]
-    assert [r.get("prestige_price") for r in rows] == [792.0, 792.0, None]
+    rows = env["result"]["unchecked"]      # nothing here asked the game about them: listed, not called available
+    assert [r.get("prestige_price") for r in rows] == [792.0, 792.0]
+    # the partition law's own condition is read, and fails: crown authority is 0
+    assert env["result"]["available"] == [] and [r["possible"] for r in env["result"]["unavailable"]] == [False]
     assert any(w.get("code") == "law_price_rule" for w in env["warnings"])
 
 
@@ -276,8 +295,7 @@ def test_4_the_unclassified_census_reaches_the_purse_row():
     snap = SE.snapshot_part(CHARLES, None, None, {"unclassified_commands": [
         {"character_id": CHARLES, "class": "26CRazeHoldingCommand", "vtable_rva": "0xbc62c40", "count": 2, "last": "0867.03.01"},
         {"character_id": 999, "class": "X", "vtable_rva": "0x1", "count": 5}]})
-    assert SE.unclassified_in_step(prev, snap) == [{"class": "26CRazeHoldingCommand", "vtable_rva": "0xbc62c40", "posts": 2,
-                                                   "last": "0867.03.01"}]
+    assert SE.unclassified_in_step(prev, snap) == [{"posts": 2, "last": "0867.03.01"}]    # no class name of the program
     assert SE.unclassified_in_step(snap, snap) == []
     assert SE.unclassified_in_step(prev, SE.snapshot_part(CHARLES, None, None, {})) is None
 
@@ -291,3 +309,11 @@ def test_3_every_read_tool_sends_through_the_one_rule():
         calls = [c for c in ast.walk(fns[name]) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
                  and c.func.attr == "sent" and getattr(c.func.value, "id", None) == "_fit"]
         assert calls, name
+
+
+def test_a_vassals_price_counts_his_vassals_land_too():
+    """A recorded duke under a king: 4 counties of his own, 11 with his vassals'; the game took 214, not 142.8."""
+    duke = 35395
+    n = run(R.priced_counties(Gw({}), duke, {"realm_total_counties": 11}, {"id": duke, "liege_id": 30853}))
+    assert n == 11 and round(EP.crown_authority_price(n, 7)["prestige"]) == 214
+    assert run(R.priced_counties(Gw({}), duke, {}, {"id": duke, "liege_id": 0})) is None

@@ -50,11 +50,14 @@ SET_ENV = "CK3_NOTES_SET"
 SET_KEYS = ("about", "drop", "add", "turn_one")
 #: the pool's notes the default set leaves out (the notes of one start)
 DEFAULT_DROP = "default_drop"
+#: what is told of the game version this toolkit is for: {"game": its version, "sets": the named sets that take it (the default
+#: always does), "notes": notes that stand in for those of the same id}. The other sets keep the words they were played with.
+CURRENT = "current"
 SET_RE = re.compile(r"^[a-z0-9]+$")
 #: A set as served, counted per topic as the JSON list of its rendered notes, the sizes summed
 SET_TOTAL_MAX = 7416
 FORMAT = 1
-KINDS = ("game_rule", "tool_use", "observed")
+KINDS = ("game_rule", "tool_use")
 FIELDS = ("id", "topic", "kind", "scope", "text", "provenance", "added")
 
 #: Limits, in UTF-8 bytes of what a seat is served (`render`) unless named otherwise.
@@ -88,6 +91,9 @@ class NotesBootRefusal(Exception):
         return {"code": self.code, "detail": self.detail}
 
 
+OLD_GAME_RE = re.compile(r"^CK3 [\d.]+;")
+
+
 def _b(s: str) -> int:
     return len(s.encode("utf-8"))
 
@@ -100,14 +106,15 @@ def render(note: Mapping[str, Any]) -> str:
 def derive(doc: Mapping[str, Any], name: Optional[str]) -> dict:
     """The document a server serves for set `name` (None: the default set, the file's notes without
     `default_drop`, with the file's turn_one)."""
-    base = {k: v for k, v in doc.items() if k not in ("sets", DEFAULT_DROP)}
-    if name is None:
-        drop = set(doc.get(DEFAULT_DROP) or [])
-        return dict(base, notes=[n for n in base.get("notes") or [] if not (isinstance(n, dict) and n.get("id") in drop)])
-    s = (doc.get("sets") or {})[name]
+    base = {k: v for k, v in doc.items() if k not in ("sets", DEFAULT_DROP, CURRENT)}
+    s = {"drop": doc.get(DEFAULT_DROP)} if name is None else (doc.get("sets") or {})[name]
     drop = set(s.get("drop") or [])
-    return dict(base, notes=[n for n in base.get("notes") or [] if not (isinstance(n, dict) and n.get("id") in drop)]
-                + list(s.get("add") or []), turn_one=list(s.get("turn_one") or []))
+    notes = [n for n in base.get("notes") or [] if not (isinstance(n, dict) and n.get("id") in drop)] + list(s.get("add") or [])
+    now = doc.get(CURRENT)
+    if now and (name is None or name in now["sets"]):
+        new = {n["id"]: n for n in now["notes"]}
+        notes = [dict(new.get(n["id"], n), scope=OLD_GAME_RE.sub(f"CK3 {now['game']};", new.get(n["id"], n)["scope"])) for n in notes]
+    return dict(base, notes=notes) if name is None else dict(base, notes=notes, turn_one=list(s.get("turn_one") or []))
 
 
 def set_bytes(doc: Mapping[str, Any]) -> int:
@@ -153,6 +160,14 @@ def problems(doc: Any) -> list[str]:
     """Everything wrong with a parsed notes file; [] when it may be served."""
     if not isinstance(doc, dict):
         return ["the file is not a JSON object"]
+    now = doc.get(CURRENT)
+    if now is not None:
+        ids = {n.get("id") for n in doc.get("notes") or [] if isinstance(n, dict)}
+        if not isinstance(now, dict) or sorted(now) != ["game", "notes", "sets"] or not re.fullmatch(r"\d+(\.\d+)+", str(now["game"])):
+            return [f"{CURRENT} is not an object of game, notes and sets"]
+        bad = [n.get("id") for n in now["notes"] if n.get("id") not in ids] + [x for x in now["sets"] if x not in (doc.get("sets") or {})]
+        if bad:
+            return [f"{CURRENT} names {x!r}, not a note or a set" for x in bad]
     out: list[str] = _set_problems(doc)
     dd = doc.get(DEFAULT_DROP)
     if dd is not None:

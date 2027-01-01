@@ -30,9 +30,9 @@ LAYERS = ("holders", "cb", "mil", "str", "adj", "duchy", "land")
 DEFAULT_LAYERS = ("holders", "cb", "mil", "str", "adj")
 LEGEND = {
     "holders": "holder id:name[/realm ruler] (YOU=your realm)",
-    "cb": "cb=declarable now (!=a check refuses it now: cbs says why; -=none)",
+    "cb": "cb=wars open now for a county (!=see cbs; -=none), more in realms",
     "mil": "WAR=your war's goal; army|other id:men@barony by owner; siege barony:%:status:besieger",
-    "str": "realms: strength xyours alN=with allies likely to join",
+    "str": "realms: strength xyours alN=if all his allies come",
     "adj": "adj (~sea ^river x impassable)",
     "duchy": "d=duchy (*yours)",
     "land": "dev/control/faith/culture/terrain",
@@ -41,6 +41,8 @@ LEGEND = {
 MAX_CB_REALMS = 12
 #: the most barony lookups (siege holdings, army locations) one digest makes
 MAX_BARONY_READS = 16
+#: the most titles outside the region that a war could be for whose key is read
+MAX_FAR_TITLES = 120
 #: the most border holders read for their realm ruler and strength
 MAX_BORDER_HOLDERS = 12
 #: The most county ids one query_armies others_in_counties read takes (bridge armies_around.h kCountiesMax)
@@ -55,6 +57,11 @@ MAP_ARG_MAX = 255
 #: counted in `truncated`
 MAP_RESULT_MAX = 7000
 _CB_SHORT = {"make_tributary_cb": "trib"}
+
+
+def titles_of(o: dict) -> list:
+    """The titles a casus-belli option is for: the one the read names, or those the game passed when it was asked title by title."""
+    return [_i(o["cb_title_id"])] if _i(o.get("cb_title_id")) else [_i(t) for t in o.get("titles_passed") or [] if _i(t)]
 
 #: baselines for observe's map news: (baseline, actor id) -> {"region", "date", "holders", "sieges"}
 _LAST: dict = {}
@@ -137,7 +144,7 @@ def parse_graph(text: str) -> dict:
             n = nodes.setdefault(key, {"edges": {}})
             for t in rest.split():
                 p = t.split(":")
-                n["edges"][p[0]] = kinds.get(p[2], "land") if len(p) > 2 else "land"
+                n["edges"][p[0]] = kinds.get(p[-1], "land")
     return nodes
 
 
@@ -182,10 +189,10 @@ async def default_region(gw, me: int) -> tuple[Optional[str], str]:
     return None, f"your primary title {title.get('key')} has no de jure kingdom above it: name one with title_key"
 
 
-async def _barony_counties(gw, by_id: list, by_key: list) -> dict:
-    """{barony id or key: (barony key, county key)} through query_de_jure, at most MAX_BARONY_READS."""
+async def _barony_counties(gw, by_id: list, by_key: list, most: int = MAX_BARONY_READS) -> dict:
+    """{barony id or key: (barony key, county key)} through query_de_jure, at most `most`."""
     reqs = [("query_de_jure", {"title_id": t}) for t in by_id] + [("query_de_jure", {"title_key": k}) for k in by_key]
-    reqs = reqs[:MAX_BARONY_READS]
+    reqs = reqs[:most]
     got = await gw.read_many(reqs) if reqs else []
     out: dict = {}
     for (_, p), rep in zip(reqs, got):
@@ -246,7 +253,7 @@ async def digest(gw, *, me: int, title_key: str = "", layers: Any = None) -> tup
     graph_raw = next((g for g in graph_raws if not g.get("text")), {})
     if not graph:
         unread["map"] = ("the bridge's map graph did not answer"
-                         + (f" ({graph_raw.get('error')}: {graph_raw.get('hint', '')})" if graph_raw.get("error") else "")
+                         + (f" ({graph_raw.get('error')})" if graph_raw.get("error") else "")
                          + ": adjacency, border counties and dev/control are unread")
     else:
         # A county with no adjacency is named, never a silent `?`
@@ -288,6 +295,12 @@ async def digest(gw, *, me: int, title_key: str = "", layers: Any = None) -> tup
         cb_by_ruler = await R.declarable_now(gw, me, targets) if targets else {}
         if any(v is None for v in cb_by_ruler.values()):
             unread["cb"] = "the casus-belli read did not answer for some realm rulers (cb=?)"
+    # a claim on a duchy or a kingdom, and one on a border county, name a title no row of the region carries: its key
+    cb_key = {r["title_id"]: r["key"] for r in rows if _i(r.get("title_id")) and r.get("key")}
+    far = sorted({t for os_ in cb_by_ruler.values() for o in os_ or []
+                  if o.get("valid") and o.get("dispatch_supported") for t in [*titles_of(o), *map(_i, o.get("titles_unanswered") or [])] if t} - set(cb_key))
+    if far:
+        cb_key.update({t: k[0] for t, k in (await _barony_counties(gw, far, [], MAX_FAR_TITLES)).items() if k[0]})
     # mil layer
     goals: dict = {}
     sieges_by_county: dict = {}
@@ -328,7 +341,13 @@ async def digest(gw, *, me: int, title_key: str = "", layers: Any = None) -> tup
                                     + "; ".join(lost[:4])
         # Other rulers' armies standing in
         # the region's counties (query_armies others_in_counties), each on its county's row
-        o_ids = [str(r["title_id"]) for r in rows if _i(r.get("title_id"))]
+        # In sight: your realm's counties and those your armies stand in, and their neighbours, the ground the game's
+        # fog of war names (common/defines/jomini/fog_of_war.txt REALM, REALM_NEIGHBOR, UNIT, UNIT_NEIGHBOR). Whether
+        # an army outside it is drawn is not settled, so it is left out, and said to be on every read.
+        near = {r.get("key") for r in rows if r.get("you_control") is True or r.get("realm_ruler_id") == me} | set(armies_by_county)
+        sight = near | {n for k in near for n in ((graph.get(k) or {}).get("edges") or {})} | {
+            k for k, g in graph.items() if near & set(g.get("edges") or {})}
+        o_ids = [str(r["title_id"]) for r in rows if _i(r.get("title_id")) and r.get("key") in sight]
         o_chunks = [c.split(",") for c in county_chunks(o_ids)] if o_ids else []
         o_chunks = [c[i:i + OTHERS_IDS_MAX] for c in o_chunks for i in range(0, len(c), OTHERS_IDS_MAX)]
         o_got = await gw.read_many([("query_armies", {"character_id": me, "others_in_counties": ",".join(c)})
@@ -342,7 +361,7 @@ async def digest(gw, *, me: int, title_key: str = "", layers: Any = None) -> tup
                 continue
             for o in g["others"]:
                 k = key_of.get(o.get("county_id")) if isinstance(o, dict) else None
-                if k:
+                if k in sight:
                     armies_by_county.setdefault(k, []).append(
                         f"other {o.get('army_id', '?')}:{o.get('men', '?')}@{handle(o.get('barony')) if o.get('barony') else '?'}"
                         f" by {o.get('owner_id')}")
@@ -351,10 +370,15 @@ async def digest(gw, *, me: int, title_key: str = "", layers: Any = None) -> tup
         if o_lost or not o_chunks:
             unread["other_armies"] = (f"other rulers' armies: {o_lost} of {len(o_chunks)} reads did not answer or "
                                       "were cut (an older bridge has no others_in_counties)" if o_chunks else
-                                      "other rulers' armies: no county of the region was read by id")
+                                      "other rulers' armies: no county of the region in your sight was read by id")
         unread["other_armies_border"] = "other rulers' armies in the border counties (out) are not read"
+        unread["other_armies_out_of_sight"] = ("other rulers' armies are listed in your realm, where your armies stand and "
+                                               "next to either; elsewhere one may stand unlisted")
 
-    def cb_cell(ruler, county_id) -> str:
+    rows_shown = set(keys)          # a border row can be cut for the reply's length: its wars stand in the realms line too
+
+    def cb_cell(ruler, key) -> str:
+        """The wars for the county `key` (a border row's also the titleless ones); `key` None: the realm's others."""
         if not _i(ruler) or ruler == me:
             return ""
         if ruler not in cb_by_ruler:
@@ -362,18 +386,21 @@ async def digest(gw, *, me: int, title_key: str = "", layers: Any = None) -> tup
         opts = cb_by_ruler.get(ruler)
         if opts is None:
             return "cb=?"
-        mine = []
+        mine, unnamed = [], False
         for o in opts:
-            if not (o.get("valid") and o.get("dispatch_supported")):
+            if not o.get("valid"):
                 continue
-            t = _i(o.get("cb_title_id")) or 0
-            if county_id is not None and t != county_id:
-                continue
-            if county_id is None and t:
-                continue
+            unnamed = unnamed or key not in region and any(t not in cb_key for t in titles_of(o))      # a title without its key could be this one
+            if key is not None and any(cb_key.get(_i(t)) == key for t in o.get("titles_unanswered") or []):
+                mine.append(_CB_SHORT.get(o.get("cb"), str(o.get("cb") or "?").removesuffix("_cb")) + "?")
             n = _CB_SHORT.get(o.get("cb"), str(o.get("cb") or "?").removesuffix("_cb"))
-            mine.append(n + ("!" if o.get("blocked_by") else ""))
-        return "cb=" + (",".join(sorted(set(mine))) or "-")
+            for t in titles_of(o) or [0]:
+                tk = cb_key.get(t)
+                if key is None and tk in rows_shown or key is not None and not (tk == key or not t and key not in region):
+                    continue            # on that county's own row
+                mine.append(n + (f":{tk or '#%d' % t}" if t and key is None else "")
+                            + ("!" if o.get("blocked_by") or not o.get("dispatch_supported") else ""))      # valid, but refused now or sent by no call here
+        return "cb=" + (",".join(sorted(set(mine))) or ("?" if key is not None and unnamed else "-"))
 
     def adj_cell(key) -> str:
         g = graph.get(key)
@@ -404,7 +431,7 @@ async def digest(gw, *, me: int, title_key: str = "", layers: Any = None) -> tup
                         s += f"/{ruler}"
                     cols.append(s)
             elif x == "cb" and not yours:
-                cols.append(cb_cell(ruler, county_id) if county_id is not None or out else "cb=?")
+                cols.append(cb_cell(ruler, key) if county_id is not None or out else "cb=?")
             elif x == "mil":
                 cols += (["WAR"] if key in goals else []) + armies_by_county.get(key, []) + sieges_by_county.get(key, [])
             elif x == "str" and not yours and _i(ruler) and _i((realms.get(ruler) or {}).get("military_strength")) is None:
@@ -437,7 +464,7 @@ async def digest(gw, *, me: int, title_key: str = "", layers: Any = None) -> tup
             f" gold {round(gold, 1) if isinstance(gold, (int, float)) else '?'}/"
             f"{round(price) if isinstance(price, (int, float)) else '?'}"]
     head += war_lines
-    if "str" in lay:
+    if "str" in lay or "cb" in lay:
         rr = []
         for rid, rv in sorted(realms.items(), key=lambda kv: (kv[1].get("military_strength") or 0)):
             if rid == me:
@@ -445,15 +472,20 @@ async def digest(gw, *, me: int, title_key: str = "", layers: Any = None) -> tup
             s = _i(rv.get("military_strength"))
             ratio = f" x{s / my_str:.1f}" if s is not None and my_str else ""
             realm_cb = cb_cell(rid, None) if "cb" in lay else ""
-            # With the allies likely to answer his call (cbs' his_likely, one source)
+            if "str" not in lay:
+                if realm_cb and realm_cb != "cb=-":
+                    rr.append(f"{rid} {realm_cb}")
+                continue
+            # With every ally he has (cbs' his_with_all_allies, one source)
             da = await R.defender_allies(gw, rid, attacker_id=me)
-            al = _i(da.get("likely_strength")) if isinstance(da, dict) else None
+            al = _i(da.get("with_allies")) if isinstance(da, dict) else None
             al_cell = (f" al{al}" if al is not None and s is not None and al != s else
                        " al?" if al is None else "")
             # the names are on the rows (holders layer); the realms line carries the numbers
             rr.append(f"{rid} {s if s is not None else '?'}{ratio}{al_cell}"
                       + (f" {realm_cb}" if realm_cb and realm_cb != "cb=-" else ""))
-        head.append("# realms: " + "; ".join(rr))
+        if rr or "str" in lay:
+            head.append("# realms: " + "; ".join(rr))
     head.append("# " + "; ".join(LEGEND[x] for x in lay) + "; ?=unread (see unread); (out)=border")
     _LOOKED[me] = (gw.game() or {}).get("date")
     result = {"region": res.get("title_key"), "region_from": why_region, "layers": list(lay), "text": "",
@@ -539,9 +571,13 @@ async def news_part(gw, me: Any, date: Any, baseline: str) -> Optional[dict]:
              "holder_now": h[0], "realm_now": h[1]}
             for c, h in now.items() if c in prev["holders"] and (prev["holders"][c] or [None, None])[1] == me
             and h[1] != me]
+    joined = [{"title_id": c, "county": _KEYS.get(c) or c, "holder_was": (prev["holders"].get(c) or [None])[0], "holder_now": h[0]}
+              for c, h in now.items() if c in prev["holders"] and (prev["holders"][c] or [None, None])[1] != me and h[1] == me
+              and h[0] != me]
     return {"since": prev.get("date"), "region": region, "holders_changed": changed,
             "your_last_map_look": _LOOKED.get(me) or "never",
-            "next": {"tool": "inspect", "args": {"subject": "map"}}, **({"_left": left} if left else {})}
+            "next": {"tool": "inspect", "args": {"subject": "map"}}, **({"_left": left} if left else {}),
+            **({"_joined": joined} if joined else {})}
 
 
 async def one_county(gw, res: dict, title_id: int, me: int) -> dict:

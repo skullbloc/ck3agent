@@ -36,13 +36,13 @@ Python 3.11 to 3.14. CMake downloads Zydis on first configure. `make help` lists
 * `ck3agent/server/` uses bare sibling imports such as `from tools import ...`.
   Keep them; the files are shared with upstream. IDEs: pyright
   `extraPaths = ["ck3agent/server"]`, VS Code `python.analysis.extraPaths`.
-* Native tests: `make bridge` builds the default target and runs `ctest` ([bridge/test/README.md](bridge/test/README.md)).
+* Native tests: `make bridge-tests` builds them and runs `ctest` ([bridge/test/README.md](bridge/test/README.md)).
 
 ## 5. Changes that need the game
 
 Hooks, offsets and anything touching game memory need a live check.
-* Game: CK3 1.18.3.1, Linux native. See [docs/supported-versions.md](docs/supported-versions.md).
-* Build exactly: `cmake -S bridge -B bridge/build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCK3_STRICT_BUILD_ID=ON`.
+* Game: CK3 1.21.2, Linux native or Windows. See [docs/supported-versions.md](docs/supported-versions.md).
+* Build exactly, on Linux: `cmake -S bridge -B bridge/build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCK3_STRICT_BUILD_ID=ON -DCK3_TARGET=1_21_2`; for Windows as in [releasing](docs/releasing.md), step 4.
 * Paste in the PR: `ck3agent --version`, `ck3agent doctor`, and the bridge log tail from the run.
 * A loosened run, with `CK3_STRICT_BUILD_ID=0` or `--allow-unsupported-build` (alias `--unsupported`), is not evidence.
 
@@ -78,13 +78,14 @@ Name the platform and BuildID, or the PE TimeDateStamp, in every finding.
 
 ## 8. Docs
 
-`docs/` is CC-BY-4.0, everything else Apache-2.0 ([REUSE.toml](REUSE.toml)). The export generates
+`docs/` is CC-BY-4.0, everything else Apache-2.0, except what [NOTICE](NOTICE)
+says is Paradox's ([REUSE.toml](REUSE.toml)). The export generates
 `docs/reference/tools.md` and `bridge-actions.md`; change the tool docstring or the action registry
 instead. Keep prose short. Fix a wrong doc in the same PR as the code.
 
 ## 9. Port work
 
-Windows and macOS are not supported yet. Open an issue first so the work can be split.
+Windows is supported from 2026.12.13 with a few calls missing; macOS is not. Open an issue first so the work can be split.
 Design: [docs/adr/0001-windows-macos-port.md](docs/adr/0001-windows-macos-port.md). Labels:
 `port:windows`, `port:macos`. Facts about a binary you own go in the `binary-report` issue form.
 

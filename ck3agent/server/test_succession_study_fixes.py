@@ -28,11 +28,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import partition_forecast as PF  # noqa: E402
+from test_partition_forecast import library  # noqa: E402
 import redesign as R  # noqa: E402
-try:  # absent without the rules: the forecast and lever rows run red, the death and threat rows are skipped
-    import ruler_death as RD  # noqa: E402
-except ImportError:  # pragma: no cover
-    RD = None
 
 REC = json.load(gzip.open(os.path.join(HERE, "fixtures", "succession_study_replies.json.gz")))
 CONF, MALE_PREF = "confederate_partition_succession_law", "male_preference_law"
@@ -148,112 +145,43 @@ def plan(gw):
 
 # ── the partition forecast: the recorded cases ───────────────────────────────────────────────
 
-def test_A1_run_a_names_the_son_who_took_land_not_the_granddaughter():
-    succ = recorded_succession("a_observe_1071_12_22")
-    assert succ["breaker"]["id"] == 15819 and succ["primary_heir"]["id"] == 66780      # the record
-    ruler = ruler_a()
-    assert ruler["children"] == [36124, 37111, 37528] and ruler["ruler_tier"] == 2
-    sim = old_sim(succ, [county(463, "c_dublin"), county(508, "c_leinster")], [70552])
-    kids = {36124: kid(36124, "Domnall", alive=False), 37111: kid(37111, "Enna", alive=False),
-            37528: kid(37528, "Donnchad", age=16)}
-    out = plan(Gw(ruler, kids, sim))
-    assert out["outcome"] == "splits"
-    assert out["breaker"]["id"] == 37528 and out["breaker"]["fate"] == "leaves_realm"
-    assert out["breaker"]["source"] == "partition_forecast"
-    assert out["breaker_simulation"]["id"] == 15819
-    assert out["eligible_heir_count"] == 2
-    assert out["partition_forecast"]["takers"] == [66780, 37528]
-    # the old bridge's split is among other heirs: which county he takes is said to be unread
-    assert out["breaker"]["takes"] == "unread"
-    assert {t["fate"] for t in out["per_title_map"]["titles"]} == {"unassigned"}
-    assert all(t["splits_away"] is None for t in out["per_title_map"]["titles"])
+def split_a():
+    """The library's reply for the recorded realm of run a: the grandson first, the living younger son's share beside."""
+    return library({"primary_title_id": 463, "heirs": [
+        {"character_id": 66780, "name": "Culdub", "is_player_heir": True,
+         "titles": [county(463, "c_dublin"), county(513, "c_ossory"), county(501, "c_breifne")]},
+        {"character_id": 37528, "name": "Donnchad", "is_player_heir": False,
+         "titles": [county(469, "c_athlone"), county(508, "c_leinster")]}]}, line_not_partition_heirs=[15819])
 
 
-def test_A2_run_b_drops_the_brother_and_names_both_younger_sons():
-    succ = recorded_succession("b_observe_1071_09_16")
-    assert succ["breaker"]["id"] == 32805                                           # the record
-    ruler = dict(RULER_B)
-    sim = old_sim(succ, [county(463, "c_dublin"), county(508, "c_leinster")], [37111, 37528])
-    kids = {c: kid(c, n) for c, n in ((36124, "Domnall"), (37111, "Enna"), (37528, "Donnchad"))}
-    out = plan(Gw(ruler, kids, sim))
-    assert out["breaker"]["id"] == 37111 and out["breaker_simulation"]["id"] == 32805
-    assert out["partition_forecast"]["takers"] == [36124, 37111, 37528]
-    assert 32805 in out["partition_forecast"]["simulation_disagrees"]["named_but_not_partition_heirs"]
-    assert [h["id"] for h in out["levers"]["heirs"]] == [36124, 37111, 37528]
-
-
-def test_A3_run_c_drops_the_brother():
-    succ = recorded_succession("c_observe_1072_06_14")
-    assert succ["breaker"]["id"] == 32805
-    ruler = dict(RULER_B)     # the same ruler, a run with no read of him in 1072
-    sim = old_sim(succ, [county(463, "c_dublin")], [37111])
-    kids = {36124: kid(36124, "Domnall"), 37111: kid(37111, "Enna"), 37528: kid(37528, "Donnchad", alive=False)}
-    out = plan(Gw(ruler, kids, sim))
-    assert out["breaker"]["id"] == 37111 and out["breaker_simulation"]["id"] == 32805
-    assert out["partition_forecast"]["takers"] == [36124, 37111]
-
-
-def test_A4_splits_away_is_true_on_the_titles_that_leave_with_the_fixed_bridge():
-    # the bridge's simulation: shared among the children in the line, said by its basis
-    ruler = ruler_a()
-    sim = {"primary_title_id": 463, "partition_heir_basis": "children_in_line",
-           "partition_heirs": [66780, 37528], "line_not_partition_heirs": [15819],
-           "heirs": [{"character_id": 66780, "name": "Culdub", "is_player_heir": True,
-                      "titles": [county(463, "c_dublin"), county(513, "c_ossory"), county(501, "c_breifne")]},
-                     {"character_id": 37528, "name": "Donnchad", "is_player_heir": False,
-                      "titles": [county(469, "c_athlone"), county(508, "c_leinster")]}]}
-    kids = {36124: kid(36124, "Domnall", alive=False), 37111: kid(37111, "Enna", alive=False),
-            37528: kid(37528, "Donnchad")}
-    gw = Gw(ruler, kids, sim)
-    gw.extra["query_title_succession_map"] = tmap(dict(sim, heirs=[dict(sim["heirs"][0], titles=[
-        t for h in sim["heirs"] for t in h["titles"]])]))
+def test_A1_run_a_names_the_son_who_takes_land_and_his_titles():
+    kids = {37528: kid(37528, "Donnchad", age=16)}
+    gw = Gw(ruler_a(), kids, split_a())
     out = plan(gw)
+    assert out["outcome"] == "splits" and out["eligible_heir_count"] == 2
+    assert out["breaker"] == {"id": 37528, "name": "Donnchad", "fate": "leaves_realm",
+                              "takes": ["c_athlone", "c_leinster"], "source": "partition_forecast"}
+    assert out["partition_verdict"]["bottom_line"] == ("If you died today, as the toolkit works out the split: Donnchad gets c_athlone, c_leinster and leaves the "
+                                                       "realm. Culdub gets the rest.")
+    assert [h["id"] for h in out["levers"]["heirs"]] == [66780, 37528]
     rows = {t["key"]: t for t in out["per_title_map"]["titles"]}
-    assert rows["c_athlone"]["splits_away"] is True and rows["c_leinster"]["splits_away"] is True
-    assert rows["c_athlone"]["heir_id"] == 37528
+    assert rows["c_athlone"]["splits_away"] is True and rows["c_leinster"]["heir_id"] == 37528
     assert rows["c_dublin"]["splits_away"] is False and rows["c_ossory"]["splits_away"] is False
-    assert out["breaker"]["takes"] == [469, 508]
-    assert "breaker_simulation" not in out
 
 
-def test_A5_a_childless_ruler_is_undetermined_not_intact():
-    # game A 1084: Culdub without a child; the line's head is his sister
-    ruler = dict(ruler_a(), id=66780, children=[])
-    sim = {"primary_title_id": 463, "heirs": [
-        {"character_id": 15819, "is_player_heir": True, "titles": [county(463, "c_dublin")]},
-        {"character_id": 37528, "is_player_heir": False, "titles": [county(513, "c_ossory")]}]}
-    out = plan(Gw(ruler, {}, sim))
-    assert out["outcome"] == "undetermined" and out["passes_intact"] is None
-    assert "not read" in out["undetermined_reason"]
-
-
-def test_A6_an_unread_child_refuses_and_keeps_the_verdict():
+def test_A5_an_older_librarys_reply_is_undetermined_not_split():
     succ = recorded_succession("b_observe_1071_09_16")
-    ruler = dict(RULER_B)
-    sim = old_sim(succ, [county(463, "c_dublin")])
-    out = plan(Gw(ruler, {}, sim))     # no child answers
-    assert out["partition_forecast"]["takers"] == "unknown"
-    assert "alive and is_female must both be read" in out["partition_forecast"]["refused"]
-    assert out["breaker"]["id"] == 32805           # unchanged, not guessed
-
-
-def test_A7_run_a_1088_one_child_is_intact_where_the_bridge_said_splits():
-    rec = REC["a_succession_plan_1088_07_04"]["result"]
-    assert rec["outcome"] == "splits" and rec["breaker"]["id"] == 15819
-    assert all(t["splits_away"] is False for t in rec["per_title_map"]["titles"])   # the record's defect
-    ruler = dict(ruler_a(), id=66780, children=[72297], age=25)
-    sim = {"primary_title_id": 463, "heirs": [
-        {"character_id": 72297, "is_player_heir": True, "titles": [county(463, "c_dublin"), county(501, "c_breifne")]},
-        {"character_id": 15819, "is_player_heir": False, "titles": [county(513, "c_ossory")]}]}
-    out = plan(Gw(ruler, {72297: kid(72297, "Domnall", age=0)}, sim))
-    assert out["outcome"] == "intact" and out["passes_intact"] is True
-    assert out["breaker"] is None and out["breaker_simulation"]["id"] == 15819
+    assert succ["breaker"]["id"] == 32805                    # the record: a brother, who takes no share
+    out = plan(Gw(dict(RULER_B), {}, old_sim(succ, [county(463, "c_dublin")])))
+    assert out["outcome"] == "undetermined" and out["passes_intact"] is None and out["breaker"] is None
+    assert "older form" in out["partition_forecast"]["refused"] and "older form" in out["undetermined_reason"]
+    assert out["partition_forecast"]["retry"] == PF.RETRY_CLOSED and "partition_verdict" not in out
 
 
 # ── the levers ───────────────────────────────────────────────────────
 
 def lever_sim():
-    return old_sim(recorded_succession("a_observe_1071_12_22"), [county(463, "c_dublin")])
+    return split_a()
 
 
 def lever_kids():
@@ -261,7 +189,7 @@ def lever_kids():
             37528: kid(37528, "Donnchad")}
 
 
-def test_B1_vows_and_disinherit_are_priced_and_the_forecast_after_is_intact():
+def test_B1_vows_and_disinherit_are_priced():
     ruler = dict(RULER_A)          # piety 588.8 (recorded), prestige -39.71 (recorded)
     kids = lever_kids()
     sim = lever_sim()
@@ -272,14 +200,13 @@ def test_B1_vows_and_disinherit_are_priced_and_the_forecast_after_is_intact():
     assert v["son_id"] == 37528 and v["price"] == {"piety": 350} and v["you_hold"]["piety"] == 588.8
     assert v["allowed_now"] is None and v["why_not"] is None          # nothing read refuses; his answer unread
     assert v["call"]["args"]["args"] == {"interaction": "take_vows_interaction", "target_id": 37528}
-    # after: no eligible child left and the primary heir a grandson: who of his line shares is unread
-    assert v["after"] == {"takers": [66780], "intact": None, "leaves_realm": []}
+    assert t["after"] == PF.AFTER_LEVER and "after" not in v      # no split is worked out here for a changed family
     d, = t["disinherit"]
     # A younger share under partition is heir of the titles he takes (any_heir_title): +150 prestige,
     # +75 x era renown (live: the game priced each son 300 / 300). A test run's 150 was a son
     # who was heir of nothing (one county, no split)
     assert d["price"]["prestige"] == 300 and d["price"]["renown"] == 300
-    assert d["allowed_now"] is False and any("prestige -39 < 300" in w for w in d["why_not"])
+    assert d["allowed_now"] is None and any("prestige -39, the price estimated 300" in w for w in d["why_not"])
     assert out["levers"]["disinherit"]["dynasty_renown"] == 420.0
 
 
@@ -291,9 +218,9 @@ def test_B2_disinherit_needs_the_dynasty_head_and_renown():
     d, = out["levers"]["take_out_of_split"]["disinherit"]
     assert d["allowed_now"] is False
     assert any("not your dynasty's head" in w for w in d["why_not"])
-    assert any("renown 100 < 300" in w for w in d["why_not"])
+    assert any("renown 100, the price estimated 300" in w for w in d["why_not"])
     ok = plan(Gw(ruler, kids, sim, dynasty={"head_character_id": 31506, "prestige": 1400.0, "renown": 400.0}))
-    assert ok["levers"]["take_out_of_split"]["disinherit"][0]["allowed_now"] is True
+    assert ok["levers"]["take_out_of_split"]["disinherit"][0]["allowed_now"] is None     # the game's own check was not read
 
 
 def test_B3_vows_refused_for_a_landed_or_poor_ruler():
@@ -311,66 +238,22 @@ def test_B3_vows_refused_for_a_landed_or_poor_ruler():
 
 def test_B4_no_lever_rows_when_nothing_splits():
     ruler = dict(ruler_a(), children=[37528])
-    sim = {"primary_title_id": 463, "heirs": [{"character_id": 37528, "is_player_heir": True,
-                                               "titles": [county(463, "c_dublin")]}]}
+    sim = library({"primary_title_id": 463, "heirs": [{"character_id": 37528, "is_player_heir": True,
+                                                       "titles": [county(463, "c_dublin")]}]})
     out = plan(Gw(ruler, {37528: kid(37528, "Donnchad")}, sim))
     assert out["outcome"] == "intact" and "take_out_of_split" not in out["levers"]
 
 
-# ── the death estimate and the news rows ────────────────────────────
+# ── the ruler's health and the news rows ────────────────────────────
 
-GAME_DEFINES = os.path.expanduser("~/.local/share/Steam/steamapps/common/Crusader Kings III/game/common/defines/00_defines.txt")
-
-
-@pytest.mark.skipif(not os.path.exists(GAME_DEFINES), reason="the game's defines are not installed here")
-def test_C1_the_constants_are_the_game_files():
-    assert RD is not None
-    txt = open(GAME_DEFINES, encoding="utf-8-sig").read()
-    for name, val in (("DIE_HEALTH_TRESHOLD", RD.DIE_HEALTH_THRESHOLD), ("DIE_HEALTH_CHANCE_ZERO", RD.DIE_HEALTH_CHANCE_ZERO),
-                      ("LOWER_HEALTH_START_AGE", RD.LOWER_HEALTH_START_AGE),
-                      ("LOWER_HEALTH_BASE_CHANCE", RD.LOWER_HEALTH_BASE_CHANCE),
-                      ("LOWER_HEALTH_YEARLY_INCREASE", RD.LOWER_HEALTH_YEARLY_INCREASE)):
-        line = next(x for x in txt.splitlines() if x.strip().startswith(name + " "))
-        assert float(line.split("=")[1].split("#")[0]) == val, name
-    line = next(x for x in txt.splitlines() if x.strip().startswith("LOWER_HEALTH_AMOUNT "))
-    assert float(line.split("=")[1].split("#")[0]) == -RD.LOWER_HEALTH_AMOUNT
-
-
-def test_C2_the_estimate_uses_health_and_takes_the_earlier_year():
-    assert RD.monthly_death_chance(3.0) == 0 and RD.monthly_death_chance(0) == 0.25
-    assert abs(RD.monthly_death_chance(1.5) - 0.0625) < 1e-9
-    # game A 1071: age 46, health 4.35. this read does not give 19 years by
-    # the age heuristic, the health check alone being later still; the recorded deaths (test_death_estimate_and_faction_threat.py) show
-    # both far too long, so the band's 25 % year (with the fitted outside death rate) is now the earlier
-    eta, basis, est = RD.eta_years(46, 4.35)
-    assert eta < 19 and basis.startswith("health") and est["years"]["p25"] < 19
-    # an ill ruler: the health check is the earlier year
-    eta, basis, est = RD.eta_years(55, 1.5)
-    assert eta < 2 and basis.startswith("health")
-    assert RD.eta_years(46, None)[1].startswith("age_heuristic") and RD.eta_years(None, 4)[0] is None
-
-
-def test_C2b_past_65_the_health_check_speaks():
-    # a live check 1066.09.15: rulers of 71-82 with health 2.5-3.3 all read eta 0 by the age heuristic
-    eta, basis, est = RD.eta_years(82, 2.5)
-    # With the fitted outside death rate an 82-year-old's p25 is ~1.1 years
-    assert eta == int(est["years"]["p25"]) and eta >= 1 and basis.startswith("health")
-
-
-def test_A9_a_partition_law_the_forecast_does_not_model_refuses():
-    # a live read: a clan realm's clan_impassive_partition_succession_law read as "not a partition"
-    fc = PF.forecast_from_reads(ruler={"ruler_tier": 3}, law_names=["clan_impassive_partition_succession_law", MALE_PREF],
-                children=[], sim={}, primary_heir_id=1)
-    assert fc["takers"] == "unknown" and "does not model" in fc["refused"]
-
-
-def test_C3_succession_plan_carries_the_estimate():
+def test_C3_succession_plan_carries_health_and_no_fitted_estimate():
+    """Player parity: the health, the window's word for it and the age; no death band, no ETA, no advice."""
     ruler = dict(RULER_A, health=1.0, age=60)
-    kids = lever_kids()
-    sim = lever_sim()
-    out = plan(Gw(ruler, kids, sim))
-    assert out["succession_eta_years"] == 0 and out["death_estimate"]["health"] == 1.0
-    assert out["succession_eta_basis"].startswith("health")
+    out = plan(Gw(ruler, lever_kids(), lever_sim()))
+    for k in ("succession_eta_years", "succession_eta_basis", "death_estimate"):
+        assert k not in out, k
+    assert out["ruler_health"]["health_in_words"] == "Near death" and "health" not in out["ruler_health"] and out["ruler_health"]["age"] == 60
+    assert "warning" not in out["ruler_health"]
 
 
 def _snap(age, health, split, titles=None):
@@ -380,15 +263,13 @@ def _snap(age, health, split, titles=None):
                       held={"held_titles": titles or []})
 
 
-def test_C4_split_ahead_fires_once_per_taker_set_at_50_or_poor_health():
+def test_C4_split_ahead_fires_once_per_taker_set_at_any_age_and_health():
     import news as N
     split = {"takers": [66780, 37528], "intact": False, "leaves_realm": [37528]}
-    young = _snap(46, 4.35, split)
-    assert N.split_rows(None, young, {}) == {}
-    old = _snap(52, 3.75, split)
-    rows = N.split_rows(young, old, {})
+    old = _snap(30, 6.0, split)
+    rows = N.split_rows(None, old, {})
     assert rows["heir_split_ahead"]["leaves_realm"] == [37528]
-    assert rows["heir_split_ahead"]["next"]["tool"] == "succession_plan"
+    assert rows["heir_split_ahead"]["next"]["tool"] == "succession_plan" and "why_now" not in rows["heir_split_ahead"]
     again = _snap(53, 3.7, split)
     assert N.split_rows(old, again, {}) == {}                   # once per taker set
     more = _snap(53, 3.7, dict(split, takers=[66780, 37528, 80000], leaves_realm=[37528, 80000]))
@@ -401,7 +282,7 @@ def test_C5_inheriting_a_county_turns_the_succession_split():
     after = _snap(42, 4.6, {"takers": [36124, 37111, 37528], "intact": False, "leaves_realm": [37111, 37528]})
     rows = N.split_rows(before, after, {"titles_gained": [{"title_id": 508, "key": "c_leinster"}]})
     assert rows["succession_turned_split"]["titles_gained_this_step"] == ["c_leinster"]
-    assert "heir_split_ahead" not in rows          # 42 and healthy
+    assert rows["heir_split_ahead"]["leaves_realm"] == [37111, 37528]
 
 
 # ── threats ──────────────────────────────────────────────────────────
@@ -415,7 +296,9 @@ GRAPH = """# NODES
 """
 
 
-def _threat_gw(cbs_by_attacker, my_counties=1, tier=2):
+def _threat_gw(cbs_by_attacker, my_counties=1, tier=2, claims=None):
+    """`cbs_by_attacker` answers query_cbs_for_target (which the parity read must not ask); `claims`
+    {neighbour id: [query_claims rows]}."""
     me = {"id": 31506, "ruler_tier": tier, "military_strength": 500, "culture_id": 7}
 
     def char(p):
@@ -430,55 +313,42 @@ def _threat_gw(cbs_by_attacker, my_counties=1, tier=2):
 
     extra = {"query_title_hierarchy": {"held_titles": [{"key": "c_dublin", "tier": 2}]},
              "query_map_graph": {"text": GRAPH}, "query_character": char, "query_realm": realm,
+             "get_active_wars": {"wars": []},
              "query_cbs_for_target": lambda p: {"status": "ok", "cbs": cbs_by_attacker.get(p["attacker_id"], [])},
-             "query_innovation_progress": {"innovations": [{"name": "innovation_casus_belli", "is_known": True}]}}
+             "query_innovation_progress": {"innovations": [{"name": "innovation_casus_belli", "is_known": True}]},
+             "query_claims": lambda p: {"claims": (claims or {}).get(p.get("character_id"), [])}}
     return Gw(me, {}, {}, extra=extra)
 
 
-def test_D1_threats_lists_who_can_declare_with_his_check_and_the_size_rule():
+def test_D1_threats_lists_what_a_player_sees_and_never_asks_his_casus_belli():
+    """Player parity: no live casus-belli check with a neighbour as attacker; his claims on your titles,
+    his strength, the vassalization rule for a higher tier."""
     import threats as T
     T.reset()
-    gw = _threat_gw({27052: [{"cb_key": "claim_cb", "valid": True, "cb_title_id": 463},
-                             {"cb_key": "vassalization_cb", "valid": False}],
-                     29585: [{"cb_key": "claim_cb", "valid": False}]})
+    gw = _threat_gw({27052: [{"cb_key": "claim_cb", "valid": True}]}, tier=1,
+                    claims={27052: [{"title_id": 463, "holder_id": 31506}, {"title_id": 999, "holder_id": 5}]})
     res = run(T.read(gw, 31506))
     a = {r["id"]: r for r in res["attackers"]}
     assert [r["id"] for r in res["attackers"]] == [27052, 29585]            # strongest first
-    assert a[27052]["can_declare"] == ["claim_cb"] and a[27052]["x_yours"] == 2.8
-    assert a[29585]["can_declare"] == []
-    assert a[27052]["vassalization"]["limit"] == 7 and a[27052]["vassalization"]["valid_now"] is False
-    assert "8 counties" in res["vassalization"]["verdict"] and "7 more close it" in res["vassalization"]["verdict"]
-    asked = [p for x, p in gw.reads if x == "query_cbs_for_target"]
-    assert {p["attacker_id"] for p in asked} == {27052, 29585} and {p["target_id"] for p in asked} == {31506}
+    assert a[27052]["claims_on_your_titles"] == [463] and a[27052]["x_yours"] == 2.8
+    assert a[27052]["grounds"] == ["claim", "higher_rank"] and "can_declare" not in a[27052]
+    assert "claims_on_your_titles" not in a[29585]
+    assert a[27052]["vassalization"]["limit"] == 7 and "valid_now" not in a[27052]["vassalization"]
+    assert "not known" in a[27052]["vassalization"]["forced"] and res["vassalization"]["limit_read"] == 7
+    for part in ("perk", "struggle phase", "conqueror"):         # the condition that decides it is named and unread
+        assert part in a[27052]["vassalization"]["forced"] and part in res["vassalization"]["rule"]
+    assert not [x for x, _ in gw.reads if x == "query_cbs_for_target"]
     assert "farther than two map steps" in res["not_covered"]
 
 
-def test_D2_a_crown_closes_vassalization_and_new_attackers_are_news():
+def test_D2_a_crown_does_not_close_it_to_an_emperor_and_new_attackers_are_news():
     import threats as T
     T.reset()
-    assert "crown" in T.vassalization_summary(4, 3)["verdict"]
-    gw = _threat_gw({27052: []})
-    run(T.read(gw, 31506))
+    assert "crown" not in json.dumps(T.vassalization_summary(4, 3))
+    run(T.read(_threat_gw({}), 31506))
     before = dict(T._LAST[31506])
-    gw2 = _threat_gw({27052: [{"cb_key": "claim_cb", "valid": True}]})
-    run(T.read(gw2, 31506))
-    assert T.new_attackers(31506, before) == [{"id": 27052, "cbs": ["claim_cb"]}]
-
-
-def test_A8_a_count_with_one_county_passes_it_intact_whatever_his_sons():
-    # 1066.09.15, every run: Murchad held Dublin alone with three living sons; the verdict read intact
-    out = PF.forecast(ruler_tier=2, succession_law=CONF, gender_law=MALE_PREF, primary_heir_id=36124,
-                      children=[{"id": c, "alive": True, "is_female": False} for c in (36124, 37111, 37528)],
-                      held_counties=1)
-    assert out["takers"] == [36124] and out["intact"] is True
-    assert {e["id"] for e in out["excluded_children"]} == {37111, 37528}
-    two = PF.forecast(ruler_tier=2, succession_law=CONF, gender_law=MALE_PREF, primary_heir_id=36124,
-                      children=[{"id": c, "alive": True, "is_female": False} for c in (36124, 37111, 37528)],
-                      held_counties=2)
-    assert two["takers"] == [36124, 37111]       # Leinster inherited in 1068: one more share, the next son
-    unread = PF.forecast(ruler_tier=2, succession_law=CONF, gender_law=MALE_PREF, primary_heir_id=36124,
-                         children=[], held_counties=None)
-    assert unread["takers"] == "unknown" and "counties you hold" in unread["refused"]
+    run(T.read(_threat_gw({}, claims={27052: [{"title_id": 463, "holder_id": 31506}]}), 31506))
+    assert T.new_attackers(31506, before) == [{"id": 27052, "grounds": ["claim"]}]
 
 
 def test_D2b_each_news_baseline_sees_a_new_attacker():
@@ -488,36 +358,16 @@ def test_D2b_each_news_baseline_sees_a_new_attacker():
     import threats as T
     N.reset()
     snap = {"actor_id": 31506, "date": "1066.09.15"}
-    run(N.threat_rows(_threat_gw({27052: []}), snap, "turn"))
-    run(N.threat_rows(_threat_gw({27052: []}), snap, "observe"))
+    run(N.threat_rows(_threat_gw({}), snap, "turn"))
+    run(N.threat_rows(_threat_gw({}), snap, "observe"))
     later = {"actor_id": 31506, "date": "1067.03.14"}
-    gw = _threat_gw({27052: [{"cb_key": "make_tributary_cb", "valid": True}]})
+    gw = _threat_gw({}, claims={27052: [{"title_id": 463, "holder_id": 31506}]})
     a = run(N.threat_rows(gw, later, "turn"))
     b = run(N.threat_rows(gw, later, "observe"))
-    assert a["attackers"][0]["cbs"] == ["make_tributary_cb"] and b["attackers"][0]["cbs"] == ["make_tributary_cb"]
-    assert run(N.threat_rows(gw, {"actor_id": 31506, "date": "1067.04.14"}, "observe")) is None   # within 90 days
+    assert a["attackers"][0]["grounds"] == ["claim"] and b["attackers"][0]["grounds"] == ["claim"]
+    again = run(N.threat_rows(gw, {"actor_id": 31506, "date": "1067.04.14"}, "observe"))   # within 90 days
+    assert again["attackers"] == "not_read_again" and again["read"] == "1067.03.14"
     T.reset()
-
-
-def test_A10_a_duke_with_two_counties_and_six_sons():
-    # a live check (the forecast of turn 20 and the reads at turn 24, 1077.11.05): 27221, duke of
-    # Maru under partition_succession_law, held d_maru, c_mandavyapura, c_naddula; 6 sons. The game: the primary heir
-    # 29889 took d_maru and c_mandavyapura (independent), 30022 took c_naddula as his VASSAL, the other four nothing.
-    # The live reply had listed all six as takers (the cap was a count's only) and the county with the primary.
-    sons = [29889, 30022, 30613, 64378, 40743, 13124]
-    kids = [{"id": c, "alive": True, "is_female": False} for c in sons]
-    sim = {"partition_heir_basis": "children_in_line", "heirs": [
-        {"character_id": 29889, "is_player_heir": True, "titles": [
-            {"title_id": 10693, "tier": 3}, {"title_id": 10694, "tier": 2}, {"title_id": 10707, "tier": 2}]}]}
-    fc = PF.forecast_from_reads(ruler={"ruler_tier": 3}, law_names=["partition_succession_law", MALE_PREF], children=kids, sim=sim,
-                primary_heir_id=29889, map_titles=[{"title_id": 10693, "heir_id": 29889},
-                                                   {"title_id": 10694, "heir_id": 29889},
-                                                   {"title_id": 10707, "heir_id": 30022}])
-    assert fc["takers"] == [29889, 30022]
-    sh, = fc["younger_shares"]
-    assert sh["id"] == 30022 and sh["fate"] == "stays_vassal" and sh["takes"] == [10707]
-    rows = PF.title_fates([{"title_id": 10693}, {"title_id": 10694}, {"title_id": 10707}], fc)
-    assert [r["splits_away"] for r in rows] == [False, False, False] and rows[2]["heir_id"] == 30022
 
 
 def test_D3_inspect_threats_is_a_subject():

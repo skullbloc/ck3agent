@@ -1,0 +1,607 @@
+{
+ "_doc": "steps of one seated run that created its target title, anonymised",
+ "steps": [
+  {
+   "date": "1067.06.29",
+   "ruler": 1,
+   "held": 4,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 220.19,
+   "monthly_income": 2.85,
+   "ruler_changed": false
+  },
+  {
+   "date": "1068.02.08",
+   "ruler": 1,
+   "held": 4,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 71.76,
+   "monthly_income": 4.24,
+   "ruler_changed": false
+  },
+  {
+   "date": "1068.07.08",
+   "ruler": 1,
+   "held": 4,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 80.24,
+   "monthly_income": 4.05,
+   "ruler_changed": false
+  },
+  {
+   "date": "1068.11.05",
+   "ruler": 1,
+   "held": 4,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 80.1,
+   "monthly_income": null,
+   "ruler_changed": false
+  },
+  {
+   "date": "1069.03.05",
+   "ruler": 1,
+   "held": 4,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 80.76,
+   "monthly_income": null,
+   "ruler_changed": false
+  },
+  {
+   "date": "1069.08.02",
+   "ruler": 1,
+   "held": 4,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 82.05,
+   "monthly_income": 4.15,
+   "ruler_changed": false
+  },
+  {
+   "date": "1069.09.27",
+   "ruler": 1,
+   "held": 4,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 1.48,
+   "monthly_income": 4.18,
+   "ruler_changed": false
+  },
+  {
+   "date": "1069.11.29",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 19.19,
+   "monthly_income": 4.2,
+   "ruler_changed": false
+  },
+  {
+   "date": "1070.11.29",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 61.48,
+   "monthly_income": 4.29,
+   "ruler_changed": false
+  },
+  {
+   "date": "1071.05.16",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 8.46,
+   "monthly_income": 4.76,
+   "ruler_changed": false
+  },
+  {
+   "date": "1071.09.13",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 8.19,
+   "monthly_income": null,
+   "ruler_changed": false
+  },
+  {
+   "date": "1072.01.11",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 8.19,
+   "monthly_income": null,
+   "ruler_changed": false
+  },
+  {
+   "date": "1072.05.11",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 5.51,
+   "monthly_income": 4.74,
+   "ruler_changed": false
+  },
+  {
+   "date": "1072.06.10",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -117.36,
+   "monthly_income": 3.26,
+   "ruler_changed": false
+  },
+  {
+   "date": "1072.08.09",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -114.11,
+   "monthly_income": 3.19,
+   "ruler_changed": false
+  },
+  {
+   "date": "1072.12.07",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -106.96,
+   "monthly_income": 2.75,
+   "ruler_changed": false
+  },
+  {
+   "date": "1073.05.06",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -114.1,
+   "monthly_income": 2.86,
+   "ruler_changed": false
+  },
+  {
+   "date": "1074.05.06",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -99.71,
+   "monthly_income": 2.89,
+   "ruler_changed": false,
+   "factions": [
+    {
+     "type": "peasant_faction",
+     "power_ratio": 85.3,
+     "discontent": 2.0,
+     "at_war": false
+    }
+   ]
+  },
+  {
+   "date": "1075.05.06",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -69.57,
+   "monthly_income": 3.09,
+   "ruler_changed": false
+  },
+  {
+   "date": "1076.05.06",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -40.25,
+   "monthly_income": 3.06,
+   "ruler_changed": false
+  },
+  {
+   "date": "1077.05.06",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -9.86,
+   "monthly_income": 2.98,
+   "ruler_changed": false
+  },
+  {
+   "date": "1077.08.12",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 3.56,
+   "monthly_income": 3.78,
+   "ruler_changed": false
+  },
+  {
+   "date": "1077.12.10",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 7.5,
+   "monthly_income": 4.44,
+   "ruler_changed": false
+  },
+  {
+   "date": "1078.04.09",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 11.35,
+   "monthly_income": 4.42,
+   "ruler_changed": false
+  },
+  {
+   "date": "1078.06.11",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 13.27,
+   "monthly_income": 4.4,
+   "ruler_changed": false,
+   "factions": [
+    {
+     "type": "peasant_faction",
+     "power_ratio": 74.6,
+     "discontent": 100.0,
+     "at_war": true
+    }
+   ],
+   "demands_answered": [
+    {
+     "event": "faction_demand.1101",
+     "answered": "FACTION_DEMAND_PEASANT_REFUSE",
+     "by": "ai"
+    }
+   ]
+  },
+  {
+   "date": "1078.10.09",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 17.85,
+   "monthly_income": 4.41,
+   "ruler_changed": false
+  },
+  {
+   "date": "1078.10.23",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 17.85,
+   "monthly_income": null,
+   "ruler_changed": false
+  },
+  {
+   "date": "1079.02.20",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 22.64,
+   "monthly_income": 4.37,
+   "ruler_changed": false
+  },
+  {
+   "date": "1079.06.20",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 27.28,
+   "monthly_income": 4.39,
+   "ruler_changed": false
+  },
+  {
+   "date": "1080.06.20",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -90.52,
+   "monthly_income": 4.4,
+   "ruler_changed": false
+  },
+  {
+   "date": "1081.06.20",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -40.24,
+   "monthly_income": 4.48,
+   "ruler_changed": false
+  },
+  {
+   "date": "1081.09.26",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -97.11,
+   "monthly_income": 4.67,
+   "ruler_changed": false
+  },
+  {
+   "date": "1082.09.26",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -47.97,
+   "monthly_income": 4.74,
+   "ruler_changed": false
+  },
+  {
+   "date": "1083.03.27",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 76.65,
+   "monthly_income": 4.78,
+   "ruler_changed": false
+  },
+  {
+   "date": "1083.06.19",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 14.83,
+   "monthly_income": 4.78,
+   "ruler_changed": false
+  },
+  {
+   "date": "1083.10.17",
+   "ruler": 1,
+   "held": 5,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 20.59,
+   "monthly_income": 4.78,
+   "ruler_changed": false
+  },
+  {
+   "date": "1083.11.28",
+   "ruler": 1,
+   "held": 6,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 22.09,
+   "monthly_income": 4.79,
+   "ruler_changed": false
+  },
+  {
+   "date": "1084.03.28",
+   "ruler": 1,
+   "held": 6,
+   "need": 8,
+   "cost": 325.0,
+   "gold": null,
+   "monthly_income": null,
+   "ruler_changed": false
+  },
+  {
+   "date": "1084.07.11",
+   "ruler": 1,
+   "held": 6,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 35.59,
+   "monthly_income": 4.91,
+   "ruler_changed": false
+  },
+  {
+   "date": "1084.09.26",
+   "ruler": 1,
+   "held": 7,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -27.54,
+   "monthly_income": 4.93,
+   "ruler_changed": false
+  },
+  {
+   "date": "1085.03.25",
+   "ruler": 1,
+   "held": 7,
+   "need": 8,
+   "cost": 325.0,
+   "gold": -10.44,
+   "monthly_income": 4.93,
+   "ruler_changed": false
+  },
+  {
+   "date": "1086.03.25",
+   "ruler": 1,
+   "held": 7,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 47.32,
+   "monthly_income": 5.02,
+   "ruler_changed": false
+  },
+  {
+   "date": "1087.03.25",
+   "ruler": 1,
+   "held": 7,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 103.73,
+   "monthly_income": 5.25,
+   "ruler_changed": false
+  },
+  {
+   "date": "1087.12.16",
+   "ruler": 1,
+   "held": 7,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 146.26,
+   "monthly_income": 5.49,
+   "ruler_changed": false
+  },
+  {
+   "date": "1088.04.15",
+   "ruler": 1,
+   "held": 7,
+   "need": 8,
+   "cost": 325.0,
+   "gold": null,
+   "monthly_income": null,
+   "ruler_changed": false
+  },
+  {
+   "date": "1088.08.13",
+   "ruler": 1,
+   "held": 7,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 157.67,
+   "monthly_income": 5.56,
+   "ruler_changed": false
+  },
+  {
+   "date": "1088.10.22",
+   "ruler": 1,
+   "held": 8,
+   "need": 8,
+   "cost": 325.0,
+   "gold": 160.93,
+   "monthly_income": 5.64,
+   "ruler_changed": false
+  },
+  {
+   "date": "1088.11.05",
+   "ruler": 2,
+   "held": 6,
+   "need": 8,
+   "cost": 425.0,
+   "gold": 161.65,
+   "monthly_income": null,
+   "ruler_changed": true
+  },
+  {
+   "date": "1089.03.05",
+   "ruler": 2,
+   "held": 6,
+   "need": 8,
+   "cost": 425.0,
+   "gold": 170.13,
+   "monthly_income": 0.0,
+   "ruler_changed": false
+  },
+  {
+   "date": "1089.08.02",
+   "ruler": 2,
+   "held": 6,
+   "need": 8,
+   "cost": 425.0,
+   "gold": 180.75,
+   "monthly_income": 4.84,
+   "ruler_changed": false
+  },
+  {
+   "date": "1089.09.11",
+   "ruler": 2,
+   "held": 6,
+   "need": 8,
+   "cost": 425.0,
+   "gold": 197.91,
+   "monthly_income": 4.91,
+   "ruler_changed": false
+  },
+  {
+   "date": "1090.01.09",
+   "ruler": 2,
+   "held": 6,
+   "need": 8,
+   "cost": 425.0,
+   "gold": 204.85,
+   "monthly_income": 4.91,
+   "ruler_changed": false
+  },
+  {
+   "date": "1090.05.29",
+   "ruler": 2,
+   "held": 6,
+   "need": 8,
+   "cost": 425.0,
+   "gold": 225.29,
+   "monthly_income": 4.97,
+   "ruler_changed": false
+  },
+  {
+   "date": "1090.07.10",
+   "ruler": 2,
+   "held": 8,
+   "need": 8,
+   "cost": 425.0,
+   "gold": 228.1,
+   "monthly_income": 5.06,
+   "ruler_changed": false
+  },
+  {
+   "date": "1091.07.10",
+   "ruler": 2,
+   "held": 8,
+   "need": 8,
+   "cost": 425.0,
+   "gold": 292.44,
+   "monthly_income": 5.09,
+   "ruler_changed": false,
+   "factions": [
+    {
+     "type": "claimant_faction",
+     "power_ratio": 7.4,
+     "discontent": 0.0,
+     "at_war": false
+    }
+   ]
+  },
+  {
+   "date": "1092.07.10",
+   "ruler": 2,
+   "held": 8,
+   "need": 8,
+   "cost": 425.0,
+   "gold": 359.06,
+   "monthly_income": 5.95,
+   "ruler_changed": false
+  },
+  {
+   "date": "1093.06.04",
+   "ruler": 2,
+   "held": 8,
+   "need": 8,
+   "cost": 425.0,
+   "gold": 426.59,
+   "monthly_income": 6.55,
+   "ruler_changed": false,
+   "created": true
+  }
+ ]
+}

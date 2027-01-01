@@ -4,7 +4,7 @@ The game made Berthold's son Gebhard his diarch; vows and disinherit on Gebhard 
 with the game's words "You cannot take overt hostile actions against your Diarch", no news row said so, and the seat's
 `end_diarchy_interaction` went through the AI path (`ai_path_no_target`).
 
-The game's rules (CK3 1.18 files):
+The game's rules (its script files):
 * `end_diarchy_interaction`, `start_diarchy_interaction` and `designate_diarch_interaction` are debug interactions
   (common/character_interactions/00_test_interactions.txt: `is_shown = { debug_only = yes }`): the game shows them to
   nobody in a normal game.
@@ -17,8 +17,7 @@ The game's rules (CK3 1.18 files):
   both only while can_leave_diarchy_trigger holds: not travelling, not incapable, not a child, not isolating
   (00_diarchy_scripted_triggers.txt).
 * While he is the diarch, the interactions guarded by cannot_take_overt_hostile_actions_against_diarch.tt are refused
-  on him: disinherit, disinherit_children, denounce, take_vows (00_religious_triggers.txt), accuse_of_decadence,
-  turn_subject_into_mandala.
+  on him: disinherit, disinherit_children, denounce, take_vows, imprison, revoke_title, excommunicate, retract_vassal and others.
 
 The diarch is read by the game's own checks (query_interaction_check, nothing sent): the two dismiss interactions,
 whose is_shown holds only for `scope:actor.diarch` under a regency that can be dismissed, and disinherit, whose
@@ -38,18 +37,19 @@ DISMISS_TEMPORARY = "liege_dismiss_temporary_regency_interaction"
 DISMISS_ENTRENCHED = "liege_dismiss_entrenched_regency_interaction"
 #: the dismiss interaction -> the regency kind its is_shown names (00_regencies.txt end_interaction)
 DISMISS = {DISMISS_TEMPORARY: "temporary_regency", DISMISS_ENTRENCHED: "entrenched_regency"}
+#: the entrenched one's send options (00_diarch_interactions.txt; one and only one, send_options_exclusive)
+PARTING_GIFTS = tuple(f"diarchy_ending_gift_{k}" for k in ("unnecessary", "stiffed", "hook", "dynasty_prestige", "piety",
+                                                            "cash", "herd"))
 #: the game's words for the block (localization cannot_take_overt_hostile_actions_against_diarch.tt), lower case
 BLOCK_WORDS = "hostile actions against your diarch"
-BLOCKS = ("disinherit, take_vows, denounce and the other overt hostile interactions on him (the game: \"You cannot "
+BLOCKS = ("disinherit, take_vows, denounce, imprison, revoke_title and the other overt hostile interactions on him (the game: \"You cannot "
           "take overt hostile actions against your Diarch\")")
 STARTS = ("the game starts a temporary regency when your ruler travels outside his realm or is imprisoned abroad, and "
           "a regency when he is a child, incapable or isolating; the regent is the game's pick")
 ENDS = ("it ends by {name} from your ruler to him once your ruler is home, capable and adult (the game's AI for your "
         "ruler sends the temporary one itself, within months)")
-SOURCE = ("common/diarchies/diarchy_types/00_regencies.txt (end_interaction), events/diarchy_events/diarchy_events.txt "
-          "0001/0002/0011, 00_diarchy_scripted_triggers.txt can_leave_diarchy_trigger")
-DEBUG_WORDS = ("{name} is a debug interaction: the game shows it only in debug mode "
-               "(00_test_interactions.txt is_shown debug_only = yes), so it can never be sent in this game; nothing was "
+SOURCE = ("how the game's regencies start and end")
+DEBUG_WORDS = ("{name} is a debug interaction: the game shows it only in debug mode, so it can never be sent in this game; nothing was "
                "sent")
 
 
@@ -64,7 +64,7 @@ def debug_refusal(name: str) -> Optional[dict]:
     if name not in DEBUG_ONLY:
         return None
     real = DEBUG_ONLY[name]
-    out = {"summary": DEBUG_WORDS.format(name=name), "game_rule": "is_shown: debug_only = yes"}
+    out = {"summary": DEBUG_WORDS.format(name=name), "game_rule": "shown in debug mode alone"}
     if real:
         out["instead"] = {"interaction": real, "also": DISMISS_ENTRENCHED,
                           "when": ENDS.format(name=f"{real} (or {DISMISS_ENTRENCHED} for an entrenched one)"),
@@ -82,7 +82,8 @@ def lever_note(diarch_id: Any) -> dict:
     return {"reason": f"{diarch_id} is your ruler's diarch (regent): the game refuses {BLOCKS}",
             "how_it_came": STARTS,
             "how_it_ends": ENDS.format(name=f"{DISMISS_TEMPORARY} (or {DISMISS_ENTRENCHED})"),
-            "end_call": end_call(diarch_id)}
+            "end_call": end_call(diarch_id),
+            "end_call_is_for": f"a temporary regency; an entrenched one is ended by {DISMISS_ENTRENCHED} instead"}
 
 
 def candidates(chr_sect: dict, council_rows: Any, me: Any) -> list[int]:
@@ -159,7 +160,8 @@ async def read(gw, me: int, chr_sect: dict, council_rows: Any) -> Optional[dict]
     for name in (*DISMISS, WORDS_CHECK):
         checks[name] = await gw.read("query_interaction_check", {"actor_id": me, "interaction_type": name,
                                                                  "candidates": ids})
-    return diarch_of(checks)
+    out = diarch_of(checks)
+    return dict(out, asked=ids) if out is not None and out.get("id") is None else out
 
 
 def news_row(prev: Any, now: Any) -> Optional[dict]:
@@ -179,6 +181,10 @@ def news_row(prev: Any, now: Any) -> Optional[dict]:
             row["why_not_now"] = now["why_not"]
         if now.get("can_end_now"):
             row["next"] = end_call(b, now.get("kind"))
+    elif isinstance(now.get("asked"), list) and a not in now["asked"]:
+        # only children, spouses and councillors are asked about: one who left them was not
+        row.update(to="unread", unread=f"{a} is no longer among those asked about (children, spouses, council), so whether he is still "
+                                       "your ruler's diarch is not known")
     else:
         row["ended"] = f"{a} is no longer your ruler's diarch: disinherit and vows on him are no longer blocked by it"
     return row

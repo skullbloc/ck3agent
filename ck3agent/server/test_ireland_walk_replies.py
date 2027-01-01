@@ -212,6 +212,26 @@ def test_G2_a_row_cbs_accepts_carries_declare_args():
     assert ok and ok[0]["declare_args"]["cb"] == "county_conquest_cb", ok
 
 
+@pytest.mark.parametrize("yes", [True, False, None])
+def test_G2_a_row_whose_title_the_cbs_read_does_not_name_is_asked_of_the_game(monkeypatch, yes):
+    """The cbs read names one title for a casus belli: a war for another title of his is not refused for that."""
+    reply = json.loads(json.dumps(LIVE["cbs_29585_1066_09_15"]))
+    for c in reply["cbs"]:
+        if c["cb_key"] == "county_conquest_cb":
+            c.update(valid=True, requirements_unmet=[], cb_title_id=999999)
+    asked = []
+
+    async def answers(_gw, _me, him, wars):
+        asked.extend((him, w["cb"], w["cb_title_id"]) for w in wars)
+        return [yes if w["cb_title_id"] == C_ATHLONE else True for w in wars]
+    monkeypatch.setattr(R, "war_answers", answers)
+    env = run(R.war_targets_impl(_wt_gw(reply), ME))
+    row = next(r for r in env["result"]["targets"] if r["title_id"] == C_ATHLONE and r["cb"] == "county_conquest_cb")
+    assert row["declarable"] is yes and (ATHLONE_LORD, "county_conquest_cb", C_ATHLONE) in asked
+    assert (row.get("declare_args") or {}).get("cb_title_id") == (C_ATHLONE if yes else None)
+    assert "at most 50 rows" in env["result"]["covers"]
+
+
 def test_G2_an_unanswered_cbs_read_is_unread_not_declarable():
     gw = Gw({"query_valid_war_targets": LIVE["valid_war_targets_1066_09_15"],
              "query_cbs_for_targets": {"error": "unknown_action"}, "query_cbs_for_target": {}})
@@ -304,7 +324,7 @@ def _stance_gw(wars_reply, occ=0, native=None):
                "query_war_stance": native or {}}, date="1068.02.08")
 
 
-def test_G5_a_won_siege_is_not_a_stall():
+def test_G5_a_won_siege_is_shown_and_no_verdict_is_given():
     """Live 1068.02.08: war_stance said attacker_defensive, siege never started,
     stall_suspect true; inspect wars listed the won siege of 470; the war was won."""
     live = LIVE["war_stance_1068_02_08"]["wars"][0]
@@ -312,29 +332,28 @@ def test_G5_a_won_siege_is_not_a_stall():
     native = {"success": True, "record_walk_ran": True,
               "wars": [{"war_id": WAR, "stance": "attacker_defensive", "stance_known": True,
                         "will_siege": False, "is_attacker": True}]}
-    R._WAR_STANCE_UNSERVED.clear()
     env = run(R.inspect_impl(_stance_gw(LIVE["wars_1068_02_08"], native=native), subject="war_stance",
                              character_id=ME))
     row = env["result"]["wars"][0]
     # This recorded row is an older bridge's, whose "progress 20" was another
-    # siege's event timer: its progress is unread, no stall verdict either way, and no exit pushed
-    assert row["stall_suspect"] is None and row["exit_lever"] is None, row
+    # siege's event timer: its progress is unread, and no verdict is given
+    assert "stall_suspect" not in row and "exit_lever" not in row, row
     assert row["sieges"][0]["holding_title_id"] == 470 and "status" not in row["sieges"][0]
     assert row["sieges"][0]["progress_unread"] == R.SIEGE_PROGRESS_MISREAD
     assert "siege_progress_unread" in [x["code"] for x in row["limitations"]]
-    assert env["result"]["stalled"] == [] and not env["warnings"], env
+    assert "stalled" not in env["result"] and not env["warnings"], env
 
 
-def test_G5_no_siege_and_no_occupation_is_unknown_and_losing_is_a_stall():
+def test_G5_no_siege_and_no_occupation_is_said_and_a_losing_war_gets_no_verdict():
     wars = json.loads(json.dumps(LIVE["wars_1068_02_08"]))
     wars["wars"][0]["sieges"] = []
-    R._WAR_STANCE_UNSERVED.clear()
     row = run(R._war_stance_view(_stance_gw(wars), ME))["wars"][0]
-    assert row["stall_suspect"] is None and "stall_unknown" in [x["code"] for x in row["limitations"]]
+    assert "no_siege_seen" in [x["code"] for x in row["limitations"]]
     wars["wars"][0]["war_score"] = -40
-    R._WAR_STANCE_UNSERVED.clear()
-    row = run(R._war_stance_view(_stance_gw(wars), ME))["wars"][0]
-    assert row["stall_suspect"] is True and row["exit_lever"]["white_peace"]["args"]["war_id"] == WAR
+    view = run(R._war_stance_view(_stance_gw(wars), ME))
+    row = view["wars"][0]
+    assert row["war_score"] == -40 and "stall_suspect" not in row and "stalled" not in view
+    assert view["ways_out"]["white_peace"]["intent"] == "make_peace"
 
 
 # ── every creation requirement at once; observe's next title ────────
@@ -354,7 +373,7 @@ def test_G6_a_kingdom_below_the_bar_shows_every_requirement():
     (row,) = env["result"]["unavailable"]
     reqs = {r["requirement"]: r for r in row["requirements"]}
     assert reqs["de_jure_counties"] == {"requirement": "de_jure_counties", "have": 1, "need": 8, "of": 14,
-                                        "met": False}     # More than half of 14 (the game's 8)
+                                        "met": False, "basis": R.LAND_BASE_ONLY}     # More than half of 14 (the game's 8)
     assert reqs["price"]["cost"] == 5000.0 and reqs["price"]["met"] is False
     assert reqs["game_check"]["met"] is False and reqs["game_check"]["reasons"]
     # The game's check ran and listed no 'Titles Required' line (this fixture's one reason): the rule passed
@@ -393,7 +412,8 @@ def test_G9_cbs_default_is_small_and_whole_on_the_valid_options():
     assert res["invalid_count"] == n - 2 == sum(res["invalid_by_gate"].values()), res["invalid_by_gate"]
     assert "options" not in res
     full = run(R.cbs_impl(gw, target_id=ATHLONE_LORD, character_id=ME, include_invalid=True))["result"]
-    assert len(full["options"]) == n
+    closed = [r["cb_key"] for r in LIVE["cbs_29585_1067_11_27"]["cbs"] if R.ai_terms.closed_cb(r["cb_key"])]
+    assert closed and len(full["options"]) == n - len(closed) and not {o["cb"] for o in full["options"]} & set(closed)
 
 
 def test_G9_interactions_are_capped_and_filtered():
@@ -401,10 +421,10 @@ def test_G9_interactions_are_capped_and_filtered():
     gw = Gw({"list_interactions": {"interactions": [{"name": n} for n in names]}})
     env = run(R.do_impl(gw, action_class="interactions", character_id=ME))
     assert size(env) < REPLY_BUDGET, size(env)           # was 82,120 bytes live
-    (w,) = [w for w in env["warnings"] if w["code"] == "truncated"]
-    assert w["truncated"] == len(names) - R.NAME_LIST_CAP
+    open_ = [n for n in names if n in R._pr_open_interactions()]        # only what a seat may send is listed
+    assert {r["label"] for r in env["result"]["unchecked"]} == set(open_[:R.NAME_LIST_CAP]) and len(open_) > 20
     some = run(R.do_impl(gw, action_class="interactions", character_id=ME, candidates=["alliance"]))
-    got = [r["label"] for r in some["result"]["available"]]
+    got = [r["label"] for r in some["result"]["unchecked"]]
     assert "negotiate_alliance_interaction" in got and all("alliance" in g for g in got)
 
 
@@ -427,7 +447,8 @@ def test_G9_decisions_are_names_capped_and_filtered(monkeypatch):
     monkeypatch.setattr(R, "unbound_refusal", bound)
     env = run(ms.discover(what="decisions", character_id=ME))
     assert size(env) < REPLY_BUDGET, size(env)           # was 28,022 bytes live
-    assert env["result"]["count"] == 428 and env["result"]["truncated"] == 428 - R.NAME_LIST_CAP
+    n = env["result"]["count"]                           # the names a call here takes, of the game's 428
+    assert n < 428 and env["result"]["truncated"] == n - R.NAME_LIST_CAP
     env = run(ms.discover(what="decisions", character_id=ME, decisions=["kingdom"]))
     assert "found_kingdom_decision" in env["result"]["decisions"]
     assert all("kingdom" in d for d in env["result"]["decisions"])
@@ -512,7 +533,7 @@ def test_cold1_title_rows_carry_next_call_from_the_cbs_read():
     assert "next_call" not in rows["c_dublin"]
     assert rows["c_athlone"]["next_call"] == {"tool": "declare_war", "args": {"declare_args": {
         "target_id": ATHLONE_LORD, "cb": "claim_cb", "cb_title_id": C_ATHLONE, "claimant_id": ME}}}
-    assert rows["c_ulster"]["next_call"]["args"]["args"]["target_title_id"] == C_ULSTER
+    assert rows["c_ulster"]["next_call"]["args"]["args"]["candidates"] == [C_ULSTER]
     assert res["summary"]["held"] == 1 and res["summary"]["total"] == 4   # a harness's metric keys
     assert "realm_ruler_id" in res["next_call_rule"]
 
@@ -542,4 +563,10 @@ def test_surface_thirteen_tools_and_the_dump_does_not_grow():
     # byte (test_notes.py checks the schema loses both).
     # +396 compact (+408 at indent=1) for do's two intents event_rule and gold_reserve: their
     # enum entries (+32), their rows in the generated args table (+165) and one description sentence (+199)
-    assert len(json.dumps(out, indent=1)) <= 36_298, len(json.dumps(out, indent=1))
+    # +279 compact (+220 at indent=1; 31,049 / 36,298 before) for inspect's subjects truces and health: their
+    # enum entries and one sentence each in the inspect description (the caps of the other listing tests moved with it)
+    # 36,603 at indent=1 (from 36,518) for player parity: convert_faith, convert_culture, set_doctrine left the do
+    # enum and its args table; end_war's white_peace left its terms; the parity sentences in query, steer, session,
+    # inspect (threats, health) and do's peace text were added
+    # 36,685 (+82 compact and indented) for the stress clause of inspect's health sentence, measured on the merge
+    assert len(json.dumps(out, indent=1)) <= 36_685, len(json.dumps(out, indent=1))

@@ -54,7 +54,7 @@
 // NOTHING HERE CHANGES THE BRIDGE'S BEHAVIOUR. The resolver still aborts, or
 // warns and continues, exactly as before. The REFUSAL lives in the driver
 // (scripts/bridge_provenance.py), at episode start, where a mismatch costs one
-// second instead of ~2.2 h of node time.
+// second instead of ~2.2 h of game time.
 
 #pragma once
 

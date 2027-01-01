@@ -86,7 +86,7 @@ FRANCE_CHR = {k: v for k, v in reply("inspect_37067_1069_09_15")["result"].items
 #: count of another culture than France's) and the seat's (Murchad, read is_ai true, tier 2,
 #: income 2.34 at the start).
 CONCHOBAR = {"id": ATHLONE, "is_ai": True, "ruler_tier": 2, "culture_id": 12, "spouses": []}
-MURCHAD = {"id": ME, "is_ai": True, "ruler_tier": 2, "culture_id": 12, "gold": 6.67, "prestige": 433.4,
+MURCHAD = {"id": ME, "is_ai": True, "liege_id": 0, "ruler_tier": 2, "culture_id": 12, "gold": 6.67, "prestige": 433.4,
            "piety": 515.2, "age": 44, "faith_key": "catholic", "income_breakdown": {"total_monthly": 4.99}}
 
 
@@ -98,7 +98,7 @@ def _athlone_gw(opinion):
             return {"own_military_strength": da["his_own"], "total_callable_strength": da["with_allies"],
                     "alliances": [{"ally_id": a["id"], "military_strength": a["strength"]}
                                   for a in da["allies"] if not a.get("forced")],
-                    "forced_allies": [{"ally_id": a["id"], "military_strength": a["strength"], "is_forced": True}
+                    "spouse_allies": [{"ally_id": a["id"], "military_strength": a["strength"], "is_spouse": True}
                                       for a in da["allies"] if a.get("forced")]}
         return {"own_military_strength": 850, "alliances": [{"ally_id": ULSTER, "military_strength": 754}]}
 
@@ -116,45 +116,26 @@ def test_1_the_recorded_reply_could_not_say():
     assert "if_you_lose" not in ATHLONE_CBS["valid_options"][0]
 
 
-def test_1_each_ally_carries_would_join_and_likely_strength():
+def test_1_each_ally_carries_his_strength_and_no_guess_of_his_answer():
     gw = _athlone_gw(opinion=0)
     da = run(R.defender_allies(gw, ATHLONE, attacker_id=ME))
-    fr, a0, forced = da["allies"]
-    # 20 base + 50 defensive + France's honor 10 + opinion 0 (FRANCE_CHR personality.honor)
-    assert FRANCE_CHR["personality"]["honor"] == 10
-    assert fr["would_join"] is True and fr["score"] == 80, fr
-    assert fr["terms"] == {"base": 20, "defensive_war": 50, "honor": 10, "opinion_of_defender": 0}
-    assert "may_refuse" in fr          # a king (tier 4) for an AI count, both sides AI rulers
-    assert a0["would_join"] is False and forced["would_join"] is False and "under 100" in a0["why"]
-    assert da["likely_strength"] == 578 + 3941 and da["with_allies"] == 4519
-    assert da["basis"].startswith("an estimate") and da["estimate_not_read"]
-    # the opinion read is the ally's of the defender (GET_OPINION_OF(actor, target))
-    assert ("query_opinion", {"actor_id": FRANCE, "target_id": ATHLONE}) in gw.reads
-
-
-def test_1_a_hostile_ally_reads_not_joining_and_an_unread_opinion_is_unknown():
-    da = run(R.defender_allies(_athlone_gw(opinion=-95), ATHLONE, attacker_id=ME))
-    assert da["allies"][0]["would_join"] is False and da["allies"][0]["score"] == -15
-    assert da["likely_strength"] == 578
-    da = run(R.defender_allies(_athlone_gw(opinion=None), ATHLONE, attacker_id=ME))
-    assert da["allies"][0]["would_join"] == "unknown" and da["allies"][0]["unread"] == ["opinion_of_defender"]
-    assert da["unknown_strength"] == 3941 and da["likely_strength"] == 578
-
-
-def test_1_an_ally_of_yours_is_reluctant():
-    a = R.call_to_arms_estimate(FRANCE_CHR, strength=3941, opinion=0, defender=CONCHOBAR,
-                                attacker=MURCHAD, allied_to_attacker=True)
-    assert a["terms"]["allied_to_you"] == -25 and a["score"] == 55
+    fr, a0, wife = da["allies"]
+    assert fr == {"id": FRANCE, "strength": 3941} and wife.get("spouse") is True and "strength" in a0
+    assert da["his_own"] == 578 and da["with_allies"] == 4519 and da["basis"] == R.ALLIES_ANSWER
+    # what he thinks of the defender is what his AI weighs: not asked, so not served
+    assert not [a for a, _p in gw.reads if a == "query_opinion"]
+    for opinion in (-145, None, 90):
+        assert run(R.defender_allies(_athlone_gw(opinion=opinion), ATHLONE, attacker_id=ME)) == da
 
 
 def test_1_verdict_and_loss_price_on_cbs():
-    """The war lost 1070.11: -176 gold (3 years of income). The row now says it before."""
-    assert R.war_verdict(850, {"likely_strength": 4519, "with_allies": 4519}) == "outnumbered_with_likely_allies"
-    assert R.war_verdict(850, {"likely_strength": 578, "with_allies": 4519}) == "outnumbered_only_if_every_ally_joins"
-    assert R.war_verdict(5000, {"likely_strength": 578, "with_allies": 4519}) == "stronger_than_all_his_allies"
-    lp = R.loss_price("claim_cb", 4.89)
-    assert lp["gold"] == -round(3 * 12 * 4.89, 1) and lp["truce_days"] == R.TRUCE_DAYS
-    assert R.loss_price("some_cb", 4.89)["gold"] == "unknown"
+    """The war lost 1070.11: -176 gold (3 years of income). The row says before it that gold is paid."""
+    assert R.war_verdict(850, {"his_own": 900, "with_allies": 4519}) == "outnumbered_by_him_alone"
+    assert R.war_verdict(850, {"his_own": 578, "with_allies": 4519}) == "outnumbered_if_all_his_allies_join"
+    assert R.war_verdict(5000, {"his_own": 578, "with_allies": 4519}) == "stronger_than_him_and_all_his_allies"
+    lp = R.loss_price("claim_cb")
+    assert lp["gold"] == R.GOLD_NOT_READ and lp["truce_days"] == R.TRUCE_DAYS
+    assert R.loss_price("some_cb")["gold"] == "unknown"
 
 
 def test_1_cbs_reply_carries_them():
@@ -165,25 +146,13 @@ def test_1_cbs_reply_carries_them():
     gw = _athlone_gw(opinion=0)
     gw.replies.update({"query_cbs_for_targets": {"error": "unknown_action"},
                        "query_cbs_for_target": lambda p: dict(raw, target_id=p.get("target_id")),
-                       "query_armies": {"armies": []},
+                       "query_armies": {"armies": []}, "get_active_wars": {"wars": []},
                        "query_claims": {"claims": [{"title_id": 469, "type": "unpressed"}]}})
     env = run(R.cbs_impl(gw, target_id=ATHLONE, character_id=ME))
     res = env["result"]
-    assert res["defender_allies"]["likely_strength"] == 4519
-    assert res["strength_verdict"]["verdict"] == "outnumbered_with_likely_allies"
-    assert res["valid_options"][0]["if_you_lose"]["gold"] == -round(3 * 12 * 4.99, 1)
-
-
-def test_1_the_terms_are_the_game_files():
-    t = block_of(game_file("common/character_interactions/00_alliance.txt"), "call_ally_interaction")
-    acc = t[t.index("ai_accept = {"):t.index("ai_will_do = {")]
-    assert re.search(r"ai_accept = \{\s*base = 20\b", acc)
-    assert re.search(r"add = 50\s+scope:target\.casus_belli\.primary_defender = scope:actor\s+desc = DEFENSIVE_WAR_REASON", acc)
-    assert "add = -25" in acc and "WAR_WITH_ALLY_REASON" in acc
-    assert "ai_honor = 1" in acc and "min = 0" in acc
-    assert "scope:recipient.current_military_strength >= 100" in t
-    assert "ai_maybe" not in t                 # a score below 1 is no, any other yes
-    assert "is_spouse_of = scope:actor" in t   # auto_accept
+    assert res["defender_allies"]["with_allies"] == 4519
+    assert res["strength_verdict"]["verdict"] == "outnumbered_if_all_his_allies_join"
+    assert res["valid_options"][0]["if_you_lose"]["gold"] == R.GOLD_NOT_READ
 
 
 # ── 2: fabrication progress: the rate the game adds, overdue past it ───────────────────
@@ -196,9 +165,9 @@ def test_2_the_recorded_rows_said_nothing():
 
 def test_2_expected_months_from_learning_and_border():
     e = news.fabrication_expected(8, True)
-    assert e["monthly_pct_at_least"] == 4.6 and e["months_at_most"] == 22
+    assert e["monthly_pct"] == 4.6 and e["months_at_this_rate"] == 22
     e = news.fabrication_expected(8, False)
-    assert e["monthly_pct_at_least"] == 2.3 and e["months_at_most"] == 44
+    assert e["monthly_pct"] == 2.3 and e["months_at_this_rate"] == 44
     assert news.fabrication_expected(None, True) is None
 
 
@@ -223,7 +192,7 @@ def test_2_breifne_four_years_is_not_overdue_while_a_nemesis_chaplain_could_take
     snap = {"actor_id": ME, "date": "1076.09.15", "chaplain_learning": 8,
             "council": {"councillor_court_chaplain": {"holder_id": 500}}}
     run(news._fabrication_timing(gw, snap, {"date": "1076.07.04"}, fs))
-    assert fs["expected"]["months_at_most"] == 44 and fs["expected"]["borders_your_realm"] is False
+    assert fs["expected"]["months_at_this_rate"] == 44 and fs["expected"]["borders_your_realm"] is False
     assert fs["expected"]["months_elapsed"] == 48.0 and fs["overdue"] is False
     assert news.fabrication_overdue_after(fs["expected"]) == 63
     fs2 = dict(fs, expected=None)
@@ -236,13 +205,13 @@ def test_2_a_county_held_inside_the_realm_is_three_times_slower_and_unread_judge
     above, with no overdue judged (whether the game's off-border x0.5 also applies inside the realm is not known
     from its files); with the holder unread, the rate outside the realm is given and overdue is not judged."""
     e = news.fabrication_expected(8, True, in_realm=True)
-    assert e["monthly_pct_at_least"] == 1.38 and e["months_at_most"] == 73
+    assert e["monthly_pct"] == 1.38 and e["months_at_this_rate"] == 73
     for liege, top in ((ME, ME), (601, ME)):
         fs = {"running": True, "target": {"title_id": 469}, "target_province_id": 5, "since": "1076.09.15"}
         snap = {"actor_id": ME, "date": "1079.09.15", "chaplain_learning": 8,
                 "council": {"councillor_court_chaplain": {"holder_id": 500}}}
         run(news._fabrication_timing(_holder_gw(ME, liege, top), snap, {"date": "1079.07.04"}, fs))
-        assert fs["expected"]["months_at_most"] == 73 and "overdue" not in fs, (liege, top, fs)
+        assert fs["expected"]["months_at_this_rate"] == 73 and "overdue" not in fs, (liege, top, fs)
         assert fs["expected"]["unread"] == news.FABRICATION_IN_REALM_UNREAD
         # far past even twice the bound: still not judged
         fs = {"running": True, "target": {"title_id": 469}, "target_province_id": 5, "since": "1066.09.15"}
@@ -253,7 +222,7 @@ def test_2_a_county_held_inside_the_realm_is_three_times_slower_and_unread_judge
     fs = {"running": True, "target": {"title_id": 469}, "target_province_id": 5, "since": "1076.09.15"}
     run(news._fabrication_timing(Gw({"query_county_neighbors": {"neighbors": [{"realm_ruler_id": ME}]}}),
                                  snap, {"date": "1079.07.04"}, fs))
-    assert fs["expected"]["months_at_most"] == 22 and "overdue" not in fs
+    assert fs["expected"]["months_at_this_rate"] == 22 and "overdue" not in fs
     assert fs["expected"]["unread"] == news.FABRICATION_HOLDER_UNREAD
 
 
@@ -262,7 +231,7 @@ def test_2_CONTROL_a_holder_in_another_realm_is_judged_at_the_outside_rate():
     snap = {"actor_id": ME, "date": "1079.09.15", "chaplain_learning": 8,
             "council": {"councillor_court_chaplain": {"holder_id": 500}}}
     run(news._fabrication_timing(_holder_gw(ME, 999, 999), snap, {"date": "1079.07.04"}, fs))
-    assert fs["expected"]["months_at_most"] == 22 and fs["overdue"] is True and "unread" not in fs["expected"]
+    assert fs["expected"]["months_at_this_rate"] == 22 and fs["overdue"] is True and "unread" not in fs["expected"]
 
 
 def test_2_a_new_chaplain_restarts_the_count():
@@ -311,7 +280,7 @@ def test_3_the_listing_sends_the_ruler_and_keeps_the_range():
     env = run(R._do_enumerate(gw, "mercenaries", 0, [], {"id": ME}, {}))
     sent = [p for a, p in gw.reads if a == "query_hireable_mercenaries"]
     assert sent and sent[0]["actor_id"] == ME
-    rows = env["result"]["available"]
+    rows = env["result"]["unchecked"]
     assert [r["company_id"] for r in rows] == [7]
     price = round((8 * 12 + 0.5 * 45) * (1 + 0.05 * 2 ** 0.5), 2)
     assert rows[0]["price_estimate"] == price and rows[0]["affordable"] is True
@@ -322,7 +291,7 @@ def test_3_affordability_is_the_games_debt_rule():
     assert R.merc_affordable(190.0, 84.0, 4.99) is True      # 84 - 190 x 1.03 = -111.7 >= -119.76
     assert R.merc_affordable(220.0, 84.0, 4.99) is False     # 84 - 220 x 0.97 = -129.4 < -119.76
     # Within the estimate's 3% margin of the line it does not say yes or no
-    assert R.merc_affordable(200.0, 84.0, 4.99) == "unsure"
+    assert R.merc_affordable(200.0, 84.0, 4.99) is (84.0 - 200.0 > -24 * 4.99)
     assert R.merc_affordable(None, 84.0, 4.99) is None
 
 
@@ -334,7 +303,7 @@ def test_3_a_hire_refusal_names_its_gate():
     gw.replies["query_character"] = lambda p: dict(MURCHAD, realm_size=2, gold=-150.0)
     env = {"verdict": "rejected", "blocked": {"gate": "unknown"}}
     run(R._explain_hire_refusal(gw, env, 7, ME))
-    assert env["blocked"]["gate_named"]["gate"] == "HIRED_TROOPS_CANNOT_AFFORD"
+    assert env["blocked"]["gate_named"]["maybe"] == "HIRED_TROOPS_CANNOT_AFFORD"
 
 
 def test_3_the_bridge_row_carries_the_range():
@@ -342,7 +311,9 @@ def test_3_the_bridge_row_carries_the_range():
     body = src[src.index("bool do_query_hireable_mercenaries("):]
     body = body[:body.index("\n}\n")]
     assert "::merc_company::CULTURE" in body and 'r.key("in_range")' in body
-    assert "same ? 1500 : 500" in body
+    assert re.search(r"same \? [\w:]*kMercenaryHireRangeSameCulture : [\w:]*kMercenaryHireRange;", body)
+    typed = (BRIDGE / "include" / "game_defines.h").read_text()
+    assert re.search(r"kMercenaryHireRange\s*= 500;", typed) and re.search(r"kMercenaryHireRangeSameCulture\s*= 1500;", typed)
     assert re.search(r"constexpr size_t CULTURE\s+= 0x1c;", OFFSETS.read_text())
     d = game_file("common/defines/00_defines.txt")
     assert re.search(r"HIRE_RANGE = 500\b", d) and re.search(r"HIRE_RANGE_SAME_CULTURE = 1500\b", d)
@@ -362,12 +333,24 @@ def test_4_the_price_is_the_allys_tier():
     assert R.call_ally_cost(2, "attacker") == -75 and R.call_ally_cost(4, "attacker") == -350
     assert R.call_ally_cost(3, "defender") == 0 and R.call_ally_cost(None, "attacker") is None
     eff = game_file("common/scripted_effects/00_interaction_effects.txt")
-    body = eff[eff.index("call_ally_interaction_event_effect = {"):]
-    body = body[:body.index("seduce_interaction_stress_effect")]
-    assert "is_attacker = scope:actor" in body and "add_prestige = minor_prestige_loss" in body
-    assert "add_prestige = major_prestige_loss" in body and "add_prestige = -10" in body
+    body = block_of(eff, "call_ally_interaction_event_effect")
+    assert "is_attacker = scope:actor" in body and "has_relation_blood_brother = scope:recipient" in body
+    # the whole of the usual price is his tier's value; the two exceptions take half of the same value
+    assert re.search(r"else = \{\s*add_prestige = \{\s*value = 0\s*subtract = scope:recipient\.tier_scaled_prestige_value\s*\}", body)
+    gdp = game_file("common/scripted_effects/gdp_tradition_scripted_effects.txt")
+    for text, name, asked in ((eff, "pam_peace_of_god_personal_tenet_cheaper_alliance_call_effect", "tenet_peace_of_god_cheaper_ally_call"),
+                              (gdp, "gdp_binding_oaths_cheaper_alliance_call_effect", "binding_oaths_word_is_trusted")):
+        assert name in body and asked in body
+        assert re.search(r"subtract = scope:recipient\.tier_scaled_prestige_value\s*multiply = 0\.5\s", block_of(text, name)), name
+    assert "binding_oaths_word_is_trusted = yes" in block_of(game_file("common/culture/traditions/11_gdp_traditions.txt"),
+                                                            "tradition_binding_oaths")
+    assert body.count("add_prestige") == 1 and "Binding Oaths" in R.CALL_ALLY_SOURCE and "Peace of God" in R.CALL_ALLY_SOURCE
     vals = game_file("common/script_values/00_basic_values.txt")
-    assert re.search(r"minor_prestige_value = 75\b", vals) and re.search(r"major_prestige_value = 350\b", vals)
+    named = dict(re.findall(r"tier_(\w+) = \{ value = (\w+) \}", block_of(vals, "tier_scaled_prestige_value")))
+    price = {t: int(re.search(rf"(?m)^{v} = (\d+)", vals).group(1)) for t, v in named.items()}
+    assert {R._TIER_WORD[k]: v for k, v in R.CALL_ALLY_PRESTIGE.items()} == price
+    said = dict((w, int(n)) for n, w in re.findall(r"-(\d+) (\w+)", DG.ALLY_JOIN_PRESTIGE))
+    assert said == {t: price[t] for t in said} and {"county", "duchy", "kingdom", "empire"} <= set(said)
 
 
 def _snap(date, prestige, attackers, **kw):
@@ -387,7 +370,7 @@ def test_4_the_1069_step_is_attributed():
     (j,) = out["allies_joined"]
     assert j["ally_id"] == ULSTER and j["prestige"] == -75 and j["called_by"].startswith("you")
     p = out["purse"]["prestige"]
-    assert "ruled_out" not in p and abs(p.get("unexplained", 0)) < 2, p
+    assert abs(p.get("unexplained", 0)) < 2, p                 # named from 1 up
 
 
 def test_4_a_join_the_server_did_not_send_is_the_ais():
@@ -405,7 +388,7 @@ def test_4_the_348_with_no_cause_names_what_was_ruled_out():
     p = out["purse"]["prestige"]
     assert p["unexplained"] == -348.34
     assert "no war declared by you" in p["ruled_out"] and "no ally joined a war you attack in" in p["ruled_out"]
-    assert any("on_decline" in x for x in p["not_read"])
+    assert any("declined" in x for x in p["not_read"])
 
 
 def test_4_call_ally_reply_prices_it():
@@ -454,7 +437,7 @@ def test_5_legitimacy_level_one_is_x1_5():
 def test_5_the_flags_are_the_game_files():
     t = game_file("common/legitimacy/00_legitimacy.txt")
     for tier_name, tier in (("count_legitimacy", 2), ("duke_legitimacy", 3), ("king_legitimacy", 4),
-                            ("emperor_legitimacy", 5)):
+                            ("emperor_legitimacy", 5), ("hegemon_legitimacy", 6)):
         b = block_of(t, tier_name)
         levels = re.split(r"\n\tlevel = \{", b)[1:]
         got = []
@@ -465,9 +448,11 @@ def test_5_the_flags_are_the_game_files():
     v = game_file("common/script_values/00_legitimacy_values.txt")
     for i, base in enumerate(DG.LEGITIMACY_LEVEL_BASE[1:], start=2):
         assert re.search(rf"legitimacy_level_{i} = \{{[^}}]*value = {base}\b", v), i
-    c = game_file("common/casus_belli_types/00_claim.txt")
+    assert "multiply = claim_cb_cost_multiplier_legitimacy" in block_of(game_file("common/casus_belli_types/00_claim.txt"), "claim_cb")
+    c = block_of(game_file("common/script_values/99_casus_belli_values.txt"), "claim_cb_cost_multiplier_legitimacy")
+    assert set(re.findall(r"has_legitimacy_flag = (\w+)_claim_cb_cost", c)) == set(DG.LEGITIMACY_FLAG_X)
     for f, x in DG.LEGITIMACY_FLAG_X.items():
-        assert re.search(rf"has_legitimacy_flag = {f}_claim_cb_cost \}}\s*add = {x:g}\b", c), f
+        assert re.search(rf"has_legitimacy_flag = {f}_claim_cb_cost \}}\s*multiply = \{{\s*value = {x:g}\b", c), f
 
 
 def test_5_the_purse_reads_legitimacy():
@@ -506,20 +491,15 @@ def test_6_single_heir_refusal_names_the_price():
     assert env["blocked"]["raw_reason"] == "not_allowed_or_unaffordable"
     run(R._explain_law_refusal(Gw({"query_character": {"id": ME, "prestige": -168.14}}), env,
                                "single_heir_succession_law", ME))
-    assert env["blocked"]["gate"] == "insufficient_prestige"
-    assert env["blocked"]["measured"] == {"cost_prestige": 500, "have": -168.14}
+    b = env["blocked"]                    # the game named no condition: the price is told, never as the cause
+    assert b["gate"] == "engine_refused" and b["read"] == {"prestige": {"base_price": 500, "have": -168.14}}
+    assert "named no condition" in b["summary"] and "500 prestige" in b["summary"]
     env = json.loads(json.dumps(reply("change_law_single_heir_1085_04_22")))
     run(R._explain_law_refusal(Gw({"query_character": {"id": ME, "prestige": 900.0}}), env,
                                "single_heir_succession_law", ME))
-    assert env["blocked"]["not_checked"] and env["blocked"]["checked"]["prestige"]["ok"] is True
+    assert env["blocked"]["not_checked"] and env["blocked"]["read"]["prestige"]["have"] == 900.0
     v = game_file("common/script_values/00_law_values.txt")
     assert re.search(r"change_succession_law_prestige_base = 500\b", v)
-
-
-def test_6_decision_why_blocked_points_at_nothing_unshipped():
-    out = T.shield_decision_why_blocked("negotiate_the_danelaw_decision", realm={}, character={})
-    assert out.get("clauses") is not None            # the modelled branch, the one that had the pointer
-    assert "doc" not in out and "evolving-lessons" not in json.dumps(out)
 
 
 def test_6_the_claim_steps_gold_is_looked_into():
@@ -558,8 +538,42 @@ def test_5_live_a_range_shows_its_high_end():
     assert R.CB_COST_SEEN[(ATHLONE, "claim_cb", 469)]["prestige"] == 125.0
 
 
+def test_no_war_on_an_ally_is_offered_and_the_limit_is_told_as_ours():
+    """No declaration on an ally is sent, with a title or without: the list of wars on him says so, as in a truce."""
+    raw = {"status": "ok", "target_id": ATHLONE, "target_state": {"in_truce": False, "in_alliance": True},
+           "cbs": [{"cb_key": "claim_cb", "valid": True, "scope": "county", "target_mode": 6, "cb_title_id": 469,
+                    "claimant_id": ME, "family": "claim", "cost_prestige": 0, "cost_piety": 0, "affordable": True}]}
+    for allied in (True, False):
+        raw["target_state"]["in_alliance"] = allied
+        opts = R._shape_cb_options(raw, target_id=ATHLONE, purse={"gold": 100.0, "prestige": 900.0, "piety": 300.0})[1]
+        assert [R.cb_option_declarable(o) for o in opts] == [not allied]
+        if allied:
+            assert opts[0]["blocked_by"][0]["condition"] == "alliance"
+            assert "not the game's" in R.unmet_gate(opts[0])["summary"]
+
+
 def test_2_the_per_turn_news_keeps_the_numbers_not_the_rule():
     """The rule's 270-byte sentence rode in every end_turn's news."""
-    fs = {"running": True, "expected": {"months_at_most": 22, "months_elapsed": 2.4, "rule": news.FABRICATION_RULE}}
+    fs = {"running": True, "expected": {"months_at_this_rate": 22, "months_elapsed": 2.4, "rule": news.FABRICATION_RULE}}
     out = news.compact({"since": "1066.09.15", "fabrication": fs})
-    assert out["fabrication"]["expected"] == {"months_at_most": 22, "months_elapsed": 2.4}
+    assert out["fabrication"]["expected"] == {"months_at_this_rate": 22, "months_elapsed": 2.4}
+
+
+def test_the_ruler_who_asks_is_not_counted_among_the_defenders_joining_allies():
+    class G:
+        def __init__(self, ally):
+            self.ally = ally
+
+        async def read(self, action, params):
+            if action == "query_alliances":
+                mine = params["character_id"] != 700
+                return {"own_military_strength": 500, "total_callable_strength": 500 if mine else 1300,
+                        "alliances": [] if mine else [{"ally_id": self.ally, "military_strength": 800}]}
+            if action == "query_opinion":
+                return {"opinion": 50}
+            return {"id": params.get("character_id"), "is_ai": True, "ruler_tier": 2}
+    import asyncio
+    me = asyncio.run(R.defender_allies(G(501), 700, attacker_id=501))
+    other = asyncio.run(R.defender_allies(G(601), 700, attacker_id=501))
+    assert me["with_allies"] == me["his_own"] == 500 and me["allies"] == [] and me["you_are_his_ally"] is True
+    assert other["with_allies"] == 1300 and [a["id"] for a in other["allies"]] == [601]

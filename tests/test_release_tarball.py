@@ -41,12 +41,13 @@ def scratch(tmp: Path) -> Path:
     shutil.copytree(ROOT / "docs", t / "docs")
     shutil.copytree(ROOT / "ck3agent/policy_mod", t / "ck3agent/policy_mod")
     shutil.copytree(ROOT / "ck3agent/proposal_mod", t / "ck3agent/proposal_mod")
+    shutil.copytree(ROOT / "LICENSES", t / "LICENSES")
     (t / "installer").mkdir(parents=True)
     for f in ("install.sh", "uninstall.sh", "README.txt"):
         shutil.copy(ROOT / "installer" / f, t / "installer" / f)
     (t / "installer/bundle_wheels.sh").write_text("#!/bin/sh\nexit 0\n")
     (t / "installer/bundle_wheels.sh").chmod(0o755)
-    for f in ("LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.md", "VERSION", "UPSTREAM", "CITATION.cff"):
+    for f in ("LICENSE", "LICENSE-docs", "REUSE.toml", "NOTICE", "THIRD_PARTY_LICENSES.md", "VERSION", "UPSTREAM", "CITATION.cff"):
         (t / f).write_text(f"{f}\n")
     (t / "bridge/build").mkdir(parents=True)
     (t / "bridge/build/libck3_bridge.so").write_bytes(b"\x7fELF")
@@ -80,7 +81,8 @@ def test_the_tarball_ships_the_docs_readme_txt_names(tmp_path):
     with tarfile.open(tree / f"out/{name}.tar.gz") as tf:
         listed = set(tf.getnames())
     for f in ("docs/getting-started.md", "docs/reference/tools.md", "docs/reference/files-and-paths.md",
-              "README.txt", "install.sh", "lib/libck3_bridge.so", "docs/standing-policies.md",
+              "README.txt", "install.sh", "LICENSE-docs", "REUSE.toml", "LICENSES/LicenseRef-Paradox-Interactive-game-files.txt",
+              "lib/libck3_bridge.so", "docs/standing-policies.md",
               "policy_mod/ck3agent_policies/descriptor.mod",
               "policy_mod/ck3agent_policies/events/ck3agent_policy_events.txt",
               "docs/incoming-proposals.md", "proposal_mod/proposal_overrides.py",
@@ -111,8 +113,8 @@ def test_the_listing_check_reds_a_tarball_without_version(tmp_path):
     assert re.search(r"^VERSION\b", (ROOT / "installer/README.txt").read_text(), re.M)
     tree = scratch(tmp_path)
     script = assemble_script().replace(
-        'cp LICENSE NOTICE THIRD_PARTY_LICENSES.md VERSION UPSTREAM CITATION.cff "$d/"',
-        'cp LICENSE NOTICE THIRD_PARTY_LICENSES.md UPSTREAM CITATION.cff "$d/"')
+        'THIRD_PARTY_LICENSES.md VERSION UPSTREAM CITATION.cff "$d/"',
+        'THIRD_PARTY_LICENSES.md UPSTREAM CITATION.cff "$d/"')
     assert "VERSION UPSTREAM" not in script, "the cp line moved; this row no longer drops VERSION"
     (tmp_path / "assemble.sh").write_text(script)
     env = dict(os.environ, VER=VER, RUNNER_TEMP=str(tmp_path / "runner"), SOURCE_DATE_EPOCH="1700000000")

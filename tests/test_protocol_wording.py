@@ -52,8 +52,8 @@ def test_the_several_rulers_section_says_the_five_rules():
         assert 'session(action="add", character_id=<id>)' in sec, name
         assert "`control`" in sec and "switches" in sec, name
         assert "my_claims" in sec and "character_id" in sec, name
-        assert 'set_phase(phase=..., character_id=<id>)' in sec, name
-        assert "no phase arms a process-wide flag" in sec and "veto" not in sec, name
+        assert 'set_phase(overrides={...}, character_id=<id>)' in sec, name
+        assert "arms no process-wide flag" in sec and "veto" not in sec, name
         assert "one clock" in sec.lower(), name
         assert 'session(action="release", character_id=<id>)' in sec, name
         assert "one of several" in sec and "freed when the session ends" in sec, name

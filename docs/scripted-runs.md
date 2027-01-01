@@ -44,12 +44,12 @@ Run Claude unattended with a goal and a stopping rule, and keep a record.
    2 s) and binds then; the manifest's `rulers.bound_at` gives the tick and
    date each bind landed and `rulers.prebind_wait` how long it waited. Past the
    wait the bind is attempted anyway and its refusal reported as above.
-   Several rulers in one run, each with its own posture:
+   Several rulers in one run, each with its own personality axes:
 
    ```bash
    CK3_AGENT_CHARACTER_ID="<id1>,<id2>" ck3agent run \
        --goal "Rulers: <id1> and <id2>. \
-   <id1>: set_phase expansion. <id2>: set_phase consolidate, no wars." \
+   <id1>: set_phase overrides boldness 60, energy 60. <id2>: overrides boldness -20, no wars." \
        --cycles 3 --wall-seconds 480
    ```
 
@@ -80,7 +80,7 @@ Run Claude unattended with a goal and a stopping rule, and keep a record.
 | `--play-dir DIR` | another play directory, for example one per condition. Create it with `ck3agent setup --play-dir DIR`; note that setup also makes it the default play directory in `config.toml`, so pass `--play-dir` to every run |
 | `--quiet` | do not echo the session to the terminal |
 | `--no-game-check` | start even if the bridge socket is not up |
-| `--dangerously-skip-permissions` | no allow-list: Claude may run any tool. Only in a disposable VM; see [SECURITY.md](../SECURITY.md). The default allows the `ck3` tools (`mcp__ck3`) and nothing else. |
+| `--dangerously-skip-permissions` | no allow-list: Claude may run any tool. Only in a disposable VM; see [SECURITY.md](https://github.com/skullbloc/ck3agent/blob/main/SECURITY.md). The default allows the `ck3` tools (`mcp__ck3`) and nothing else. |
 | `-- ARGS` | passed to `claude` unchanged |
 
 A stop by `--until-date` or `--wall-seconds` exits 0. Ctrl-C exits 130,

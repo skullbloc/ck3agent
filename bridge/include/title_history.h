@@ -5,10 +5,11 @@
 // (1083.09.08), 1084.07.11 for Ossory (1084.08.12) against the bridge's own war history; the decode does not print
 // them a month and a day early.
 //
-// The type, by the causes read beside each in that save (MEDIUM: one save, re/findings/re_title_history_type.md):
-// 0 conquest (three ducal conquests won), 2 conquest by a claimant (the Oriel claim war), 4 inheritance (every death
-// in the line; the history files' holders too: was printed "grant"), 6 destroyed (no holder), 7 created (a duchy),
-// 10 revoked (Ormond after refused_liege_demand_war 1072; Dublin and Leinster to the dead liege's sons 1091).
+// The type, by the word the game itself writes for it in a save (1098.10.10: 545 titles' entries laid beside the save's
+// history, 4,503 entries, every number with one word and every word with one number; HIGH for those). An entry the save
+// gives no word is a succession by the title's law (4: every death in the line). 2 is from a claim war (the Oriel war,
+// re/findings/re_title_history_type.md): MEDIUM, not seen in that save. 11 and 13 to 15 were not seen: "unknown", with
+// the number beside it. 20 is what a governor's or a minister's office passes by, and read "succession" before.
 #pragma once
 #include <cstdint>
 
@@ -30,12 +31,30 @@ inline uint32_t encode(int y, int m, int d) {
 inline const char* type_name(uint32_t t) {
     switch (t) {
     case 0: return "conquest";
+    case 1: return "conquest_holy_war";
     case 2: return "conquest_claim";
+    case 3: return "conquest_populist";
     case 4: return "inheritance";
+    case 5: return "abdication";
     case 6: return "destroyed";
     case 7: return "created";
+    case 8: return "usurped";
+    case 9: return "granted";
     case 10: return "revoked";
-    case 20: return "succession";   // the earlier reading, not seen in the 1096 save
+    case 12: return "independency";
+    case 16: return "faction_demand";
+    case 17: return "swear_fealty";
+    case 18: return "stepped_down";
+#ifdef CK3_TARGET_1_21_2   // one more word before the appointments (the game's own table of words, read in both programs)
+    case 19: return "term_end";
+    case 20: return "appointment";
+    case 21: return "appointment_succession";
+    case 22: return "migration";
+#else
+    case 19: return "appointment";
+    case 20: return "appointment_succession";
+    case 21: return "migration";
+#endif
     default: return "unknown";
     }
 }

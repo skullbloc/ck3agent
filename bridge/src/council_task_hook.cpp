@@ -1,7 +1,7 @@
-// council_task_hook.cpp — Post-hook on SET_COUNCIL_TASK to log every council
+// council_task_hook.cpp — Post-hook on COUNCIL_TASK_IS_AVAILABLE to log every council
 // task assignment the AI (or player) makes, capturing the exact parameters.
 //
-// Architecture: SET_COUNCIL_TASK is called whenever a council task is assigned
+// Architecture: COUNCIL_TASK_IS_AVAILABLE is called whenever a council task is assigned
 // to a councillor (e.g. chancellor gets "fabricate_claim", steward gets
 // "collect_taxes"). We install an inline hook that calls the original function
 // first (via trampoline), then reads the effect object's fields and stores
@@ -11,11 +11,14 @@
 // This is a pure observer — it does not modify any game state.
 
 #include "action_dispatch_internal.h"
+#include "council_holder.h"
+#include "asked_as_played.h"
 #include "council_task_target.h"   // Target province -> county; task progress
 #include "init_order.h"   // CK3_EARLY_INIT
 #include "name_tables.h"   // recorded_or_cached_name
 
 #include <shared_mutex>
+#include <cinttypes>
 #include <deque>
 #include <chrono>
 
@@ -37,17 +40,19 @@ struct CouncilTaskRecord {
     char     position_name[128];  // position type name (e.g. "councillor_chancellor")
     char     task_name[128];      // task type name if resolvable
     uint8_t  flag;                // param_2 flag value
+    uint32_t councillor_ref;      // their full ids, generation byte included: what the name cache is keyed on
+    uint32_t ruler_ref;
 };
 
 static std::shared_mutex g_council_task_mutex;
 static std::deque<CouncilTaskRecord> g_council_tasks CK3_EARLY_INIT;
 static constexpr size_t MAX_COUNCIL_TASKS = 64;
 
-// Trampoline to original SET_COUNCIL_TASK
+// Trampoline to original COUNCIL_TASK_IS_AVAILABLE
 static void* g_orig_set_council_task = nullptr;
 
 // =============================================================================
-// SET_COUNCIL_TASK signature (from Ghidra decompilation of SetCouncilTask):
+// COUNCIL_TASK_IS_AVAILABLE signature (from Ghidra decompilation of SetCouncilTask):
 //   void SetCouncilTask(long effect_obj, char flag)
 //
 // Key fields in effect_obj:
@@ -60,7 +65,7 @@ static void* g_orig_set_council_task = nullptr;
 using fn_set_council_task = void(*)(void* effect_obj, char flag);
 
 // =============================================================================
-// Post-Hook: called instead of SET_COUNCIL_TASK
+// Post-Hook: called instead of COUNCIL_TASK_IS_AVAILABLE
 // =============================================================================
 
 static void on_set_council_task(void* effect_obj, char flag) {
@@ -71,7 +76,7 @@ static void on_set_council_task(void* effect_obj, char flag) {
     // Validate effect_obj pointer
     uintptr_t eff = reinterpret_cast<uintptr_t>(effect_obj);
     if (!eff || eff < 0x10000) {
-        ADLOG("council_task_hook: SET_COUNCIL_TASK called with null effect\n");
+        ADLOG("council_task_hook: COUNCIL_TASK_IS_AVAILABLE called with null effect\n");
         return;
     }
 
@@ -155,27 +160,12 @@ static void on_set_council_task(void* effect_obj, char flag) {
                 }
             }
             if (coun_char) {
+                rec.councillor_ref = char_get_id(reinterpret_cast<void*>(coun_char));
                 std::string name = ad_read_char_name(coun_char);
                 strncpy(rec.councillor_name, name.c_str(),
                         sizeof(rec.councillor_name) - 1);
 
-                // Try to find the ruler from the councillor's council instance
-                // core_data = *(char+0x1A8), council_instance = *(core_data+0x4E8)
-                uintptr_t core_data = safe_read<uintptr_t>(coun_char + ck3::character::REALM_DATA);
-                if (core_data && core_data > 0x10000 && is_mapped(core_data)) {
-                    uintptr_t council_inst = safe_read<uintptr_t>(
-                        core_data + ck3::core_data::COUNCIL_INSTANCE_PTR);
-                    if (council_inst && council_inst > 0x10000 && is_mapped(council_inst)) {
-                        // Council type obj has ruler_char_id at +0x08
-                        uint32_t ruler_ref = safe_read<uint32_t>(
-                            council_inst + ck3::council_type_obj::RULER_CHAR_ID);
-                        if (ruler_ref && ruler_ref != 0xFFFFFFFF) {
-                            rec.ruler_id = ruler_ref & 0xFFFFFF;
-                        }
-                    }
-                }
-
-                // Fallback: try reading ruler from the effect object's structure
+                // The ruler from the effect object's structure
                 // The SetCouncilTask decompilation shows effect_obj+0x1b8 has
                 // a council position tracker with character data
                 if (!rec.ruler_id || rec.ruler_id == 0xFFFFFF) {
@@ -198,6 +188,7 @@ static void on_set_council_task(void* effect_obj, char flag) {
             uintptr_t ruler_char = ad_db_lookup(ck3::globals::CHARACTER_DB,
                                                  rec.ruler_id);
             if (ruler_char) {
+                rec.ruler_ref = char_get_id(reinterpret_cast<void*>(ruler_char));
                 std::string name = ad_read_char_name(ruler_char);
                 strncpy(rec.ruler_name, name.c_str(),
                         sizeof(rec.ruler_name) - 1);
@@ -214,8 +205,8 @@ static void on_set_council_task(void* effect_obj, char flag) {
             // if we find the task type database
         }
 
-        // Store in ring buffer
-        {
+        // Only a held ruler's rows are kept (scheme_init_hook.cpp)
+        if (held_by_a_session(rec.ruler_id)) {
             std::unique_lock<std::shared_mutex> lock(g_council_task_mutex);
             g_council_tasks.push_back(rec);
             while (g_council_tasks.size() > MAX_COUNCIL_TASKS) {
@@ -225,7 +216,7 @@ static void on_set_council_task(void* effect_obj, char flag) {
 
         // Log to bridge log
         if (g_trace) ADLOG("COUNCIL TASK: councillor=%u(%s) ruler=%u(%s) position=%s "
-              "task_ref=%u flag=%u tick=%lu\n",
+              "task_ref=%u flag=%u tick=%" PRIu64 "\n",
               rec.councillor_id, rec.councillor_name,
               rec.ruler_id, rec.ruler_name,
               rec.position_name[0] ? rec.position_name : "unknown",
@@ -243,7 +234,7 @@ static void on_set_council_task(void* effect_obj, char flag) {
 
 void init_council_task_hook() {
     // NOT INSTALLED (ADR 0001 P6, found reviewing the hook for MSVC). The target is
-    // not the setter this hook was written for: ck3_offsets.h has SET_COUNCIL_TASK
+    // not the setter this hook was written for: ck3_offsets.h has COUNCIL_TASK_IS_AVAILABLE
     // as the task-AVAILABILITY check (corrected 20260612), and its decompile is
     // `bool SetCouncilTask(long obj, uint32 task, uint64 x)`: it uses all three
     // arguments and returns the answer. The hook's prototype is
@@ -253,18 +244,18 @@ void init_council_task_hook() {
     // object. The live per-seat read (emit_live_council_seats) does not use them.
     // `query_council_tasks` without a character now reports no hook assignments.
     if ((true)) {
-        ADLOG("council_task_hook: not installed (SET_COUNCIL_TASK is an availability "
+        ADLOG("council_task_hook: not installed (COUNCIL_TASK_IS_AVAILABLE is an availability "
               "check, bool(obj, u32, u64), not the setter the hook expects)\n");
         return;
     }
-    uintptr_t target = bridge::game_fn(ck3::funcs::SET_COUNCIL_TASK);
+    uintptr_t target = bridge::game_fn(ck3::funcs::COUNCIL_TASK_IS_AVAILABLE);
     g_orig_set_council_task = install_hook(target, reinterpret_cast<void*>(on_set_council_task));
 
     if (g_orig_set_council_task) {
-        ADLOG("council_task_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("council_task_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_set_council_task);
     } else {
-        ADLOG("council_task_hook: FAILED to install at 0x%lx\n", target);
+        ADLOG("council_task_hook: FAILED to install at 0x%" PRIxPTR "\n", target);
     }
 }
 
@@ -319,10 +310,9 @@ static void emit_live_council_seats(ResponseBuilder& r, void* character) {
                         pos_key.assign(pkey_ptr, std::min(pkey_len, (size_t)127));
                 }
 
-                // Seated councillor (authoritative +0x38, display fallback +0x30)
-                uint32_t holder_display = safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_HOLDER_ID) & 0xFFFFFF;
-                uint32_t holder_seated  = safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_COUNCILLOR_ID) & 0xFFFFFF;
-                uint32_t holder = (holder_display && holder_display != 0xFFFFFF) ? holder_display : holder_seated;
+                // Who sits there (council_holder.h, the one read)
+                uint32_t holder = council_holder::resolve(
+                    safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_COUNCILLOR_ID));
                 uint32_t ruler_id = safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_CTX_RULER) & 0xFFFFFF;
 
                 void* hc = (holder && holder != 0xFFFFFF) ? lookup_character(holder) : nullptr;
@@ -343,7 +333,7 @@ static void emit_live_council_seats(ResponseBuilder& r, void* character) {
                         uintptr_t tobj = lookup_title_obj(tid);
                         if (tobj && is_mapped(tobj)) {
                             target_title_id = tid;
-                            target_title = ad_read_std_string(tobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+                            target_title = title_display_name(tobj);
                             uintptr_t tp = safe_read<uintptr_t>(tobj + ck3::title_obj::TITLE_TYPE_PTR);
                             if (tp && is_mapped(tp))
                                 target_title_key = ad_read_std_string(tp + ck3::db_object::NAME_KEY);
@@ -358,12 +348,21 @@ static void emit_live_council_seats(ResponseBuilder& r, void* character) {
                 r.key("ruler_id"); r.value_uint(ruler_id);
                 if (filled) {
                     r.key("councillor_id"); r.value_uint(holder);
-                    r.key("councillor_name"); r.value_string(ad_read_char_name(reinterpret_cast<uintptr_t>(hc)).c_str());
+                    emit_char_name_as(r, "councillor_name", "councillor_name_key", reinterpret_cast<uintptr_t>(hc));
                 } else {
                     r.key("vacant"); r.value_bool(true);
                 }
                 if (target_province_id && target_province_id != 0xFFFFFF) {
                     r.key("target_province_id"); r.value_uint(target_province_id);
+                }
+                // A court task's ruler, of a session's own ruler only: whose court another's spymaster searches no window shows
+                if (target_tag == 4 && seat_ruler(ruler_id)) {
+                    const uint32_t him = safe_read<uint32_t>(pos_obj + ck3::globals::COUNCIL_POS_TASK_TARGET_ID);
+                    void* const hp = him && him != 0xFFFFFFFF ? lookup_character(him) : nullptr;
+                    if (hp && !is_sentinel(hp)) {
+                        r.key("target_character_id"); r.value_uint(him & 0xFFFFFF);
+                        emit_char_name_as(r, "target_character_name", "target_character_name_key", reinterpret_cast<uintptr_t>(hp));
+                    }
                 }
                 if (target_title_id) {
                     r.key("target_title_id"); r.value_uint(target_title_id);
@@ -440,9 +439,9 @@ bool do_query_council_tasks(const char* params_json, std::string* out) {
             r.key("position_type_ref"); r.value_uint(it->position_type_ref);
             r.key("task_type_ref"); r.value_uint(it->task_type_ref);
             r.key("councillor_name");
-            r.value_string(recorded_or_cached_name(it->councillor_name, it->councillor_id).c_str());
+            r.value_string(recorded_or_cached_name(it->councillor_name, it->councillor_ref).c_str());
             r.key("ruler_name");
-            r.value_string(recorded_or_cached_name(it->ruler_name, it->ruler_id).c_str());
+            r.value_string(recorded_or_cached_name(it->ruler_name, it->ruler_ref).c_str());
             r.key("position_name"); r.value_string(it->position_name);
             r.key("task_name"); r.value_string(it->task_name);
             r.key("flag"); r.value_uint(it->flag);

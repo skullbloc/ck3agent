@@ -1,6 +1,6 @@
-"""Live: the fabricate-claim reads proved, and corrected, on a live game (node, CK3 1.18.3.1, the
-1066.09.15 bookmark save, Murchad of Dublin 31506). The fixture (fixtures/fabricate_claim_replies_1066.json, built by
-From the run records) holds the recorded replies.
+"""Live: the fabricate-claim reads proved, and corrected, on a live game (CK3 1.18.3.1, the 1066.09.15 bookmark
+save, Murchad of Dublin 31506). The fixture (fixtures/fabricate_claim_replies_1066.json, built from the run records)
+holds the recorded replies.
 
 - The game's own fabricate check for one county (query_fabricate_targets title_id) is the rule: it refused
   c_leinster, whose task the game reset within 15 days (script path) or refused at once (native), and over 40
@@ -127,6 +127,7 @@ def test_live_the_scan_lists_irelands_counties_at_their_provinces():
 # ── the chaplain's learning, the letter's price ───────────────────────────────────────
 
 def test_live_the_chaplains_learning_is_his_learning_not_the_martial_scalar():
+    # the recorded row is of a bridge that wrote every councillor's martial as `skill`
     row, chap = LIVE["council_chaplain_row"], LIVE["chaplain"]
     assert row["skill"] == chap["skills"]["martial"] == 8 and chap["skills"]["learning"] == 12
     gw = Gw({"query_character": lambda p: {"id": p["character_id"], "skills": chap["skills"]}})
@@ -138,7 +139,8 @@ def test_live_the_chaplains_learning_is_his_learning_not_the_martial_scalar():
     pick = LIVE["letter_pick"]
     after = next(r["gold"] for r in LIVE["athlone_reads"] if r["date"] == LIVE["claim_date"])
     charged = round(pick["gold_at_pick"] - after, 2)
-    assert charged == news.claim_letter_price(12)["gold"] == 84.0
+    # that game charged (40 - learning) x 3; since then the price is 0.6 of it, in fives
+    assert charged == (40 - 12) * 3 == 84.0 and news.claim_letter_price(12)["gold"] == round(charged * 0.6 / 5) * 5 == 50.0
     assert LIVE["toolkit_news_day70"]["letter_price"]["gold"] == 96.0, "the base read the martial 8"
 
 
@@ -161,10 +163,10 @@ def test_live_progress_moves_in_monthly_steps_of_the_expected_rate():
         assert abs(p - 7.02 * (days[d] // 30)) < 1e-6, (d, p)     # one step of 7.02 every 30 days
     exp = news.fabrication_expected(12, True, other_faith=(LIVE["athlone_holder"]["faith_id"]
                                                            != LIVE["murchad_faith_id"]))
-    assert exp["monthly_pct_at_least"] == 7.02 and exp["holder_other_faith"] is True
+    assert exp["monthly_pct"] == 7.02 and exp["holder_other_faith"] is True
 
 
-def test_live_days_left_from_two_reads_bound_the_claim_date():
+def test_live_months_left_at_this_rate_bound_the_claim_date():
     holder = LIVE["athlone_holder"]
     gw = Gw({"query_county_neighbors": {"neighbors": [{"realm_ruler_id": ME}]},
              "query_title_hierarchy": {"title": {"title_id": C_ATHLONE, "holder_id": holder["id"]}},
@@ -179,8 +181,48 @@ def test_live_days_left_from_two_reads_bound_the_claim_date():
     run(news._fabrication_timing(gw, snap, {"date": "1066.10.20"}, fs))
     came = _ord(LIVE["claim_date"]) - _ord("1066.11.24")
     assert came == 365
-    assert LIVE["toolkit_news_day70"]["days_left_measured"] == 429      # the base: 64 days late
-    left = fs["days_left_measured"]
-    assert came <= left <= came * 1.10, left
-    assert fs["progress_rate"]["monthly_step"] == 7.02 and fs["progress_rate"]["steps"] == 2
-    assert fs["expected"]["days_left_at_most"] >= left
+    assert "days_left_measured" not in fs and fs["ends_on"] == news.FABRICATION_END_UNREAD
+    assert fs["expected"]["months_left_at_this_rate"] == 13 and came <= 13 * 30.44
+
+
+# ── a seat whose notes leave out the rule on a parent's county is not told it, nor held to it ──────────
+def _serve(monkeypatch, name):
+    import notes
+    monkeypatch.setattr(notes, "SERVED", notes.Notes(True, {"notes": []}, "v", name))
+
+
+@pytest.mark.parametrize("name,told", [(None, True), ("munster1066once", True), ("munster1066asked", False)])
+def test_the_rule_on_a_parents_county_by_the_notes_served(monkeypatch, name, told):
+    _serve(monkeypatch, name)
+    p = next(p for p in LIVE["kin_pairs"] if p["rel"] == "father")
+    chk = run(news.fabricate_check(_pair_gw(p), p["actor"], p["holder"], title_id=p["title_id"]))
+    assert chk["game_check"] == "refuses" and ("parent" in chk["why"]) is told                   # the game's own answer stands
+    unread = _pair_gw(p)
+    unread.replies["query_fabricate_targets"] = {}
+    chk = run(news.fabricate_check(unread, p["actor"], p["holder"], title_id=p["title_id"]))
+    assert chk["game_check"] == ("refuses" if told else "unknown") and ("parent" in chk["why"]) is told
+    assert ("the toolkit holds the task back" in chk["why"]) is told and "own check for this county did not answer" in chk["why"]
+    brother = next(p for p in LIVE["kin_pairs"] if p["rel"] == "sibling" and not p["eligible"])
+    chk = run(news.fabricate_check(_pair_gw(brother), brother["actor"], brother["holder"], title_id=brother["title_id"]))
+    assert chk["game_check"] == "refuses" and ("parent" in chk["why"]) is told
+
+
+def test_no_other_served_text_states_the_rule():
+    """Every sentence of the toolkit that speaks of a parent and a claim or a fabrication is one of those that
+    kin_rule_told guards (or a comment, a docstring or a note, which the notes set decides)."""
+    import ast
+    import re
+    guarded = {news.FAB_KIN_REFUSED, news.FAB_GAME_REFUSES, news.FAB_KIN_CHECKED, news.FAB_UNREAD_KIN, news.FAB_KIN_UNREAD}
+    found = set()
+    for f in HERE.glob("*.py"):
+        if f.name.startswith("test_"):
+            continue
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+        docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and n.body and isinstance(n.body[0], ast.Expr)}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs \
+                    and re.search(r"\bparent", n.value) and re.search(r"fabricat|\bclaim", n.value):
+                found.add(n.value)
+    assert found - guarded == set(), found - guarded
+    assert news.FAB_KIN_REFUSED in found and news.FAB_GAME_REFUSES in found                       # the control: it finds the guarded ones

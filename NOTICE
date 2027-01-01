@@ -12,5 +12,13 @@ Crusader Kings and Paradox Interactive are registered trademarks of Paradox
 Interactive AB; Claude is a trademark of Anthropic, PBC. This project is not
 affiliated with or endorsed by either. It contains no game assets and no game
 code beyond the short byte patterns in re/offsets/signatures.h that locate
-functions at load; it reads and writes the memory of a copy of the game the
-user owns.
+functions at load and the pieces of script named below; it reads and writes the memory of a copy of the game the
+user owns. What remains Paradox Interactive's, and is not covered by the Apache License:
+the lists of the game's own names (bridge/include/game_names_*.inc, and those in
+bridge/include/cb_outer_filter_table.inc, bridge/include/scheme_window_pins*.inc,
+ck3agent/server/order_effects.json and ck3agent/server/ai_terms.py), and short
+pieces of its script in the bridge's headers (script_templates.h, scheme_window.h
+and test_facts.h among them), in tests and their fixtures, and in the two small
+mods (ck3agent/policy_mod, ck3agent/proposal_mod). Release 2026.12.12 also
+carried the cost blocks of 14 causes of war word for word; since 2026.12.13 the
+bridge reads them from the user's own game files.

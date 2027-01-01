@@ -267,7 +267,7 @@ static void test_matching_is_conjunctive() {
 // THE ENGINE MOVES A BELLIGERENT, so a filter that pins the pair the
 // war was DECLARED with can miss the row the engine actually wrote.
 //
-// Not hypothetical. Smoke episode 1's own ledger, through this very hook:
+// Not hypothetical. A recorded game's ledger, through this very hook:
 //     war 0 ended defender_victory at 1070.05.04 (cb=norwegian_invasion_cb 29767->31808)
 // declared 29767 -> 30853. William took k_england in 1068 and the war's primary
 // defender followed the contested title to him. The meter lane asked this

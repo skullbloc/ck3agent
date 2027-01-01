@@ -89,7 +89,7 @@ LEGACY_WAYLAND_NAME = "wayland-9"
 #: not cosmetic: ``sockaddr_un.sun_path`` is 108 bytes, and
 #: ``/tmp/ck3-inst/<id>/agent.sock`` at 48 is 74 — comfortably inside it even
 #: if ``CK3_INSTANCE_ROOT`` is moved somewhere longer. Episode ids
-#: (``ep-20260101T000000Z-ab-paper-0badf00d``, 37 chars) fit as-is.
+#: (a time stamp, a name and a short hash: under 40 characters) fit as-is.
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 
 #: Env keys. `ENV_ID` and `ENV_ROOT` select; the rest override one path each.
@@ -140,6 +140,10 @@ def user_base(env: Optional[Mapping[str, str]] = None) -> str:
     xdg = env.get("XDG_RUNTIME_DIR") or ""
     if xdg.startswith("/"):
         return str(Path(xdg) / "ck3agent")
+    if not hasattr(os, "geteuid"):                 # Windows: the bridge's base directory (win_paths.cpp `base`)
+        # without the instance id: resolve() adds inst and the id itself
+        end = windows_endpoint_path({k: v for k, v in env.items() if k != ENV_ID})
+        return end.rsplit("\\", 1)[0] if end else str(Path.home() / "AppData" / "Local" / "ck3agent")
     run = f"/run/user/{os.geteuid()}"
     if os.path.isdir(run):
         return f"{run}/ck3agent"
@@ -318,7 +322,7 @@ class InstancePaths:
     #: The "no command-line switch" half of the quote above is
     #: wrong too. The binary checks ``-userdir=<path>`` through the same argument
     #: table as ``-continuelastsave`` and uses the path as the whole user-data
-    #: tree (re/findings/re_userdir.md, static; the public ``ck3agent launch``
+    #: tree (read in the binary; the public ``ck3agent launch``
     #: passes it). Not wired here; this layout is the research tree's.
     xdg_data_home: Optional[str]
     #: CK3's own user-data directory *inside* `xdg_data_home` (None when the

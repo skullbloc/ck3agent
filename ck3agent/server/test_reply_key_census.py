@@ -54,7 +54,7 @@ TARGETS = {
     # Witness M1: multi_actor() (now actor_gate) read `characters`/`controlled`; the bridge
     # writes `roster` (dispatch_router.cpp do_get_controlled_roster).
     "get_controlled_roster": "do_get_controlled_roster",
-    # Witness m1: heir_plan read `succession_law`/`law`; the simulation
+    # heir_plan read `succession_law`/`law`; the simulation
     # writes neither (query_handlers.cpp do_query_succession_simulation).
     "query_succession_simulation": "do_query_succession_simulation",
 }
@@ -366,6 +366,11 @@ def _params(fn) -> list:
     return [x.arg for x in a.posonlyargs + a.args + a.kwonlyargs]
 
 
+#: A helper that gives the reply in its first argument the bridge's present shape, and the module that defines it: a
+#: call is read as that argument and the keys the helper writes.
+_SHAPERS = {"library": "test_partition_forecast.py"}
+
+
 class _Paths:
     """The key paths of the replies an expression can evaluate to.
 
@@ -440,6 +445,9 @@ class _Paths:
         elif fname in m.funcs:
             out |= {prefix + (kw.arg,) for kw in node.keywords if kw.arg}
             out |= self._function(m.funcs[fname], prefix, seen)
+        elif fname in _SHAPERS and node.args:
+            helper = _Module(ast.parse((Path(__file__).resolve().parent / _SHAPERS[fname]).read_text(encoding="utf-8")))
+            out |= self.of(node.args[0], prefix, seen) | _Paths(helper)._function(helper.funcs[fname], prefix, frozenset())
         elif isinstance(f, ast.Attribute) and f.attr == "copy":
             out |= self.of(f.value, prefix, seen)
         elif (fname == "deepcopy" or (isinstance(f, ast.Attribute) and f.attr == "deepcopy")) \
@@ -602,7 +610,6 @@ def _names_target(test: ast.AST) -> set:
 #: Server functions a test hands a reply directly, and the reply each argument
 #: (keyword name or position) is.
 _REPLY_PARAMS = {
-    "shield_decision_why_blocked": {"realm": "query_realm", "character": "query_character"},
     "actor_echo": {0: "query_character", "char": "query_character"},
     "unbound_actor_block": {0: "query_character", "reply": "query_character"},
     "dejure_keys_for": {0: "query_realm", "realm": "query_realm"},
@@ -787,7 +794,11 @@ def test_CONTROL_live_replies_sit_inside_the_parse(fixture):
     seen = [a for a in TARGETS if a in replies]
     assert seen, "the fixture carries no TARGETS reply"
     for a in seen:
-        extra = sorted(_reply_paths(replies[a]) - emitted_paths(TARGETS[a])[0])
+        # the bridge writes no `skill` on a council row any more (it was every councillor's martial), and not the realm
+        # treasury's figures as the parts of a ruler's income, nor from which field a councillor was read
+        gone = {("council", "[]", "skill"), ("council", "[]", "holder_source")} | {("income_breakdown", k) for k in
+                                               ("gross_domain", "net_domain", "total_expenses", "net_gold")}
+        extra = sorted(_reply_paths(replies[a]) - emitted_paths(TARGETS[a])[0] - gone)
         assert not extra, (a, extra)
 
 
@@ -828,7 +839,7 @@ def test_every_double_carries_only_emitted_keys():
     ('def t(b):\n    b.replies["query_realm"] = {"is_independent": True}', [("is_independent",)]),
     ('class G:\n    def read(self, a):\n        if a == "query_character":\n'
      '            return {"character": {"age": 3}}', [("character",), ("character", "age")]),
-    ('shield_decision_why_blocked("x", realm={"primary_title_tier": 2}, character={})',
+    ('dejure_keys_for(realm={"primary_title_tier": 2})',
      [("primary_title_tier",)]),
     # followed through a helper's keywords and a constructor parameter
     ('def _r(**more):\n    r = {"gold": 1}\n    r.update(more)\n    return r\n'

@@ -15,7 +15,8 @@ not a list of them. What it rewrites, and only that:
     not a call);
   * in a string, a tool name directly followed by "(" and not preceded by a word
     character, a dot or the prefix itself.
-Bridge text (the `raw` reply, a script, the engine's result) is left as the game wrote it.
+What a refusal quotes (`said`, `reject_reason`) is left as it is; a bridge reply under `raw` holds our own sentences too
+(program_text), so it is walked like the rest.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from typing import Any, Iterable
 
 ENV = "CK3_TOOL_PREFIX"
 #: keys whose values are the bridge's or the game's own text, never a hint of this server
-_VERBATIM = frozenset({"raw", "script", "engine_result", "said", "reject_reason"})
+_VERBATIM = frozenset({"said", "reject_reason"})
 
 
 def prefix() -> str:

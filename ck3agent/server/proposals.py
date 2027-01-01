@@ -36,6 +36,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
+try:
+    import program_text  # Of a script's log lines, those a window shows
+except ModuleNotFoundError:  # imported as ck3agent.server.proposals
+    from ck3agent.server import program_text
+
 try:                                    # imported as ck3agent.server.proposals (scripts)
     from . import cycle_cadence as _cc
 except ImportError:                     # imported flat as `proposals` (the server)
@@ -158,7 +163,7 @@ VOID_REASONS = ("void_sender_dead", "void_subject_dead", "void_war_ended", "void
 
 #: Timing (design "Timing" and "The surface").
 MARKER_REFRESH_DAYS = 300
-HARD_LAPSE_DAYS = 400
+HARD_LAPSE_DAYS = 60            # what the game gives a player (CHARACTER_INTERACTION_EXPIRATION_DAYS)
 ADULT_AGE = 16
 
 #: The server's refusals (gate, raw_reason). The gates are GATE_TABLE's.
@@ -798,6 +803,9 @@ async def set_policy(gw, cls, answer, actor_id: int, actor) -> dict:
         return _refuse(gw, actor, G_CLASS, G_CLASS,
                        f"offers of class {cls!r} are answered by the game's AI; the classes you set "
                        f"are {', '.join(CLASSES)}")
+    if cls == CLASS_MARRIAGE and answer == ANSWER_ACCEPT:
+        import ai_terms  # noqa: PLC0415
+        return _refuse(gw, actor, "not_a_player_action", "policy_closed", ai_terms.MARRIAGE_POLICY_NOTE)
     st = state()
     gate = await _mod_gate(gw, actor_id, actor)
     if gate:
@@ -910,6 +918,20 @@ def _void_refusal(gw, st: SeatState, actor, actor_id: int, pid: int, cls, ans: s
                          bridge_health=gw.health)
 
 
+async def _own_match_shut(gw, item: Mapping[str, Any], me: int) -> str:
+    """Why an offered match is not accepted, or "": it is the ruler's own, with one of no house (the bar a match he sends has)."""
+    import ai_terms  # noqa: PLC0415
+    two = [_int(item.get("secondary_actor_id")), _int(item.get("secondary_recipient_id"))]
+    if None in two or not all(two):
+        return ai_terms.LOWBORN_UNREAD
+    if me not in two:
+        return ""
+    c = await gw.read("query_character", {"character_id": two[0] if two[1] == me else two[1]})
+    if not isinstance(c, dict) or not {"house_id", "dynasty_id"} <= c.keys():
+        return ai_terms.LOWBORN_UNREAD
+    return "" if _int(c["house_id"]) or _int(c["dynasty_id"]) else ai_terms.LOWBORN_NOTE
+
+
 async def answer(gw, pid_arg, ans, actor_id: int, actor) -> dict:
     """do(intent='answer_proposal', args={'proposal_id', 'answer'})."""
     R = _r()
@@ -944,6 +966,12 @@ async def answer(gw, pid_arg, ans, actor_id: int, actor) -> dict:
         v = st.voided[pid]
         return _void_refusal(gw, st, actor, actor_id, pid, cls, ans, v["reason"] or "void_reason_unread",
                              v["date"], sent=False)
+    if cls == CLASS_MARRIAGE and ans == ANSWER_ACCEPT and (shut := await _own_match_shut(gw, item, actor_id)):
+        return _refuse(gw, actor, "not_a_player_action", "lowborn_match", shut)
+    if max(item.get("age_days_min") or 0, _days_between((st.held.get(pid) or {}).get("date"), _date(gw)) or 0) > HARD_LAPSE_DAYS:
+        return _refuse(gw, actor, "not_a_player_action", "offer_expired",
+                       f"the game gives a player {HARD_LAPSE_DAYS} days to answer an offer, and this one is older; it is answered with its "
+                       "default_at_lapse. Nothing was sent")
     war = None
     if cls in (CLASS_CALL_TO_WAR, CLASS_PEACE) and ans == ANSWER_ACCEPT:
         war, _why = await resolve_war(gw, item, actor_id)
@@ -971,9 +999,9 @@ async def answer(gw, pid_arg, ans, actor_id: int, actor) -> dict:
             v = st.voided.get(pid) or {}
             return _void_refusal(gw, st, actor, actor_id, pid, cls, ans, why, v.get("date") or _date(gw),
                                  sent=True, base=base, raw=dict(raw, engine_reason="\n".join(
-                                     e for e in (raw.get("errors") or []) if isinstance(e, str))))
+                                     program_text.game_log_words(raw.get("errors")))))
         gate, words = _OUTCOME_GATES.get(why, ("engine_refused", f"the game refused the answer ({why})"))
-        errs = [e for e in (raw.get("errors") or []) if isinstance(e, str)]
+        errs = program_text.game_log_words(raw.get("errors"))
         said = dict(raw, engine_reason="\n".join(errs))
         (st.last_list.get(actor_id) or {}).pop(pid, None)
         return R.envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), result=base,

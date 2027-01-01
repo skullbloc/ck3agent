@@ -54,33 +54,33 @@ OFFERED = ("claim_cb", "individual_county_de_jure_cb", "vassalization_cb", "make
 
 
 def test_1a_vassalization_loss_is_priced_as_the_recorded_run_paid_it():
-    """A seated game, 1068.03.04: the yield took 350 prestige and 133.88 gold (income then about 3.72 a month)."""
-    lp = R.loss_price("vassalization_cb", 3.72)
-    assert lp["gold"] == -133.9 and lp["prestige"] == -350, lp
+    """A seated game, 1068.03.04: the yield took 350 prestige, and gold by the game's own yearly income, which is not read."""
+    lp = R.loss_price("vassalization_cb")
+    assert lp["gold"] == R.GOLD_NOT_READ and lp["prestige"] == -350, lp
     assert "unknown" not in str(lp)
 
 
 def test_1b_every_offered_casus_belli_has_a_priced_loss():
     for cb in OFFERED:
-        lp = R.loss_price(cb, 2.85)
-        assert isinstance(lp.get("gold"), (int, float)), (cb, lp)
+        lp = R.loss_price(cb)
+        assert lp.get("gold") in (0, R.GOLD_NOT_READ), (cb, lp)
 
 
 def test_1c_a_tributary_war_lost_costs_prestige_and_no_gold():
-    lp = R.loss_price("make_tributary_cb", 2.85)
+    lp = R.loss_price("make_tributary_cb")
     assert lp["gold"] == 0 and lp["prestige"] == -350 and "no reparations" in lp["gold_basis"]
 
 
 def test_1d_the_liberty_demand_war_has_its_ends_for_the_liege():
-    p = R.peace_prices("refused_liege_demand_war", "defender", 2.0, ["we_yield", "white_peace"])
+    p = R.peace_prices("refused_liege_demand_war", "defender", ["we_yield", "white_peace"])
     assert "deposed" in p["we_yield"]["you"] and p["we_yield"]["gold"] == 0
     assert p["white_peace"]["you"].startswith("nothing")
 
 
 def test_1e_CONTROL_a_casus_belli_with_no_table_says_why():
-    p = R.peace_prices("liberty_faction_war", "attacker", 2.0, ["we_yield"])["we_yield"]
+    p = R.peace_prices("liberty_faction_war", "attacker", ["we_yield"])["we_yield"]
     assert p["price"] == "unknown" and "a faction's war" in p["why"]
-    assert R.peace_prices("no_such_cb", "attacker", 2.0, ["we_yield"])["we_yield"]["price"] == "unknown"
+    assert R.peace_prices("no_such_cb", "attacker", ["we_yield"])["we_yield"]["price"] == "unknown"
 
 
 def test_1f_the_declaration_shows_the_defeat_prestige():
@@ -142,33 +142,21 @@ def test_2b_CONTROL_with_no_read_the_table_price_is_recorded():
     assert news._ACTS[BRIAN][0]["gold"] == -171.0 and "measured" not in news._ACTS[BRIAN][0]
 
 
-def test_2c_every_basis_pricing_reparations_from_the_monthly_income_says_it_is_an_estimate():
-    """Each served row whose gold is years x 12 x the monthly income read says that figure is this tool's estimate,
-    which can differ from the game's yearly-income charge: the news rows (a lost war, a moved loss price) and the
-    peace-price and loss-price rows of every casus belli with reparations."""
-    said = re.compile(r"estimate.*can differ", re.S)
-    inc, rows = 2.72, []
-    for e in _purse(85.27, -5.41, ATHLONE_LOST).get("in_this_step") or []:
-        if e.get("expected") == -round(3 * 12 * inc, 2):
-            rows.append(("war lost", e["expected"], e["basis"]))
-    wars = {7: {"war_id": 7, "name": "Claim on Athlone", "attacker_id": MUNSTER, "is_attacker": True,
-                "cb_type": "claim_cb"}}
-    news._loss_price_moved({"actor_id": MUNSTER, "date": "1073.10.29", "wars": wars, "monthly_income": 3.33})
-    for m in news._loss_price_moved({"actor_id": MUNSTER, "date": "1074.09.24", "wars": wars, "monthly_income": inc}):
-        rows.append(("loss price moved", m["if_you_lose_now"], m["basis"]))
-    assert [r[0] for r in rows] == ["war lost", "loss price moved"], rows
+def test_2c_no_row_puts_a_figure_on_reparations():
+    """The game charges them by its own yearly income, which no read here has: every row says a payment, its years and
+    that the sum is not read (live, the monthly income gave figures 1.5 and 1.9 times too low)."""
+    (lost,) = [e for e in _purse(85.27, -5.41, ATHLONE_LOST).get("in_this_step") or [] if "war lost" in e["what"]]
+    assert "expected" not in lost and "the sum is not read here" in lost["basis"]
+    paid = 0
     for cb, row in R.PEACE_PRICE.items():
-        yrs = row["gold_years"]
-        if not yrs:
+        p, lp = R.peace_prices(cb, "attacker", ["we_yield"])["we_yield"], R.loss_price(cb)
+        if not row["gold_years"]:
+            assert p["gold"] == 0 == lp["gold"], cb
             continue
-        p = R.peace_prices(cb, "attacker", inc, ["we_yield"])["we_yield"]
-        assert p["gold"] == -round(yrs * 12 * inc, 1), cb
-        rows.append((cb, p["gold"], p["gold_basis"]))
-        lp = R.loss_price(cb, inc)
-        assert lp["gold"] == p["gold"], cb
-        rows.append((cb + " loss_price", lp["gold"], lp["gold_basis"]))
-    for what, gold, basis in rows:
-        assert said.search(basis), (what, gold, basis)
+        paid += 1
+        assert p["gold"] == lp["gold"] == R.GOLD_NOT_READ and p["gold_basis"] == lp["gold_basis"], cb
+        assert f"{row['gold_years']} years of your yearly income" in lp["gold_basis"], cb
+    assert paid > 5
 
 
 # ── A partition share is named as one ───────────────────────────────────────────────────
@@ -182,7 +170,7 @@ def _lost_gw(father):
 def test_3a_a_county_to_the_dead_rulers_child_at_the_succession_is_his_share():
     """A seated game, 1069.09.27: c_ennis to the infant Cronan 66896 read `"how": "granted_to_vassal"`."""
     how = run(news._lost_to(_lost_gw(MUNSTER), BRIAN, 524, None, MUNSTER))
-    assert how["cause"] == "partition" and "younger child 66896" in how["how"] and "still_yours" in how
+    assert how["cause"] == "partition" and "his child 66896" in how["how"] and "still_yours" in how
 
 
 def test_3a_CONTROL_without_a_ruler_change_it_is_a_grant():
@@ -215,7 +203,7 @@ def test_5a_the_de_jure_county_war_has_its_county():
     tr = run(R.title_rows(_dejure_gw(), MUNSTER, DESMOND, "individual_county_de_jure_cb"))
     assert tr["titles"] == [{"title": "c_desmond", "cb_title_id": C_DESMOND, "de_jure_of": "d_munster",
                              "holder_id": DESMOND}], tr
-    assert "00_dejure_war.txt" in tr["rule"]
+    assert tr["rule"].startswith("a county")
 
 
 def test_5a_CONTROL_a_county_not_in_his_realm_is_not_his():
@@ -236,8 +224,10 @@ def test_5c_the_rule_is_the_game_files():
     need_game()
     t = (GAME / "common" / "casus_belli_types" / "00_dejure_war.txt").read_text(encoding="utf-8-sig")
     blk = t[t.index("individual_county_de_jure_cb = {"):t.index("individual_duchy_de_jure_cb = {")]
-    assert "target_de_jure_regions_above = yes" in blk and "tier = tier_county" in blk
-    assert "this = scope:attacker" in blk
+    assert "target_de_jure_regions_above = yes" in blk and "target_title_tier = county" in blk
+    # the holder of the county or of a title de jure above it: you or anyone below you
+    rule = " ".join(blk[blk.index("valid_to_start = {"):].split())
+    assert "any_this_title_or_de_jure_above = { holder ?= { target_is_same_character_or_above = scope:attacker }" in rule
 
 
 # ── Marriage ────────────────────────────────────────────────────────────────────────────
@@ -245,7 +235,7 @@ def test_5c_the_rule_is_the_game_files():
 def _marriage_read(sex_reply=True):
     people = {BRIAN: {"id": BRIAN, "name": "Brian", "alive": True, "is_female": False, "age": 35, "spouses": [],
                       "children": []},
-              900: {"id": 900, "alive": True, "is_female": True, "age": 22, "traits": []},
+              900: {"id": 900, "house_id": 7, "dynasty_id": 8, "alive": True, "is_female": True, "age": 22, "traits": []},
               901: {"id": 901, "alive": True, "is_female": True, "age": 23, "is_imprisoned": True, "traits": []},
               902: {"id": 902, "alive": True, "is_female": True, "age": 23, "traits": [{"name": "devoted"}]},
               800: {"id": 800, "alive": True, "is_female": False, "age": 30, "traits": []}}
@@ -336,11 +326,11 @@ def test_7b_the_veto_list_names_vassal_offer():
 def test_8a_the_notes_state_rank_dependent_prices_and_levers_as_such():
     doc = N.derive(N.load(), "ireland1066")
     text = " ".join(N.turn_one_texts(doc))
-    assert "50 prestige as a count, 100 above" in text and "50-prestige" not in text
-    # In one test series every seat vetoes create_title on turn one and mints its duchies and k_ireland itself (the AI
-    # spent the ruler's gold on d_meath and k_ireland at its own time; the seat's own mint_title proven live)
+    # The note that planned a focus and perks for one kind of war is gone: cbs prices that war once the perk is held
+    assert "ducal_conquest_perk" not in text and "50-prestige" not in text
+    # What earlier seats minted, and when, is their play and not a rule of the game: no note tells it
     assert "create_title only as a count" not in text and "do ai_veto what=spending" in text
-    assert "do intent=mint_title args.title_key=k_ireland" in text and "2 duchy titles" in text
+    assert "mint_title" not in text and "2 duchy titles" not in text
     assert "convert_to_local_culture_decision]" not in text
     assert N.problems(doc) == []
 
@@ -383,8 +373,7 @@ def _declare(prestige_after):
         st["wars"].append({"war_id": 77, "attacker_id": SA.ME, "defender_id": SA.FOE, "cb_type": "claim_cb",
                            "target_titles": [1141], "name": "War"})
     gw = G(SA.ran("declare_war"), on_write=war)
-    env = run(R.declare_war_impl(gw, SA.ME, target_id=SA.FOE, cb="claim_cb", cb_title_id=1141,
-                                 confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, SA.ME, target_id=SA.FOE, cb="claim_cb", cb_title_id=1141))
     return env, news._ACTS.get(SA.ME) or []
 
 
@@ -413,58 +402,6 @@ def test_A_the_ai_hire_row_names_the_veto_not_the_reserve():
     assert news.ai_spends()["buildings_and_mercenaries"]["lever"]["args"]["intent"] == "ai_veto"
 
 
-#: a live read of the 1089 save (1089.01.01): the simulation's titles (d_munster primary, d_ulster held) and the kingdom
-SIM_1089 = {"primary_title_id": 518, "heirs": [
-    {"character_id": BRIAN, "titles": [{"title_id": 518, "tier": 3, "key": "d_munster"},
-                                       {"title_id": 519, "tier": 2, "key": "c_thomond"},
-                                       {"title_id": 524, "tier": 2, "key": "c_ennis"}]},
-    {"character_id": 71992, "titles": [{"title_id": 473, "tier": 3, "key": "d_ulster"}]}]}
-
-
-def _b_gw(leinster_held=2):
-    def hier(p):
-        if p.get("title_id") == 518:
-            return {"title": {"key": "d_munster", "tier": 3, "de_jure_parent_id": 450}}
-        if p.get("title_id") == 450:
-            return {"title": {"key": "k_ireland", "tier": 4, "sub_titles": [
-                {"title_id": 518, "key": "d_munster", "tier": 3, "holder_id": MUNSTER},
-                {"title_id": 473, "key": "d_ulster", "tier": 3, "holder_id": MUNSTER},
-                {"title_id": 505, "key": "d_leinster", "tier": 3, "holder_id": 0},
-                {"title_id": 490, "key": "d_meath", "tier": 3, "holder_id": 0}]}}
-        return {}
-
-    def prog(p):
-        return {"held": leinster_held, "total": 3} if p["title_id"] == 505 else {"held": 0, "total": 3}
-    return Gw({"query_title_hierarchy": hier, "query_dejure_progress": prog})
-
-
-def _b_forecast(gw):
-    import partition_forecast as PF
-    shares = run(R.tier_shares_for(gw, {"id": MUNSTER, "ruler_tier": 3},
-                                   ["confederate_partition_succession_law", "male_preference_law"], SIM_1089))
-    kids = [{"id": BRIAN, "alive": True, "is_female": False, "traits": []},
-            {"id": 71992, "alive": True, "is_female": False, "traits": []},
-            {"id": 64065, "alive": True, "is_female": False, "traits": []}]
-    return shares, PF.forecast_from_reads(ruler={"ruler_tier": 3}, law_names=[
-        "confederate_partition_succession_law", "male_preference_law"], children=kids, sim=SIM_1089,
-        primary_heir_id=BRIAN, tier_shares=shares)
-
-
-def test_B_a_dukes_younger_sons_take_his_held_and_created_duchies():
-    """A seated game, 1081, and a live read of the 1089 save: 71992 'takes []', 64065 'no county left'; the game: d_ulster and a created d_leinster."""
-    shares, fc = _b_forecast(_b_gw())
-    assert [s["title"] for s in shares] == ["d_ulster", "d_leinster"] and shares[1]["created"] is True
-    ys = {s["id"]: s for s in fc["younger_shares"]}
-    assert set(ys) == {71992, 64065} and all(s["fate"] == "leaves_realm" for s in ys.values())
-    assert ys[64065]["takes"] == ["d_leinster"] and not fc["excluded_children"]
-
-
-def test_B_CONTROL_a_duchy_below_the_creation_bar_is_no_share():
-    shares, fc = _b_forecast(_b_gw(leinster_held=1))
-    assert [s["title"] for s in shares] == ["d_ulster"]
-    assert [e["id"] for e in fc["excluded_children"]] == [64065]
-
-
 def test_D_the_activity_is_named_and_its_refusal_is_its_own_class():
     import activities as A
     a = A.in_activity(["IN_ACTIVITY", "IN_T_2"])
@@ -491,7 +428,7 @@ def test_F_nobody_who_can_vassalize_is_said():
 
     async def no_one(gw, me):
         TH._LAST[me] = {}
-        return {"attackers": [{"id": 5, "can_declare": []}], "you": {"strength": 800}}
+        return {"attackers": [{"id": 5, "tier": 2, "can_declare": []}], "you": {"strength": 800, "tier": 3, "counties_in_realm": 4}}
     import pytest as _p
     mp = _p.MonkeyPatch()
     mp.setattr(TH, "read", no_one)
@@ -499,21 +436,22 @@ def test_F_nobody_who_can_vassalize_is_said():
         row = run(news.threat_rows(Gw({}), {"actor_id": MUNSTER, "date": "1066.09.15"}, "observe"))
     finally:
         mp.undo()
-    assert row == {"attackers": "none", "neighbours_read": 1}
+    assert row == {"attackers": "none", "neighbours_read": 1, "not_covered": TH.NOT_COVERED}
 
 
 def test_F_a_vassal_who_joined_by_the_ais_offer_is_named():
     prev = {"actor_id": MUNSTER, "realm_counties": 6, "ai_vassal_offers_sent": [{"count": 2, "last": "1069.11.01"}]}
     snap = {"actor_id": MUNSTER, "realm_counties": 7, "ai_vassal_offers_sent": [{"count": 3, "last": "1070.02.20"}]}
-    row = news.vassals_joined(prev, snap, {})
-    assert row["cause"] == "your_ai_offered_vassalage" and "1 offer(s)" in row["how"]
+    row = news.realm_grew(prev, snap, {})
+    assert "1 offer(s)" in row["offers_sent"] and "not read" in row["offers_sent"] and "how" not in row
     snap2 = dict(snap, ai_vassal_offers_sent=prev["ai_vassal_offers_sent"])
-    assert "cause_unread" in news.vassals_joined(prev, snap2, {})
+    row = news.realm_grew(prev, snap2, {})
+    assert row["not_read"].startswith("how:") and "offers_sent" not in row
     won = {"wars_ended": [{"outcome": "attacker_victory", "my_side": "attacker"}]}
-    assert news.vassals_joined(prev, snap, won) is None
+    assert news.realm_grew(prev, snap, won) is None
 
 
-def test_E_a_dukes_ducal_conquest_row_has_its_county():
+def test_E_a_dukes_ducal_conquest_row_has_its_duchy():
     """A recorded read: cbs gave Munster (a duke) ducal_conquest_cb with cb_title_id 0; the rule reads
     the realm's counties and the duchy's holder, not the attacker's tier."""
     ct = {"duchies": [{"duchy_id": 505, "duchy_key": "d_leinster", "partially_held": True, "held_by_ruler_count": 1,
@@ -521,7 +459,7 @@ def test_E_a_dukes_ducal_conquest_row_has_its_county():
                                                "holder_top_liege_id": 37111, "adjacent": True}]}]}
     gw = Gw({"query_conquest_targets": ct, "query_title_hierarchy": {"title": {"holder_id": 0}}})
     tr = run(R.title_rows(gw, MUNSTER, 37111, "ducal_conquest_cb"))
-    assert tr["titles"] == [{"title": "c_leinster", "cb_title_id": 508, "duchy": "d_leinster"}]
+    assert tr["titles"] == [{"title": "d_leinster", "cb_title_id": 505, "his_counties": ["c_leinster"]}]
 
 
 def _snap(actor, date):

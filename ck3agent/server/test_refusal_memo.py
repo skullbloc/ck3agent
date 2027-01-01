@@ -203,3 +203,15 @@ def test_a_repeat_of_a_reply_without_a_sent_field_adds_none(world, monkeypatch):
     again = _run(fn(**ARGS))
     assert "sent" not in (again.get("result") or {})
     assert again["repeat_of"]["earlier"] == {"token": None, "sent": "not_stated"}
+
+
+def test_a_refusal_after_a_pending_write_of_the_same_moment_is_not_remembered():
+    """The pending write can land later in that moment, and with it what the game checked."""
+    m, now = refusal_memo.Memo(), {"tick": 7, "date": "1070.08.26"}
+    no = {"verdict": "rejected", "blocked": {"class": "target_state"}}
+    m.note(("do", 1), {"verdict": "pending", "ok": True}, now)
+    m.note(("do", 2), no, now)
+    assert m.repeat_reply(("do", 2), now) is None
+    later = {"tick": 8, "date": "1070.08.27"}
+    m.note(("do", 2), no, later)
+    assert m.repeat_reply(("do", 2), later)["repeat_of"]

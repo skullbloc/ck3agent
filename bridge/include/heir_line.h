@@ -30,11 +30,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace bridge::heir_line {
 
-// EffSuccRule::gender values (partition_heirs.h)
+// EffSuccRule::gender values (partition_share.h Gender)
 enum Gender : uint8_t { MALE_ONLY = 0, MALE_PREFERENCE = 1, EQUAL = 2, FEMALE_PREFERENCE = 3,
                         FEMALE_ONLY = 4, UNSET = 5 };
 
@@ -43,7 +44,7 @@ struct Child {
     bool alive = false;
     bool female = false;
     int age = 0;          // years; ordering only
-    bool barred = false;  // an inheritance_blocker trait
+    bool barred = false;  // does_not_inherit
 };
 
 struct Result {
@@ -53,6 +54,30 @@ struct Result {
     std::vector<uint32_t> missing;   // admitted children the cache does not hold
     std::vector<uint32_t> admitted;  // the admitted children, eldest first
 };
+
+// Which of the holder's living children the game leaves out of a line it rebuilds. The 1098.10.10 save, titles with a law of
+// inheritance: no line rebuilt since has one of them, and each was put first or added by this rule before.
+struct Bars {
+    bool trait = false;          // an inheritance_blocker trait
+    bool realm_priest = false;   // the realm priest of his liege or host
+    bool no_house = false;       // of no house (lowborn): 14 left out, none in a line
+    bool company = false;        // rules a mercenary company: 15 left out, none in a line
+    bool outside_nomads = false; // out_of_a_nomads_county below
+    bool landed = false;         // rules land, asked of a camp's title only: 6 left out, 2 in a line that may be older
+};
+inline bool does_not_inherit(const Bars& b, bool title_is_a_camp) {
+    return b.trait || b.realm_priest || b.no_house || b.company || b.outside_nomads || (title_is_a_camp && b.landed);
+}
+
+// A nomad's county (his camp's title is one too) goes only to a nomad ruler or to somebody of a nomad's court, whatever his
+// place in the line of the realm: a guest, an adventurer and his courtiers, a settled ruler and his have none there. The
+// 1099.11.12 save, lines of a nomad's duchy and higher beside those of his counties: 355 times a nomad or somebody of his
+// court stands in both, 172 times another in the first alone and once in both. A son who had left for a life of adventure was put
+// before his sister in three counties by this rule before. One the game's own line holds is not asked.
+inline bool out_of_a_nomads_county(const std::string& his_government, bool is_guest, const std::string& his_lords_government) {
+    if (!his_government.empty()) return his_government != "nomad_government";
+    return is_guest || (!his_lords_government.empty() && his_lords_government != "nomad_government");
+}
 
 // The admitted children, eldest first (stable among equal ages: the family array's order).
 inline std::vector<uint32_t> admitted_children(const std::vector<Child>& kids, uint8_t gender) {

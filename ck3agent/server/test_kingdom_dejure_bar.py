@@ -1,7 +1,7 @@
 """Small follow-ups to the seat toolset.
 
-The kingdom de jure bar is the game's rule (at least half), not the bridge's old 51%; the server's
-readings and the bridge's gate (bridge/include/dejure_bar.h, built and ctest-run, not proven live) read one table.
+The kingdom de jure bar is the game's rule (more than half), not the bridge's old 51%; the server's
+readings and the bridge's gate (bridge/include/dejure_bar.h) read one table.
 """
 import re
 from pathlib import Path
@@ -24,8 +24,10 @@ def test_2_a_kingdom_needs_half_its_counties_not_51_percent():
     assert R.mint_dejure_shortfall("k_x", 23, 46) == {"held": 23, "need": 24, "total": 46}
     # the empire row is unchanged: more than 80%
     assert R.dejure_need(117, 5) == 94 and R.dejure_need(100, 5) == 81
-    # a tier with no game text (a hegemony), or one the key does not name, keeps the bridge's 51%
-    assert R.dejure_need(100, 6) == 51 and R.dejure_need(100) == 51
+    # a hegemony as an empire (the same script value); a rank the key does not name is unknown, no stand-in
+    assert R.dejure_need(100, 6) == 81 and R.dejure_need(100) is None
+    assert R._parse_dejure_counts("de_jure_control_3_of_9_counties", "x_x")["need"] == R.DEJURE_NEED_UNKNOWN
+    assert R._parse_dejure_counts("de_jure_control_3_of_9_counties", "h_x")["need"] == 8
 
 
 def test_2_the_rule_text_says_the_games_rule_and_no_51_percent_for_a_kingdom():
@@ -43,9 +45,11 @@ def test_2_the_server_mirrors_the_bridge_header():
     assert "held * CREATE_TITLE_DEJURE_HALF_DEN <= total * CREATE_TITLE_DEJURE_HALF_NUM" in src   # More than
     assert R.GAME_DEJURE_SHARE[c("CREATE_TITLE_DEJURE_EMPIRE_TIER")] == (
         True, c("CREATE_TITLE_DEJURE_EMPIRE_NUM"), c("CREATE_TITLE_DEJURE_EMPIRE_DEN"))
-    assert c("CREATE_TITLE_DEJURE_OTHER_PCT") == round(R.MINT_DEJURE_MIN_FRAC * 100)
     gate = (ROOT / "bridge" / "src" / "intent_dispatch.cpp").read_text(encoding="utf-8")
-    assert "bridge::dejure_bar::short_of(tgt_tier, held, total)" in gate
+    # The game's verdict where it counted the land, the base share where that is not certain
+    assert "game_judged = create_title_land_judged();" in gate
+    assert "bridge::dejure_bar::refuses(game_judged, tgt_tier, held, total)" in gate
+    assert "return !game_judged && short_of(tier, held, total);" in src
     assert "CREATE_TITLE_DEJURE_MIN_FRAC" not in gate
 
 
@@ -58,7 +62,7 @@ def test_2_the_bridge_test_rows_agree_with_the_server():
     graded = 0
     for what, tier, held, total, short, _ in rows:
         tier, held, total = int(tier), int(held), int(total)
-        if tier < R.MINT_DEJURE_MIN_TIER or total == 0:
+        if tier < R.MINT_DEJURE_MIN_TIER or total == 0 or R.dejure_need(total, tier) is None:
             continue
         assert (held < R.dejure_need(total, tier)) == (short == "true"), what
         graded += 1
@@ -70,33 +74,33 @@ def test_2_the_bridge_test_rows_agree_with_the_server():
 import cb_labels as CBL  # noqa: E402
 import declare_gates as DG  # noqa: E402
 
-GAME = Path.home() / ".local/share/Steam/steamapps/common/Crusader Kings III/game"
+GAME = Path(__import__("os").environ["CK3_GAME_DIR"])
 RELIGIOUS = GAME / "common" / "casus_belli_types" / "00_religious_war.txt"
 
 
 def test_3a_minor_religious_war_has_a_title_rule_and_an_outcome_row():
-    scope, grants, requires, source = CBL.LABELS["minor_religious_war"]
-    assert scope == "county" and "00_religious_war.txt" in source
-    assert any("hostile" in r for r in requires) and any("100 piety" in r for r in requires)
+    scope, grants, requires = CBL.LABELS["minor_religious_war"]
+    assert scope == "county" and grants
+    assert any("hostile" in r for r in requires) and any("piety, shown before you declare" in r for r in requires)
     o = CBL.relabel({"cb": "minor_religious_war", "scope": "faith_counties", "grants": "x"})
     assert o["scope"] == "county" and o["bridge_label"]["scope"] == "faith_counties"
     row = R.PEACE_PRICE["minor_religious_war"]
     assert row["gold_years"] == 2 and row["file"] == "00_religious_war.txt"
-    p = R.peace_prices("minor_religious_war", "attacker", 10.0, ["we_win", "white_peace", "we_yield"])
-    assert p["we_yield"]["gold"] == -240.0 and "x2" not in p["we_yield"]["gold_basis"], p["we_yield"]
+    p = R.peace_prices("minor_religious_war", "attacker", ["we_win", "white_peace", "we_yield"])
+    assert p["we_yield"]["gold"] == R.GOLD_NOT_READ and "x2" in p["we_yield"]["gold_basis"], p["we_yield"]
     assert "50 piety" in p["white_peace"]["you"] and p["white_peace"]["gold"] == 0
     assert p["we_yield"]["prestige"] == 0 and p["white_peace"]["prestige"] == 0
-    assert "unknown" not in str(R.loss_price("minor_religious_war", 10.0))
+    assert "unknown" not in str(R.loss_price("minor_religious_war"))
 
 
 def test_3a_CONTROL_a_casus_belli_without_rows_still_reads_unknown():
-    p = R.peace_prices("major_religious_war", "attacker", 10.0, ["we_yield"])
+    p = R.peace_prices("major_religious_war", "attacker", ["we_yield"])
     assert p["we_yield"]["price"] == "unknown"
 
 
 def test_3a_the_bridge_table_carries_the_same_words():
     src = (ROOT / "bridge" / "src" / "query_handlers.cpp").read_text(encoding="utf-8")
-    scope, grants, _r, _s = CBL.LABELS["minor_religious_war"]
+    scope, grants, _r = CBL.LABELS["minor_religious_war"]
     m = re.search(r'\{"minor_religious_war",\s*"([^"]*)",\s*"([^"]*)"\}', src)
     assert m and (m.group(1), m.group(2)) == (scope, grants)
 
@@ -105,12 +109,17 @@ def test_3a_the_bridge_table_carries_the_same_words():
 def test_3a_the_rows_are_the_files():
     t = RELIGIOUS.read_text(encoding="utf-8-sig")
     body = t[t.index("minor_religious_war = {"):t.index("\nreligious_war = {")]
-    assert re.search(r"valid_to_start = \{\s*scope:target = \{\s*tier = tier_county", body)
+    assert "\n\ttarget_title_tier = county\n" in body and re.search(r"valid_to_start = \{\s*scope:target = \{\s*is_landless_type_title = no", body)
     assert "target_titles = neighbor_land_or_water" in body
-    assert "value >= religious_cb_enabled_hostility_level" in body
+    assert "is_valid_religious_war_target_trigger = { TARGET = scope:defender }" in body
+    trig = "".join(f.read_text(encoding="utf-8-sig") for f in sorted((GAME / "common/scripted_triggers").glob("*religio*.txt")))
+    rule = trig[trig.index("\nis_valid_religious_war_target_trigger = {"):].split("\n}")[0]
+    assert "is_hostile_enough_for_holy_war_trigger" in rule
+    hostile = trig[trig.index("\nis_hostile_enough_for_holy_war_trigger = {"):].split("\n}")[0]
+    assert "value >= religious_cb_enabled_hostility_level" in hostile
     assert re.search(r"piety = \{\s*add = \{\s*value = 100", body)
     defeat = body[body.index("on_defeat = {"):body.index("on_primary_attacker_death")]
-    assert re.search(r"pay_short_term_income = \{\s*years = 2", defeat)
+    assert re.search(r"pay_short_term_gold_reparations_effect = \{\s*GOLD_VALUE = 2\b", defeat)
     assert "add_prestige" not in body                    # no prestige on any ending
     white = body[body.index("on_white_peace = {"):body.index("on_defeat_desc")]
     assert "add_piety = religious_cb_piety_white_peace" in white
@@ -306,9 +315,9 @@ def _maa_env(currency):
 def test_4_every_listed_price_says_before_modifiers():
     for cur, price in (("prestige", 90.0), ("gold", 45.0)):
         env = _maa_env(cur)
-        rows = env["result"].get("available") or env["result"].get("unavailable")
+        rows = env["result"].get("unchecked") or env["result"].get("unavailable")
         assert rows[0]["label"] == f"light_footmen (recruit {price} {cur} before modifiers)", rows[0]["label"]
-    assert "men_at_arms_recruitment_cost" in R.MAA_PRICE_BEFORE_MODIFIERS
+    assert "not read" in R.MAA_PRICE_BEFORE_MODIFIERS
     assert "bellicose" in R.MAA_PRICE_BEFORE_MODIFIERS
 
 
@@ -326,7 +335,10 @@ def test_4_the_81_of_90_is_a_bellicose_culture():
     assert "buy_cost = { gold = skirmisher_recruitment_cost }" in lf[:lf.index("\n}")]
     sv = (GAME / "common/script_values/00_men_at_arms_values.txt").read_text(encoding="utf-8-sig")
     base = float(re.search(r"^@skirmisher_recruitment_cost = ([0-9.]+)", sv, re.M).group(1))
-    assert base * 2 == 90.0 and round(base * 2 * (1 + m), 2) == 81.0
+    d = (GAME / "common/defines/00_defines.txt").read_text(encoding="utf-8-sig")
+    twice = float(re.search(r"MAA_PRESTIGE_BUY_COST_MULT = ([0-9.]+)", d).group(1))
+    # the listed price is before the culture's discount and the charge after it, as 90 and 81 were
+    assert base > 0 and twice == 2 and round(1 + m, 2) == round(81 / 90, 2)
 
 
 # ── The listing with the army switches on ─────────────────────────────────────────────────────
@@ -338,12 +350,14 @@ import sys  # noqa: E402
 import army_orders as AO  # noqa: E402
 
 #: The default listing's caps (test_map_digest_and_turn_one_notes, test_decision_veto): the listing a counted seat receives, both switches off.
-DEFAULT_CAPS = (31_049, 36_298)
+DEFAULT_CAPS = (31_513, 36_685)   # player parity (31,431 / 36,603) + the stress clause (+82 / +82), measured
 #: The cap for a listing with an army switch on. The default caps are measured ceilings of the
 #: listing every counted seat is sent (no arm turns a switch on); a switched build adds do's army sentence and
 #: its args row (~250 B), which do not fit under them without cutting the default text. So the switched listings
 #: get their own ceiling, the largest measured (both on: 31,350 / 36,528) plus 50 B, and each is checked here.
-SWITCHED_CAPS = (31_400, 36_578)
+#: Both moved for inspect's truces and health subjects (31,049 / 36,298 and 31,400 / 36,578 before): the default
+#: caps to the measured default listing, the switched ones to the measured both-on listing (31,645 / 36,841) plus 50 B.
+SWITCHED_CAPS = (31_880, 37_058)   # player parity + stress clause: measured both-on 31,830 / 37,008, plus 50 B
 
 _LISTING = r"""
 import asyncio, json, sys
@@ -384,8 +398,7 @@ def test_5_the_switched_listings_mark_raid_and_fit_their_cap():
         else:
             assert not any(a.startswith("raid") for a in acts), got["row"]
         assert ("hold" in acts) == (name != "orders"), got["row"]
-    # the env-on sizes as measured at the change's tip (31,266 B with CK3_BRIDGE_ARMY_ORDERS=1)
-    assert sizes["orders"][0] > DEFAULT_CAPS[0] and sizes["orders"][0] <= SWITCHED_CAPS[0], sizes
+    assert sizes["default"][0] < sizes["orders"][0] <= SWITCHED_CAPS[0], sizes
 
 
 def test_5_CONTROL_the_dispatch_still_takes_raid():

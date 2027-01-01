@@ -16,9 +16,8 @@ fields from the file on disk:
 GUID digits lowercase without dashes, then the age as 8 hex digits, so a
 Python reading and a bridge log line can be compared as strings.
 
-Not wired into ``cmd_setup``/``cmd_doctor`` yet: that is the Windows
-installer's phase. Nothing here hashes the file (``hashlib`` does that in one
-line for the fallback key).
+``install.ps1`` and ``ck3agent doctor`` on Windows use it. Nothing here hashes
+the file (``hashlib`` does that in one line for the fallback key).
 """
 from __future__ import annotations
 

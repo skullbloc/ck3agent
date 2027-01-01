@@ -24,7 +24,21 @@ int main() {
     CHECK(std::strcmp(title_history::type_name(2), "conquest_claim") == 0);
     CHECK(std::strcmp(title_history::type_name(4), "inheritance") == 0);
     CHECK(std::strcmp(title_history::type_name(10), "revoked") == 0);
-    CHECK(std::strcmp(title_history::type_name(5), "unknown") == 0);
+    // 4: the words of the save's own history beside the numbers read for the same entries
+    CHECK(std::strcmp(title_history::type_name(1), "conquest_holy_war") == 0);
+    CHECK(std::strcmp(title_history::type_name(5), "abdication") == 0);
+    CHECK(std::strcmp(title_history::type_name(9), "granted") == 0);
+#ifdef CK3_TARGET_1_21_2
+    const int term_end = 1;
+    CHECK(std::strcmp(title_history::type_name(19), "term_end") == 0);
+#else
+    const int term_end = 0;
+#endif
+    CHECK(std::strcmp(title_history::type_name(19 + term_end), "appointment") == 0);
+    CHECK(std::strcmp(title_history::type_name(20 + term_end), "appointment_succession") == 0);
+    CHECK(std::strcmp(title_history::type_name(21 + term_end), "migration") == 0);
+    CHECK(std::strcmp(title_history::type_name(11), "unknown") == 0);   // not seen: never a guess
+    CHECK(std::strcmp(title_history::type_name(24), "unknown") == 0);
     std::printf("test_title_history: %s (%d failed)\n", fails ? "FAIL" : "ok", fails);
     return fails ? 1 : 0;
 }

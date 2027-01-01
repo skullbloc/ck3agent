@@ -153,7 +153,7 @@ std::unordered_map<uint32_t, uintptr_t> build_image(const std::vector<std::pair<
         cursor += 0x1000;
         poke<uint32_t>(c + ck3::character::ID, id);
         if (key && *key) poke_sso_string(c + ck3::character::FIRST_NAME, key);
-        // OVERRIDE_FLAG / OVERRIDE_NAME zero: the first name is the one in use.
+        // OVERRIDE_NAME_LEN / OVERRIDE_NAME zero: the first name is the one in use.
         // DEATH_DATE zero: alive (name_resolve_input_is_safe's liveness test).
         poke<uintptr_t>(g_image + kTableOff + ck3::hash_map::ENTRY_HEADER_SIZE
                             + static_cast<uintptr_t>(id) * ck3::hash_map::ENTRY_STRIDE,
@@ -171,6 +171,7 @@ std::unordered_map<uint32_t, uintptr_t> build_image(const std::vector<std::pair<
 std::map<uint32_t, std::string> g_localized = {
     {13902, "\xC3\x86thelred"},   // Æthelred, key E_thelred (the live case)
     {12145, "Boris"},
+    {13902 | 0x04000000, "Mauger"},   // the fifth to hold 13902's slot
 };
 std::vector<uint32_t> g_resolver_asked;
 
@@ -282,6 +283,19 @@ void test_unresolvable_stays_pending(uintptr_t c) {
     check(asked_count(30853) == 2, "tick 2 asked again: the read re-queued the id");
 }
 
+// [3b] The dead: the game no longer names them, so the key stands alone and nobody is told to ask again.
+void test_the_dead_are_not_pending(uintptr_t c) {
+    std::cout << "[3b] a dead character without a cached name: his key, and not pending\n";
+    poke<uintptr_t>(c + ck3::character::DEATH_DATE, 1);
+    std::string j = name_json(c);
+    check(!has(j, "\"name\":") && has(j, "\"name_key\":\"Bj_rn\"") && !has(j, "name_pending"), "emit_char_name: the key alone (" + j + ")");
+    ResponseBuilder r;
+    r.begin_object(); emit_char_name_as(r, "holder_name", "holder_name_key", c); r.end_object();
+    const std::string k = r.take();
+    check(k == "{\"holder_name_key\":\"Bj_rn\"}", "emit_char_name_as: the key under a name of its own (" + k + ")");
+    poke<uintptr_t>(c + ck3::character::DEATH_DATE, 0);
+}
+
 // [4] No key readable at all (zeroed string): the third state — no name, no
 // key, NOT pending. Distinct from "the game has not looked yet".
 void test_unreadable_key_is_not_pending(uintptr_t c) {
@@ -312,14 +326,31 @@ void test_hook_row_reads_the_cache() {
     std::cout << "[6] a hook row's empty recorded name is filled from the cache\n";
     check(recorded_or_cached_name("", 13902) == "\xC3\x86thelred",
           "recorded_or_cached_name(\"\", 13902): the cached name");
-    check(recorded_or_cached_name("", 13902 | 0x01000000) == "\xC3\x86thelred",
-          "recorded_or_cached_name: a packed ref is masked to its 24-bit id");
+    check(recorded_or_cached_name("", 13902 | 0x01000000).empty(),
+          "recorded_or_cached_name: another holder of the same slot is not him");
     check(recorded_or_cached_name("Ivar", 13902) == "Ivar",
           "recorded_or_cached_name: a recorded name stands");
     check(recorded_or_cached_name("", 0).empty() && recorded_or_cached_name("", 0xFFFFFFFF).empty(),
           "recorded_or_cached_name: no character, no name");
     check(recorded_or_cached_name(nullptr, 30853).empty(),
           "recorded_or_cached_name: an unresolved id stays empty (queued, not invented)");
+}
+
+// [7] The game gives a dead character's slot to a newborn: the same 24-bit id,
+// the next generation in the high byte. The name of the dead must not answer
+// for him, on any reader, and his own must (in a recorded century's save the
+// character 53466 | 4<<24 was "Aymeric" to the bridge and Mauger to the game).
+void test_a_reused_slot_has_its_own_name(uintptr_t c) {
+    std::cout << "[7] a slot given to another: the dead man's name does not stick\n";
+    check(ad_read_char_name(c) == "\xC3\x86thelred", "before: the slot is \xC3\x86thelred's");
+    poke<uint32_t>(c + ck3::character::ID, 13902 | 0x04000000);
+    poke_sso_string(c + ck3::character::FIRST_NAME, "Mauger");
+    std::string j = name_json(c);
+    check(!has(j, "thelred") && has(j, "\"name_pending\":true") && has(j, "\"name_key\":\"Mauger\""),
+          "first read of the newborn: pending, not the dead man's name (" + j + ")");
+    populate_name_cache();
+    check(ad_read_char_name(c) == "Mauger", "after a tick: his own name (" + ad_read_char_name(c) + ")");
+    check(recorded_or_cached_name("", 13902) == "\xC3\x86thelred", "an old row about the dead still names the dead");
 }
 
 int main() {
@@ -340,9 +371,11 @@ int main() {
     test_first_read_is_pending_not_the_key(chars[13902]);
     test_tick_resolves_the_queued_id(chars[13902]);
     test_unresolvable_stays_pending(chars[30853]);
+    test_the_dead_are_not_pending(chars[30853]);
     test_unreadable_key_is_not_pending(chars[40001]);
     test_bad_pointer_is_silent();
     test_hook_row_reads_the_cache();
+    test_a_reused_slot_has_its_own_name(chars[13902]);
 
     set_character_name_resolver(nullptr);
 

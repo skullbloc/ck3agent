@@ -103,7 +103,7 @@ def test_a_REFUSED_claim_is_RECORDED_not_assumed(monkeypatch):
 def test_a_claim_that_cannot_even_be_SENT_is_recorded(monkeypatch):
     c, st, sent = _bind(monkeypatch, "30853", raises=ConnectionError("no socket"))
     assert st.prebind["ok"] is False
-    assert "no socket" in str(st.prebind["reason"])
+    assert st.prebind["reason"] == "send_failed:ConnectionError"      # the kind of the fault; its words go to the log
 
 
 def test_a_MALFORMED_declaration_claims_nothing(monkeypatch):

@@ -1,4 +1,4 @@
-// event_rules.h — a seat's standing answers to its own ruler's events (route E2).
+// event_rules.h — a seat's standing answers to its own ruler's events.
 //
 // The game's AI answers an AI character's event inside CoreEventQueue, in the same
 // call: AI_PICK_EVENT_OPTION returns an option index and the engine executes it at
@@ -28,7 +28,7 @@ enum class Currency : uint8_t { kGold = 0, kPrestige, kPiety };
 
 //: Limits: a seat table is small and bounded (a hook reads it under a mutex).
 inline constexpr size_t kMaxSeated = 8;          // characters with a table
-inline constexpr size_t kMaxRulesPerChar = 32;   // rules per character
+inline constexpr size_t kMaxRulesPerChar = 128;   // rules per character
 inline constexpr size_t kPickRingCap = 64;       // recorded picks kept (all seated characters)
 inline constexpr int kMaxOptions = 32;           // an event with more options is not read
 inline constexpr int64_t kFp = 100000;           // the game's fixed point (gold, prestige, piety)
@@ -61,11 +61,12 @@ inline bool event_key_ok(std::string_view k) {
         if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.')) return false;
     return true;
 }
-//: An option key: the loc key spelling ([A-Za-z0-9_.]), at most 64.
+//: An option key: the loc key spelling ([A-Za-z0-9_.-]: the game has `coronation_events.1004.opt-out`), at most 64.
 inline bool option_key_ok(std::string_view k) {
     if (k.empty() || k.size() > 64) return false;
     for (char c : k)
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.'))
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+              c == '-'))
             return false;
     return true;
 }

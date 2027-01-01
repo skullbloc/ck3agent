@@ -5,9 +5,9 @@ type: software
 authors:
   - family-names: Stebbins
     given-names: Harrison
-version: 2026.12.12
+version: 2026.12.13
 # stamped at release; must match the release date
-date-released: "2026-11-27"
+date-released: "2027-01-01"
 license: Apache-2.0
 repository-code: "https://github.com/skullbloc/ck3agent"
 url: "https://github.com/skullbloc/ck3agent"
@@ -19,7 +19,7 @@ keywords:
   - agents
 abstract: >-
   ck3agent hooks Crusader Kings III's AI subsystem with an in-process bridge
-  (LD_PRELOAD shared library) and exposes game state and steering through a
+  (a shared library) and exposes game state and steering through a
   Model Context Protocol server, so a language model can replace the game's
   strategic decision-making while the native AI executes. Released as a
-  research tool with a Linux bridge pinned to one game build.
+  research tool for Linux and Windows, pinned to one game version.

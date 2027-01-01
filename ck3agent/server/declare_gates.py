@@ -13,12 +13,15 @@ news say the same as the refusal.
 The conditions, each from a read the code has:
   in_debt            query_character gold < 0 (the game refuses a declaration while in
                      debt; the bridge's pre_validate_war checks it as not_in_debt)
-  prestige / piety   the casus belli's declaration cost against what the ruler holds,
-                     for a casus belli in CB_COST_TABLE (the game's own script values:
-                     claim_cb); any other casus belli's cost is the bridge's family
-                     estimate, shown in `checked` and never a refusal
+  prestige / piety   the casus belli's declaration cost against what the ruler holds: a
+                     refusal only from the price the game itself worked out, or for a price
+                     above 0 when he holds less than 0. The price worked out here for claim_cb
+                     (CB_COST_TABLE; some of the game's multipliers are not read) and the
+                     bridge's family estimate are shown in `checked` and never a refusal
   truce              the cbs read's target_state.in_truce, laid over by truces.py (the
                      ruler's relation slots, with the truce's end)
+  alliance           the cbs read's target_state.in_alliance: the bridge's declare_war sends no
+                     war on an ally, with a title or without (this toolkit's limit)
   armies_raised      query_armies: an army of the ruler's with men in it (a refusal, the
                      game's declare_war_interaction refusing raised armies for every government
                      but a nomad's, as its own check refused the declarations sent with them)
@@ -27,18 +30,20 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+import reopened
+from ai_terms import BORDER_CBS, PLAYED_CBS, PLAYER_TERM_CBS
+
 #: The game's claim_cb declaration cost in prestige, by the tier of the claimed title
 #: (common/script_values/99_casus_belli_values.txt, claim_cb_prestige_cost: 100 a county,
-#: 200 a duchy, 400 a kingdom, 800 an empire; a pressed claim 25% less). The game then
+#: 200 a duchy, 400 a kingdom, 800 an empire, 1600 a hegemony; a pressed claim 25% less). The game then
 #: multiplies it (culture innovations, a child on either side, same dynasty, gender
-#: doctrine); the base is the least it can be before those. The bridge's cbs row says 0
-#: for claim_cb (query_handlers.cpp cb_cost_for: "free to declare"), which the game's
-#: file contradicts. test_declare_war_cost_gates reads this table against the file in the install.
+#: doctrine); a discount (a child, a ruler of your dynasty) goes under the base. The bridge's cbs row has
+#: no price (null). test_declare_war_cost_gates reads this table against the file in the install.
 CB_COST_TABLE: dict = {
     "claim_cb": {"currency": "prestige",
-                 "by_tier": {"county": 100, "duchy": 200, "kingdom": 400, "empire": 800},
+                 "by_tier": {"county": 100, "duchy": 200, "kingdom": 400, "empire": 800, "hegemony": 1600},
                  "pressed_factor": 0.75,
-                 "source": "the game's claim_cb_prestige_cost (99_casus_belli_values.txt), before its multipliers"},
+                 "source": "the price of a claim war as its window shows it, before what raises or lowers it"},
 }
 
 #: (1078.09.15: ducal_conquest_cb against 68530 refused twice "the game
@@ -48,8 +53,7 @@ CB_COST_TABLE: dict = {
 #: below: a ruler with prestige below 0 cannot pay any of it. Only that is a refusal.
 CB_POSITIVE_COST: dict = {
     "ducal_conquest_cb": {"currency": "prestige", "base": 50,
-                          "source": ("the game's ducal_conquest_cb cost (00_conquest.txt): 50 prestige "
-                                     "for a count, 100 above, times multipliers that can lower it")},
+                          "source": "a price in prestige, which the war's window shows before you declare"},
 }
 
 _TIER_OF_PREFIX = {"b_": "barony", "c_": "county", "d_": "duchy", "k_": "kingdom", "e_": "empire",
@@ -79,12 +83,9 @@ CLAIM_COST_FACTORS = (
 CLAIM_COST_UNREAD = ("culture innovations (chronicle_writing, land_grants, rightful_ownership: -10% "
                      "each)", "your legitimacy level (x0.15 to x2.5 by level and tier)",
                      "the Bellum Justum perk and dynasty perks", "a gender doctrine when the defender "
-                     "shares your faith and is of the other sex (x0.75 or x1.25)")
-#: Measured beside it: three claim wars on larger realms moved prestige by 335, 371 and
-#: 472 in the declaring step; the formula gives 125-156 for those targets, and the game refuses a
-#: declaration it cannot pay, so the rest of those steps' drops is not this price (cause unread).
-CLAIM_COST_MEASURED_ABOVE = ("in the step that declares a claim war on a larger realm, prestige can fall by several "
-                             "times this price from causes not read")
+                     "shares your faith and is of the other sex (x0.75 or x1.25)",
+                     "a republic as the target (x1.5)", "a tribal ruler's half price",
+                     "a struggle, a relation of your houses, and the sides of Guelphs and Ghibellines")
 
 
 #: (Domnall's claim_cb priced 62.5 was refused at 78.56 held
@@ -102,6 +103,7 @@ LEGITIMACY_CLAIM_FLAGS = {   # ruler_tier -> the claim-cost flag of levels 1..6 
     3: ("very_increased", "increased", None, "reduced", "very_reduced", "extra_reduced"),
     4: ("very_increased", "increased", "increased", None, "reduced", "very_reduced"),
     5: ("massively_increased", "very_increased", "increased", "increased", None, "reduced"),
+    6: ("massively_increased", "very_increased", "increased", "increased", None, "reduced"),
 }
 LEGITIMACY_ERA_UNREAD = "your culture's era (1-4) is not read: the price spans the eras"
 
@@ -140,8 +142,7 @@ def legitimacy_detail(legitimacy: Any, ruler_tier: Any) -> Optional[dict]:
     lf = legitimacy_factor(lg, ruler_tier)
     return {"legitimacy": round(lg, 1), "level": [min(levels), max(levels)], "x": list(lf),
             **({"next_level_at": [min(nxt), max(nxt)]} if nxt else {}),
-            "source": "common/legitimacy/00_legitimacy.txt (the flag per level and tier) and "
-                      "00_legitimacy_values.txt (the thresholds, by culture era and tier)"}
+            "source": "your legitimacy as read now"}
 
 
 def _adult(c: dict) -> Optional[bool]:
@@ -159,8 +160,8 @@ GENDER_DOCTRINE_X = {"male_dominated": {False: 0.75, True: 1.25},
 def claim_cost(tier: str, pressed: Optional[bool], attacker: Optional[dict],
                defender: Optional[dict]) -> dict:
     """claim_cb's prestige price for the attacker pressing his own claim on one title of
-    `tier`: the base (100 a county, 200 a duchy, 400 a kingdom, 800 an empire; a pressed
-    claim 25% less) times each multiplier the two rulers' reads decide; a multiplier no read
+    `tier`: the base (100 a county, 200 a duchy, 400 a kingdom, 800 an empire, 1600 a
+    hegemony; a pressed claim 25% less) times each multiplier the two rulers' reads decide; a multiplier no read
     gives is named in `unread`. `cost` is None when the base is not known."""
     row = CB_COST_TABLE["claim_cb"]
     base = row["by_tier"].get(tier)
@@ -213,7 +214,7 @@ def claim_cost(tier: str, pressed: Optional[bool], attacker: Optional[dict],
         if lx != 1.0:
             cost *= lx
             applied.append({"factor": "legitimacy", "x": lx,
-                            "why": "your legitimacy level's flag, read from the game (has_legitimacy_flag)"})
+                            "why": "your legitimacy level's flag, read from the game"})
         return {"cost": round(cost, 2), "applied": applied, "unread": unread}
     lf = legitimacy_factor(a.get("legitimacy"), a.get("ruler_tier"))
     if lf is not None:
@@ -233,6 +234,11 @@ def claim_cost(tier: str, pressed: Optional[bool], attacker: Optional[dict],
     return {"cost": round(cost, 2), "applied": applied, "unread": unread, **out}
 
 
+#: The bridge reads a casus belli's price from the game's files, and knows it only when they are those it was built for
+PRICE_UNKNOWN = ("the price of this war is not known: the game's files here have another price for it than the build this toolkit "
+                 "was made for, or could not be read. The game's war window has it, and the game charges it")
+
+
 def cost_of(opt: dict, *, title_key: Any = None, facts: Optional[dict] = None) -> dict:
     """The declaration cost of one shaped cbs option: {prestige, piety, source}. claim_cb
     from the game's formula (claim_cost) when the claimed title's tier is known (its key or
@@ -245,7 +251,11 @@ def cost_of(opt: dict, *, title_key: Any = None, facts: Optional[dict] = None) -
         return {"prestige": round(gp["prestige"], 2), "piety": round(_num(gp.get("piety")) or 0.0, 2),
                 "game": True, "source": gp.get("source") or "the game's own price",
                 "basis": GAME_PRICE_BASIS}
+    if isinstance(gp, dict) and gp.get("unknown"):       # no worked-out figure in its place: that is another build's
+        return {"prestige": None, "piety": None, "source": PRICE_UNKNOWN, "unread": PRICE_UNKNOWN}
     row = CB_COST_TABLE.get(cb)
+    if row is not None and other_claimant(opt):       # its price is another sum than your own claim's, and only the game's is read
+        return {"prestige": None, "piety": 0, "source": row["source"], "unread": "the price of a war for another's claim"}
     if row is not None:
         tier = tier_of_key(title_key) or (opt.get("scope") if opt.get("scope") in row["by_tier"] else None)
         if tier is None:
@@ -263,11 +273,11 @@ def cost_of(opt: dict, *, title_key: Any = None, facts: Optional[dict] = None) -
                 "basis": "the game's claim_cb price for THIS target: " + (
                     ", ".join(f"x{_x_words(x['x'])} {x['why']}" for x in cc["applied"]) or "no multiplier the reads decide")
                 + f" on the base {row['by_tier'][tier]:g} ({'unpressed' if f.get('pressed') is False else 'pressed: 25% less'})",
-                "unread_multipliers": cc["unread"], "measured": CLAIM_COST_MEASURED_ABOVE}
+                "unread_multipliers": cc["unread"]}
     pos = CB_POSITIVE_COST.get(cb)
     if pos is not None:
         return {pos["currency"]: pos["base"], "positive": True, "source": pos["source"],
-                "basis": f"more than 0 (base {pos['base']:g}, then the game's multipliers)"}
+                "basis": "more than 0"}
     p, q = _num(opt.get("cost_prestige")), _num(opt.get("cost_piety"))
     return {"prestige": p, "piety": q, "estimate": True,
             "source": "the bridge's base cost for this casus belli's family (the game scales it by target)"}
@@ -285,39 +295,70 @@ def _x_words(x) -> str:
 CB_PRICED_BY_GAME = ("county_struggle_cb", "fp2_border_raid", "claim_cb", "county_conquest_cb",
                      "duchy_conquest_cb", "ducal_conquest_cb", "individual_county_de_jure_cb",
                      "individual_duchy_de_jure_cb", "vassalization_cb", "make_tributary_cb",
-                     "tribal_subjugation_cb", "minor_religious_war", "religious_war", "major_religious_war")
+                     "tribal_subjugation_cb", "minor_religious_war", "religious_war", "major_religious_war",
+                     "independence_war", "tributary_independence_war")
 #: those whose cost reads the war's title (target_titles) or the claimant: priced per title
 CB_PRICE_NEEDS_TITLE = ("county_struggle_cb", "claim_cb", "individual_duchy_de_jure_cb")
+#: and of ai_terms.PLAYED_CBS, which the game prices for a played ruler (reopened.ACTS)
+PLAYED_CB_NEEDS_TITLE = ("ep3_laamp_adventurer_county_invasion", "ep3_laamp_adventurer_duchy_invasion",
+                         "ep3_laamp_adventurer_kingdom_invasion", "ep3_laamp_adventurer_empire_invasion")
 
-def game_price_of(prices: Optional[dict], cb: Any, title_id: Any) -> Optional[dict]:
-    """The game's price for one option from cb_game_prices' answer, or None."""
+
+def priced_as_played(cb: Any) -> bool:
+    return cb in PLAYED_CBS and reopened.on(reopened.ACTS)
+
+
+def price_needs_title(cb: Any) -> bool:
+    return cb in CB_PRICE_NEEDS_TITLE or cb in PLAYED_CB_NEEDS_TITLE
+
+
+def game_price_of(prices: Optional[dict], cb: Any, title_id: Any, by: int = 0) -> Optional[dict]:
+    """The game's price for one option from cb_game_prices' answer, or None; `by` the claimant when the claim is another's."""
     if not prices:
         return None
-    t = (int(title_id) if isinstance(title_id, int) and not isinstance(title_id, bool) else 0) if cb in CB_PRICE_NEEDS_TITLE else 0
-    return prices.get((cb, t))
+    t = (int(title_id) if isinstance(title_id, int) and not isinstance(title_id, bool) else 0) if price_needs_title(cb) else 0
+    p = prices.get((cb, t, by) if by else (cb, t))
+    return p if isinstance(p, dict) and "prestige" in p else None
+
+
+def other_claimant(opt: dict) -> int:
+    """The claimant of an option whose claim is not the ruler's own, else 0."""
+    return int(opt.get("claimant_id") or 0) if opt.get("claim_of_another") else 0
+
+
+def player_terms_of(prices: Optional[dict], cb: Any, title_id: Any, by: int = 0) -> Optional[list]:
+    """What the game answered, beside the price, of the conditions this casus belli asks of a player and not of a ruler
+    its AI runs: the failing ones ([] none), None when it was not asked or did not answer."""
+    t = (int(title_id) if isinstance(title_id, int) and not isinstance(title_id, bool) else 0) if price_needs_title(cb) else 0
+    p = (prices or {}).get((cb, t, by) if by else (cb, t))
+    return p.get("terms") if isinstance(p, dict) else None
 
 
 #: What a price the game computed is (the estimate 50 against a price of 125 a county)
 GAME_PRICE_BASIS = "the price the game charges when you declare, read before sending (not an estimate)"
 
-CLAIM_COST_SOURCE = ("the game's claim_cb_prestige_cost and its multipliers (99_casus_belli_values.txt), "
-                     "from both rulers' reads")
+CLAIM_COST_SOURCE = ("the price of the claim war as its window shows it, worked out from both rulers' reads")
 
+
+PLAYER_TERMS_UNREAD = ("this casus belli asks something more of a player (that his realm borders yours, for a vassalization), and "
+                       "whether it holds did not read: declare_war asks the game again before anything is sent")
+
+#: Our limit, told as ours: a player may, at a price
+NO_WAR_ON_AN_ALLY = "he is your ally: this toolkit sends no war on an ally; that limit is this toolkit's, not the game's"
 
 #: The conditions this module checks, in the order a refusal names them.
-CHECKS = ("in_debt", "armies_raised", "prestige", "piety", "truce")
+CHECKS = ("in_debt", "armies_raised", "prestige", "piety", "truce", "alliance", "player_terms")
 
 #: Ten claim declarations from 1081.09.15 to 1085.11.27 were refused
 #: by the game's can_declare_war with no words while every condition above passed; the one
 #: war-validity read of those years (1082.02.08) found an army of 1,680 men raised at peace.
 ARMIES_RAISED_FIX = ("your armies are raised: the game refuses a war declaration until they are "
-                     "disbanded. The game's AI raises and disbands your armies; no tool disbands them")
+                     "disbanded, from every ruler but a nomad. The game's AI raises and disbands your armies; this toolkit has no call that disbands them")
 #: (1081.12.12, 1090.12.12, 1091.06.26: the refusal said "no tool disbands them"
 #: with `army` listed; the seat disbanded with it and the same declaration applied): with army orders on
 ARMIES_RAISED_FIX_ON = ("your armies are raised: the game refuses a war declaration until they are "
-                        "disbanded. The game's AI raises them; do army action=disband disbands one (the game "
-                        "refuses it in hostile land or near enemies: move it home and hold it first), then "
-                        "declare again")
+                        "disbanded, from every ruler but a nomad. The game's AI raises them; do army action=disband disbands one where the "
+                        "game lets it (its answer says why not), then declare again")
 
 
 def disband_call(army_id: Any = None) -> dict:
@@ -346,6 +387,11 @@ def armies_raised(armies_reply: Any) -> Optional[dict]:
             and isinstance(a.get("troop_count"), (int, float)) and a["troop_count"] > 0]
     return {"raised": bool(rows), "armies": len(rows), "men": int(sum(a["troop_count"] for a in rows)),
             "army_ids": [a.get("army_id") for a in rows if a.get("army_id") is not None]}
+
+
+#: Beside a price worked out here that is above what the ruler holds
+PRICE_NOT_THE_GAMES = ("above what you hold as worked out here; the game's own price was not read and can be lower: "
+                       "declare_war asks the game")
 
 
 def debt_words(gold: float, inc: Any) -> str:
@@ -410,6 +456,13 @@ def failing(opt: dict, purse: Optional[dict], target_state: Optional[dict], *,
             # the bridge's family estimate is shown, never a refusal (plan_war's rows say so too)
             checked[cur] = {"cost_estimate": c, "have": round(have, 2), "gates": False}
             continue
+        if not cost.get("game") and c > 0 and 0 <= have < c:
+            # worked out here, with multipliers of the game's not read (a culture's innovations and some perks lower
+            # the price): not enough to say that he cannot pay. The declaration's own check decides
+            checked[cur] = {"cost": c, "have": round(have, 2), "ok": None, "gates": False,
+                            "unread_multipliers": cost.get("unread_multipliers") or [],
+                            "note": PRICE_NOT_THE_GAMES}
+            continue
         if cost.get("positive"):
             # the exact price is not read; a price above 0 against less than 0 always fails
             checked[cur] = {"cost_more_than": 0, "have": round(have, 2), "ok": None if have >= 0 else False}
@@ -417,7 +470,7 @@ def failing(opt: dict, purse: Optional[dict], target_state: Optional[dict], *,
                 failed.append({"condition": cur, "gate": f"insufficient_{cur}", "cost": "more than 0",
                                "have": round(have, 2), "missing": f"more than {round(-have, 2)}",
                                "cost_source": cost["source"], "cost_basis": cost["basis"],
-                               "fix": f"{cur} is {round(have, 2)}: below 0, no price of this casus belli can be paid"})
+                               "fix": f"{cur} is {round(have, 2)}: below 0, and this casus belli has a price in {cur}"})
             continue
         checked[cur] = {"cost": c, "have": round(have, 2), "ok": have >= c}
         if c > 0 and have < c:
@@ -428,7 +481,6 @@ def failing(opt: dict, purse: Optional[dict], target_state: Optional[dict], *,
                            **({"retry_in_months": mo} if mo is not None else {}),
                            "cost_source": cost["source"],
                            **({"cost_basis": cost["basis"]} if cost.get("basis") else {}),
-                           **({"measured": cost["measured"]} if cost.get("measured") else {}),
                            **({"unread_multipliers": cost["unread_multipliers"]}
                               if cost.get("unread_multipliers") else {}),
                            "fix": f"{round(c - have, 2)} {cur} short of this casus belli's cost"})
@@ -445,6 +497,13 @@ def failing(opt: dict, purse: Optional[dict], target_state: Optional[dict], *,
                 checked["truce"]["until"] = t.get("until")
             failed.append({"condition": "truce", "gate": "target_truced", "fix": _tr.fix_words(t),
                            **({"truce": t} if t else {})})
+    al = ts.get("in_alliance")
+    if isinstance(al, bool):
+        checked["alliance"] = {"in_alliance": al, "ok": not al}
+        if al:
+            failed.append({"condition": "alliance", "gate": "target_allied", "fix": NO_WAR_ON_AN_ALLY})
+    else:
+        checked["alliance"] = "unread: the casus-belli read gave no target_state.in_alliance"
     return failed, checked
 
 
@@ -452,7 +511,8 @@ def failing(opt: dict, purse: Optional[dict], target_state: Optional[dict], *,
 #: ally who joined, -110 after; the white peace of 1092.12.28 left it below every war's price to the end):
 #: what a war can cost in prestige on each outcome, beside what the ruler holds
 #: (the file's words, kept short: the row rides on every declarable option of cbs and plan_war)
-PRESTIGE_BELOW_ZERO = "below 0: the game refuses every declaration (declare_war_interaction)"
+PRESTIGE_BELOW_ZERO = ("your prestige below a war's own prestige price, so also any prestige below 0: that war cannot be declared; one "
+                       "with no prestige price is not barred by it")
 PRESTIGE_MONTHLY_UNREAD = "unread"
 #: The monthly change comes from the game's own per-character cache (query_character
 #: monthly_change, re_monthly_prestige.md); an older bridge sends none: "unread", never 0
@@ -480,10 +540,14 @@ def months_to_afford(cost: Any, have: Any, monthly: Any) -> Any:
         return "never at this rate"
     import math  # noqa: PLC0415
     return int(math.ceil(round((c - h) / m, 6)))
-ALLY_JOIN_PRESTIGE = "-75 county, -150 duchy, -350 kingdom (call_ally)"
+ALLY_JOIN_PRESTIGE = "-75 county, -150 duchy, -350 kingdom, -750 empire (call_ally); blood brother 0"
+#: A war end's amount the game works out for each war
+LOSS_SHOWN = "a loss of prestige; how much is not read here"
+#: Said of every ending, whatever its casus belli holds
+OUTCOME_NOTE = ("prestige for you at each ending, as the war's window shows it; the rest is not read here")
 _OUTCOME_PRESTIGE = {
-    "claim": ("-5 x the war's factor (unread)", "-10 x the war's factor (unread), and legitimacy"),
-    "de_jure": ("-5 x the war's factor (unread)", "-10 x the war's factor (unread)"),
+    "claim": (LOSS_SHOWN, LOSS_SHOWN),
+    "de_jure": (LOSS_SHOWN, LOSS_SHOWN),
 }
 #: What each ending costs or gives the attacker in prestige, before he pays it, from the casus belli's own block
 #: for that ending (event_prices.cb_end_prestige) when the game's files are readable; this table where they are not.
@@ -492,30 +556,22 @@ _OUTCOME_PRESTIGE = {
 #: (setup_claim_cb) and no file or read gives it, so no number stands for it. A win gives prestige experience only
 #: (the fame effect's winning attacker), not prestige. The conquest casus belli carry fixed amounts (00_conquest.txt).
 #: (win, white_peace, defeat): numbers where the file gives one, else the rule in words.
-CLAIM_FACTOR_RULE = "the war's prestige factor (unread)"
 OUTCOME_PRICE: dict = {
-    "claim_cb": {"win": 0, "white_peace": "-5 x " + CLAIM_FACTOR_RULE,
-                 "defeat": "-10 x " + CLAIM_FACTOR_RULE + ", at least -1000",
-                 "basis": ("00_claim.txt: a win is prestige experience; 5 / 10 x the war's factor; a defeat also "
-                           "costs legitimacy, the claim, gold")},
+    "claim_cb": {"win": 0, "white_peace": LOSS_SHOWN, "defeat": LOSS_SHOWN,
+                 "basis": OUTCOME_NOTE},
     "ducal_conquest_cb": {"win": 0, "white_peace": -75, "defeat": -150,
-                          "basis": ("00_conquest.txt: a win gives 75 prestige experience per title taken (not "
-                                    "prestige); a defeat also costs legitimacy and 2 years of income in gold")},
+                          "basis": OUTCOME_NOTE},
     "duchy_conquest_cb": {"win": 0, "white_peace": -75, "defeat": -350,
-                          "basis": ("00_conquest.txt: a win gives 150 prestige experience per title taken (not "
-                                    "prestige); a defeat also costs legitimacy and 3 years of income in gold")},
+                          "basis": OUTCOME_NOTE},
     #
     # a win gives prestige EXPERIENCE (add_prestige_experience), not prestige to spend
     "vassalization_cb": {"win": 0, "white_peace": -75, "defeat": -350,
-                         "basis": ("00_vassalization.txt: a win gives 150 prestige experience (not prestige); a "
-                                   "defeat also costs 3 years of income in gold")},
+                         "basis": OUTCOME_NOTE},
     "make_tributary_cb": {"win": 0, "white_peace": -75, "defeat": -350,
-                          "basis": ("00_tributarize.txt: a win gives 150 prestige experience (not prestige); a "
-                                    "defeat costs no gold")},
+                          "basis": OUTCOME_NOTE},
     # A holy war moves piety, not prestige (00_religious_war.txt minor_religious_war)
     "minor_religious_war": {"win": 0, "white_peace": 0, "defeat": 0,
-                            "basis": ("00_religious_war.txt: no prestige on any ending; a white peace costs 50 "
-                                      "piety, a defeat 2 years of income in gold and legitimacy")},
+                            "basis": OUTCOME_NOTE},
 }
 #: The families whose prices are read from the files though the table has no row of their own
 OUTCOME_FILE_FAMILIES = ("claim", "de_jure")
@@ -528,7 +584,6 @@ def outcome_from_files(cb: Any) -> Optional[dict]:
     words. None when the files do not say."""
     import event_prices as _ep  # noqa: PLC0415
     out: dict = {}
-    files: list = []
     for term, ending in _OUTCOME_ENDINGS:
         r = _ep.cb_end_prestige(cb, ending, "attacker")
         if r is None:
@@ -536,12 +591,10 @@ def outcome_from_files(cb: Any) -> Optional[dict]:
         if isinstance(r.get("prestige"), (int, float)):
             out[term] = r["prestige"]
         elif r.get("rule"):
-            out[term] = r["rule"].replace("the war's prestige factor", CLAIM_FACTOR_RULE)
+            out[term] = LOSS_SHOWN
         else:
-            out[term] = "a value computed in play"
-        files.append(r["file"].split(" ")[0])
-    row = OUTCOME_PRICE.get(str(cb or "")) or {}
-    out["basis"] = row.get("basis") or (files[0] if files else "")
+            out[term] = "an amount not read here"
+    out["basis"] = OUTCOME_NOTE
     return out
 
 
@@ -600,8 +653,9 @@ def facts_for(opt: dict, purse: Optional[dict], defender: Optional[dict], prices
     query_character, and whether the claim on the option's title is pressed (purse['claims']);
     And the game's own price of this option when it was read (redesign.cb_game_prices)."""
     p = purse if isinstance(purse, dict) else {}
-    typ = (p.get("claims") or {}).get(opt.get("cb_title_id")) if isinstance(p.get("claims"), dict) else None
-    gp = game_price_of(prices, opt.get("cb"), opt.get("cb_title_id"))
+    by = other_claimant(opt)
+    typ = (p.get("claims") or {}).get(opt.get("cb_title_id")) if isinstance(p.get("claims"), dict) and not by else None
+    gp = game_price_of(prices, opt.get("cb"), opt.get("cb_title_id"), by)
     return {"attacker": p.get("me"), "defender": defender,
             "pressed": (typ == "pressed") if typ in ("pressed", "unpressed") else None,
             **({"game_price": gp} if gp else {})}
@@ -619,6 +673,14 @@ def annotate(opts: list, purse: Optional[dict], target_state: Optional[dict],
         bad, chk = failing(o, purse, target_state, title_key=tk, facts=facts_for(o, purse, defender, prices))
         o["checked"] = chk
         o.pop("may_refuse", None)                 # Raised armies are a blocked_by condition (failing)
+        if o.get("cb") in PLAYER_TERM_CBS:
+            terms = player_terms_of(prices, o.get("cb"), o.get("cb_title_id"), other_claimant(o))
+            if terms is not None or o["cb"] in BORDER_CBS:
+                chk["player_terms"] = "unread: the game did not answer" if terms is None else {"ok": not terms}
+            bad = bad + [dict(t) for t in terms or []]
+            if terms is None and o["cb"] in BORDER_CBS:
+                bad = bad + [{"condition": "player_terms_unread", "gate": "gate_introspection_unavailable",
+                              "fix": PLAYER_TERMS_UNREAD}]
         if bad:
             o["blocked_by"] = bad
         else:
@@ -658,12 +720,11 @@ def loss_after(prestige_if: Any, cb: Any = None) -> Optional[dict]:
     the prestige held, the declaration's price or the defeat's price did not read."""
     p = prestige_if if isinstance(prestige_if, dict) else {}
     have, dec, lose = _num(p.get("have")), _num(p.get("declare")), _num(p.get("defeat"))
-    if have is not None and dec is not None and lose is None and isinstance(p.get("defeat"), str) \
-            and "factor" in p["defeat"]:
-        # The defeat's prestige is a multiple of the war's unread factor: what is left after the declaration, and the
-        # defeat's rule beside it, never a number for the factor
-        out = {"prestige": p["defeat"], "prestige_after_declare": round(have + dec, 2),
-               "after_loss": "lower than that by the defeat's share"}
+    if have is not None and dec is not None and p.get("defeat") == LOSS_SHOWN:
+        # The window works the defeat's prestige out for each war and it is not read here: what is left after the
+        # declaration, and that the defeat takes more, never a number for it
+        out = {"prestige": LOSS_SHOWN, "prestige_after_declare": round(have + dec, 2),
+               "after_loss": "lower than that by the defeat's loss, the one part not read here"}
         if "claim" in str(cb or ""):
             out["claim"] = "lost"
         return out
@@ -675,6 +736,6 @@ def loss_after(prestige_if: Any, cb: Any = None) -> Optional[dict]:
     if "claim" in str(cb or ""):
         out["claim"] = "lost"
     if after < 0:
-        out["below_zero"] = "no declaration at all until it is above 0 again"
+        out["below_zero"] = "below 0: no war that has a prestige price until it is above 0 again"
     return out
 

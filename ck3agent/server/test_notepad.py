@@ -8,6 +8,7 @@ wrote a pad has called `mcp_server.note_read` / `note_write` against the real
 log on disk.
 """
 
+import os
 import json
 import multiprocessing
 import re
@@ -192,7 +193,7 @@ def test_concurrent_council_writes_from_separate_processes_lose_nothing(store):
     """Six seat processes append 25 times each at once: every append lands, the
     replay reproduces every applied write's sha, and the version is 150. Then
     six replaces from one base: exactly one is applied, five are stale."""
-    ctx = multiprocessing.get_context("fork")
+    ctx = multiprocessing.get_context("spawn" if os.name == "nt" else "fork")
     seats = ["K", "D1", "D2", "D3", "D4", "D5"]
     procs = [ctx.Process(target=_appender, args=(store.path, s, 25)) for s in seats]
     for p in procs:
@@ -393,7 +394,7 @@ def test_the_tools_are_registered_under_a_guard_never_by_decorator():
 
 def test_the_boot_refusal_is_typed_on_stderr_and_exits_3():
     r = subprocess.run([sys.executable, "-c", "import mcp_server"], cwd=str(HERE),
-                       env={"PATH": "/usr/bin:/bin", N.ENV_PADS: "private"},
+                       env={**{k: v for k, v in os.environ.items() if k in ("SYSTEMROOT", "USERPROFILE", "CK3_BRIDGE_ENDPOINT")}, "PATH": "/usr/bin:/bin", N.ENV_PADS: "private"},
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 3
     got = json.loads(r.stderr.strip().splitlines()[-1])

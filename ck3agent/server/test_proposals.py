@@ -168,7 +168,7 @@ class Gw:
             return {"success": True, "guard": "unseen"}
         if action == "query_alliances":
             return {"alliances": [{"ally_id": a} for a in g.alliances.get(params["character_id"], ())],
-                    "forced_allies": []}
+                    "spouse_allies": []}
         if action == "query_wars":
             return {"wars": [dict(w) for w in g.wars]}
         return {}

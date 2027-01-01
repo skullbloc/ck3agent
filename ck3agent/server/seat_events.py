@@ -1,12 +1,14 @@
-"""The seat's own events (route E2) and gold reserve (route P3).
+"""The seat's own events and gold reserve.
 
 Events. The game's AI answers an AI ruler's event inside the turn, in the same call
-that fires it (re/findings/re_events_purse.md §1): nothing waits for an answer. So a
-seat answers IN ADVANCE: `do(intent="event_rule")` sets, per event key, a standing
-rule the bridge's event-option hook applies (bridge/include/event_rules.h):
-`option` (always that option, by key or index), `decline` (the other option of a
-two-option event) or `pay_if` (the named option when gold/prestige/piety covers
-`amount`, else the other). No rule = the game's AI picks, unchanged. Every pick the
+that fires it: nothing waits for an answer. So a
+seat answers IN ADVANCE: `do(intent="event_rule")` sets a standing rule the bridge's
+event-option hook applies (bridge/include/event_rules.h). An event that has not come
+to the seat, and a family of events, take a policy in general words alone: `decline`
+(no option that takes gold) or `pay_up_to` (event_policy.py). An event that came takes
+those too, and a rule by the options it was shown: `option` (always that option) or
+`pay_if` (the named option when gold/prestige/piety covers `amount`, else the other).
+No rule = the game's AI picks, unchanged. Every pick the
 game makes for a watched ruler is recorded (event, options, the AI's own pick, the
 option applied, gold at the pick) and shown in observe's news as `events_answered`.
 
@@ -20,7 +22,7 @@ Windows: the event-option hook is refused there (the hook-target review), so
 set_event_rule answers event_hook_not_installed.
 
 AI veto. The game's AI posts four of its decisions for an AI-run ruler as
-commands through one dispatch funnel (re/findings/re_ai_veto.md): creating a title,
+commands through one dispatch funnel: creating a title,
 changing a law, hiring mercenaries, starting a construction. `do(intent="ai_veto",
 args={"op": "set", "what": "create_title"})` makes the bridge drop that kind for the
 seat's ruler before the game runs it; `clear` lets it through again. Every such post for a
@@ -45,14 +47,22 @@ decision's cost block in the files (event_prices.decision_price), `unknown` wher
 """
 from __future__ import annotations
 
+import asyncio
+import functools
 import os
 import re
 from pathlib import Path
 from typing import Any, Optional
 
+import event_policy as _pol
+import event_twins as _twins
+import game_facts
+import game_text as _GT
+import reopened as _reopened
+
 #: the ops and answers the bridge's set_event_rule takes (factions.cpp do_set_event_rule)
 EVENT_RULE_OPS = ("set", "clear", "watch", "list")
-EVENT_ANSWERS = ("option", "decline", "pay_if")
+EVENT_ANSWERS = ("option", "decline", "pay_if", "pay_up_to")
 EVENT_CURRENCIES = ("gold", "prestige", "piety")
 #: picks shown by op=list (the bridge keeps 64)
 LIST_PICKS = 10
@@ -65,6 +75,7 @@ REFUSALS = {
     "amount_required": "missing_required_argument",
     "bad_event_key": "invalid_argument",
     "bad_option_key": "invalid_argument",
+    "option_not_for_a_player": "invalid_argument",
     "bad_option_index": "invalid_argument",
     "bad_currency": "invalid_argument",
     "bad_amount": "invalid_argument",
@@ -76,6 +87,15 @@ REFUSALS = {
     "no_rule_for_event": "already_in_that_state",
     "event_not_found": "name_not_found",
     "needs_two_options": "invalid_argument",     # Decline/pay_if on a 3+ option event
+    "names_an_option": "invalid_argument",
+    "policy_takes_no_option": "invalid_argument",
+    "option_not_shown": "invalid_argument",
+    "bad_else_option_key": "invalid_argument",
+    "else_pays_gold": "invalid_argument",
+    "rule_not_taken": "invalid_argument",
+    "event_files_unread": "engine_unreachable",
+    "letter_floor_unread": "engine_unreachable",
+    "pays_letter_into_debt": "invalid_argument",
     "bad_reserve_amount": "invalid_argument",
     "bad_move": "invalid_argument",
     "no_ai_budget": "engine_unreachable",
@@ -97,6 +117,9 @@ REFUSALS.update({
     "offer_vassalization_interaction_unresolved": "engine_unreachable",
     "declare_war_interaction_unresolved": "engine_unreachable",
     "call_in_interactions_unresolved": "engine_unreachable",
+    "scheme_interactions_unresolved": "engine_unreachable",
+    "revoke_title_interaction_unresolved": "engine_unreachable",
+    "prisoner_interactions_unresolved": "engine_unreachable",
     "bad_spare_title_ids": "invalid_argument",
     "spare_keys_only_with_set_activity": "invalid_argument",
     "bad_spare_keys": "invalid_argument",
@@ -110,7 +133,8 @@ REFUSALS.update({
 #: the ops the seat sends, and the kinds the bridge's table holds (bridge/include/ai_veto.h)
 AI_VETO_OPS = ("set", "clear", "list")
 AI_VETO_WHATS = ("create_title", "law", "mercenary", "construction", "ally_call", "perk", "decision", "vassal_offer",
-                 "men_at_arms", "war", "court_type", "faction", "legacy", "call_in", "activity")
+                 "men_at_arms", "war", "court_type", "faction", "legacy", "call_in", "activity", "scheme",
+                 "revoke_title", "prisoner")
 #: (the seat set six vetoes on turn one and left out mercenary, which the notes listed; the AI hired a
 #: company for about 149 gold in 1093 and the run ended 75 gold short of the kingdom): one call sets the kinds whose
 #: drop costs the seat nothing but the AI's own pick. Each is something the game's AI does for the ruler that the seat
@@ -133,30 +157,27 @@ AI_GRANT_INTERACTIONS = ("grant_titles_interaction", "grant_vassal_interaction")
 #: decisions and the rest still pass
 #: (1075.10-1076.02 and 1085: about 280 gold spent by activities the game's AI started for Brian, a
 #: pilgrimage among them, while the kingdom waited only on gold): activity joins the preset. Every activity type in the
-#: game's files (common/activities/activity_types, 1.18) has a gold cost but the gruesome festival (prestige) and the
+#: game's files (common/activities/activity_types) has a gold cost but the gruesome festival (prestige) and the
 #: nomad's hunt (herd); the seat's own host_activity goes through the same AI pass, so the type it names is spared
 AI_VETO_PRESETS = {"spending": ("law", "mercenary", "construction", "men_at_arms", "create_title", "vassal_offer",
                                 "court_type", "legacy", "decision", "activity")}
-#: The decisions whose effect adds a modifier that lowers income (common/decisions, common/modifiers; 1.18):
-#: each with what it costs, for the news row of a dropped or taken one
-SPENDING_DECISION_KEYS = {
-    "take_vow_of_poverty_decision": "monthly income -20% for life (vow_of_poverty_modifier, 00_religion_modifiers.txt)",
-    "provide_for_the_poor_oath_decision": "monthly income -5% (oath_provide_for_the_poor, its modifier file)",
-    # No cost block, so the gold rule cannot
-    # see it; its effect fires epidemic_events.0100 / natural_disaster.0110, whose one option costs the prestige
-    "isolate_family_decision": ("-350 prestige and -50 legitimacy (epidemic_events.0100), then isolating_modifier for "
-                                "5 years: no monthly prestige, diplomacy -3, legitimacy loss +30% (06_ce1_modifiers.txt)"),
-    # The two stress-relief decisions that pay gold: no cost block, so the gold rule cannot see them; each fires its
-    # on_action's event, whose one option takes medium_gold_value (6 months of income, at least 50), and the game's
-    # AI takes it whenever stress is 50 or more, every 3 years
-    "stress_loss_improvident_decision": ("medium_gold_value gold, 6 months of income, at least 50 "
-                                         "(stress_trait_coping_decisions.4501, by its on_action), every 3 years"),
-    "stress_loss_profligate_decision": ("medium_gold_value gold, 6 months of income, at least 50 "
-                                        "(stress_trait_coping_decisions.4001, by its on_action), every 3 years"),
-}
-SPENDING_DECISIONS = ("the decisions whose cost block names gold, and those that cost income, prestige or gold with no "
-                      "cost block: " + ", ".join(SPENDING_DECISION_KEYS) + "; the stress relief that pays nothing "
-                      "still passes")
+#: The decisions the spending preset names beside the bridge's own gold rule. Which they are, and why, is this
+#: server's own choice from the game's files and is not told to the seat (own_decision_keys)
+SPENDING_DECISION_KEYS = ("take_vow_of_poverty_decision", "provide_for_the_poor_oath_decision",
+                          "isolate_family_decision", "stress_loss_improvident_decision",
+                          "stress_loss_profligate_decision")
+SPENDING_DECISIONS = ("the decisions whose price is in gold, and a few this server adds of its own; a veto can be set "
+                      "on any other decision by its key (what=decision, keys=[...])")
+#: ruler -> the decision keys the seat named itself
+_KEYS_ASKED: dict = {}
+
+
+def own_decision_keys(me, keys) -> list:
+    """The decision keys of a veto as the seat may read them: not those the preset added by itself."""
+    mine = _KEYS_ASKED.get(me) or set()
+    return [k for k in keys or [] if k not in SPENDING_DECISION_KEYS or k in mine]
+
+
 #: The kinds the preset leaves out, and why (the reply and the news say it)
 AI_VETO_LEFT_OUT = {
     "ally_call": "drops the AI's calls in your defensive wars too, which cost nothing (a defender's call has "
@@ -167,14 +188,16 @@ AI_VETO_LEFT_OUT = {
     # A faction costs nothing; a faction he leads declares its war as his (the Lorraine goal)
     "faction": "drops your ruler's AI joining or starting a faction; your own do faction is never dropped",
     # (an ally's two overseas wars, 1076-79 and 1082-85, joined by the AI, drained the purse)
-    "call_in": "drops every call to war another ruler sends yours (an ally's, a kinsman's), defensive ones too; "
-               "joined, the war's raised armies cost upkeep (news call_in names each call)",
+    "scheme": "drops the schemes your ruler's AI starts on its own, which a player's ruler never does; your own are never dropped",
+    "revoke_title": "drops your ruler's AI taking a title back from a vassal; your own are never dropped",
+    "prisoner": ("drops what your ruler's AI does with a prisoner: a pardon, a release, a ransom, an execution, a harm; "
+                 "your own are never dropped"),
+    "call_in": "the toolkit keeps this veto closed: a player must answer a call to war, and pays to refuse it",
 }
-#: vassal_offer is ANOTHER ruler's offer of vassalage to yours (offer_vassalization_interaction has no
-#: reply delay: your ruler's AI answers inside the sender's send, so no event reaches the seat); the veto
-#: drops the offer before it is answered
-VASSAL_OFFER_SENT_BY = ("offered by another ruler's AI; your ruler's AI answered it at once (no letter, no "
-                        "event); set the veto and the offer never reaches him")
+#: vassal_offer is ANOTHER ruler's offer of vassalage to yours (offer_vassalization_interaction: the AI may take
+#: 5 to 10 days, ai_min_reply_days and ai_max_reply_days, and one was seen answered at once; no event reaches the seat); the veto drops the offer as it is sent
+VASSAL_OFFER_SENT_BY = ("offered by another ruler's AI; your ruler's AI answers it itself (no letter "
+                        "reaches you); with the veto set, later offers never reach him")
 #: The decision veto's key list (bridge/include/ai_veto.h kMaxDecisionKeys, key characters)
 DECISION_KEYS_MAX = 8
 _DECISION_KEY_RE = re.compile(r"^[a-z0-9_]{1,63}$")
@@ -219,11 +242,11 @@ AI_VETO_APPLIES = ("from now on, every time the game's AI sends this for your ru
                    "decision, do men_at_arms for a regiment, declare_war for a war. news ai_vetoed lists each "
                    "attempt with the price and "
                    "your gold then")
-#: What a decision veto without keys also drops (the game's files: 14 stress_loss_* decisions, no cost)
-DECISION_ALL_NOTE = ("no keys: every decision of the game's AI for your ruler is dropped, the free stress-relief "
-                     "ones (stress_loss_*) too; keys=[...] drops only those")
+#: What a decision veto without keys drops
+DECISION_ALL_NOTE = ("no keys: every decision of the game's AI for your ruler is dropped, whatever it costs or "
+                     "brings; keys=[...] drops only those")
 #: What a dropped perk pick leaves (re_lifestyle_perks.md §3: the AI spends a point some weeks after it appears: live)
-PERK_VETO_NOTE = ("the game's AI spends a perk point some weeks after it appears; with this veto the points stay "
+PERK_VETO_NOTE = ("the game's AI spends a perk point on its own; with this veto the points stay "
                   "for you: do lifestyle perk=<key> (query lifestyle lists unlockable_now)")
 #: What a dropped legacy leaves (no call of the toolkit buys one)
 LEGACY_VETO_NOTE = ("the renown stays with your dynasty (disinherit, denounce and legitimize are paid from it); no "
@@ -236,11 +259,14 @@ ACTED_PRICE_NOTE = {
     "men_at_arms": "the regiment type was not read; gold_at_attempt is your gold when the AI sent it",
     "war": "the casus belli the AI picked is not read; target_id is the ruler it declared on",
     "faction": "nothing is paid; a faction he leads declares its war as his",
+    "scheme": "what the scheme costs is not read; target_id is whom it aims at",
+    "revoke_title": "what it costs is not read; target_id is whose title it takes",
+    "prisoner": "what it brings or costs is not read; target_id is whom it is done to",
     "activity": ("the game charges an activity's gold when it starts; the purse reads it from gold_at_attempt to the "
                  "next read (in_this_step)"),
 }
-#: A court type's price is its cost block in the game's files (1.18.3.1: prestige add = 500 for each
-#: of the seven types); the bridge names the type, the toolkit reads the price
+#: A court type's price is its cost block in the game's files (prestige add = 500 for most
+#: types); the bridge names the type, the toolkit reads the price
 COURT_TYPES_FILE = ("common", "court_types", "00_court_types.txt")
 
 
@@ -250,7 +276,7 @@ def court_type_price(key: Any) -> Optional[dict]:
     p = root.joinpath(*COURT_TYPES_FILE) if root else None
     if not isinstance(key, str) or not key or p is None or not p.is_file():
         return None
-    text = p.read_text(encoding="utf-8-sig", errors="replace")
+    text = _GT.read(p)
     m = re.search(rf"(?m)^{re.escape(key)}\s*=\s*\{{", text)
     if not m:
         return None
@@ -368,8 +394,8 @@ def chain_title_of(key: Any, me: Any) -> Optional[dict]:
 
 
 RESERVE_MAX = 100000      # script_templates.h kReserveMax
-RESERVE_NOTE = ("income fills the reserve first, up to the maximum; the AI's budget-aware spending "
-                "sees the other buckets. Forced charges (an event option's price, a title's price, "
+RESERVE_NOTE = ("a setting this toolkit gives the AI that runs your ruler, in no window of the game: income fills the reserve "
+                "first, up to the amount set. Forced charges (an event option's price, a title's price, "
                 "upkeep) still take reserved gold, last. Not a stop on the AI's purchases (it can hire a "
                 "company while the reserve is set above the gold held); do ai_veto what=spending drops them")
 
@@ -394,17 +420,35 @@ def _int(v) -> Optional[int]:
 
 
 # ── the game's event files ────────────────────────────────────────────────────
+@functools.lru_cache(maxsize=8)
+def _of_this_version(game: str) -> bool:
+    return game_facts.version_of(Path(game)) in (None, game_facts.FACTS_FOR)
+
+
 def game_dir() -> Optional[Path]:
-    """The game's `game/` folder: CK3_GAME_DIR, else the Steam default; None when
-    neither has an events folder."""
+    """The game's `game/` folder: CK3_GAME_DIR, else the Steam default; None when neither has an events folder. A
+    folder that says it is another version than the rules here are for (game_facts.FACTS_FOR) is passed over: its
+    prices are not the running game's."""
     for p in (os.environ.get("CK3_GAME_DIR"),
-              str(Path.home() / ".local/share/Steam/steamapps/common/Crusader Kings III/game")):
-        if p and (Path(p) / "events").is_dir():
+              str(Path.home() / ".local/share/Steam/steamapps/common/Crusader Kings III/game"),
+              str(Path(os.environ.get("ProgramFiles(x86)") or "", "Steam", "steamapps", "common", "Crusader Kings III", "game"))):
+        if p and (Path(p) / "events").is_dir() and _of_this_version(p):
             return Path(p)
     return None
 
 
 _EVENT_CACHE: dict = {}
+#: game folder -> {event: file}, read whole by the first rule (event_policy.warm)
+_EVENT_INDEX: dict = {}
+
+
+def index_events(root: Path) -> None:
+    """Which file defines which event, for every event of the game at once."""
+    out: dict = {}
+    for f in sorted((root / "events").rglob("*.txt")):
+        for m in re.finditer(r"^\s*([A-Za-z_]\w*\.[\w.]+)\s*=\s*\{", _GT.read(f), re.M):
+            out.setdefault(m.group(1), f.relative_to(root).as_posix())
+    _EVENT_INDEX[root] = out
 
 
 def event_in_files(event: str) -> tuple[Optional[bool], str]:
@@ -415,11 +459,14 @@ def event_in_files(event: str) -> tuple[Optional[bool], str]:
     root = game_dir()
     if root is None:
         return None, "the game's event files are not readable here (set CK3_GAME_DIR to the game/ folder)"
+    if root in _EVENT_INDEX:
+        where = _EVENT_INDEX[root].get(event)
+        return (True, where) if where else (False, "")
     pat = re.compile(r"^\s*" + re.escape(event) + r"\s*=\s*\{", re.M)
     try:
         for f in sorted((root / "events").rglob("*.txt")):
-            if pat.search(f.read_text(encoding="utf-8-sig", errors="replace")):
-                _EVENT_CACHE[event] = (True, str(f.relative_to(root)))
+            if pat.search(_GT.read(f)):
+                _EVENT_CACHE[event] = (True, f.relative_to(root).as_posix())
                 return _EVENT_CACHE[event]
     except OSError as e:
         return None, f"the game's event files could not be read ({type(e).__name__})"
@@ -435,109 +482,147 @@ def _opt(ref: Any) -> Any:
     return ref.get("key") if ref.get("key") else ref.get("index")
 
 
+#: Why a rule the seat holds did not answer an event that came
+RULE_NOT_USED = "your rule was not used on this event; why is not told"
+RULE_OPTION_NOT_OFFERED = "the game did not offer that option to your ruler"
+EARLIER_RULE = "a rule set before this server started"
+APPLIED_BY_AI = "the game's AI"
+APPLIED_BY_ELSE = "your rule's else option"
+
+
+#: An option the game names by how the event went has a name for each way; the bridge reads the first in the file alone
+NAMES_BY_OUTCOME = ("an option here has several names, one for each way the event can go, and its first is given whichever way it "
+                    "went: a name that speaks of success, failure or a fact does not say what happened")
+
+
 def pick_row(p: dict) -> dict:
-    """One recorded pick as the seat reads it, with the call that sets a rule for it."""
-    row = {"date": p.get("date"), "event": p.get("event"), "options": p.get("options") or [],
-           "ai_would_pick": _opt(p.get("ai_pick")), "applied": _opt(p.get("applied")),
-           "rule": p.get("rule")}
-    if p.get("rule"):
-        row["why"] = p.get("why")
-        if "covered" in p:
-            row["covered"] = p.get("covered")
-        by = p.get("answered_by")
-        if by in ("ai", "event_rule_else"):
-            # The rule's option was not taken; say which was
-            # wanted, why not, and what was applied by whom (never under the rule's name)
-            row["rule_wanted"] = _opt(p.get("wanted"))
-            row["applied_by"] = ("the game's AI (your rule's else: ai)" if by == "ai"
-                                 else "your rule's else option")
-        if p.get("covered") is False and str(p.get("rule") or "").startswith("pay_if") \
-                and _FLOORED.get((p.get("character_id"), p.get("event"))) is not None:
-            # An always-pay rule declined the letter at fire time: the gold did not cover it
-            row["payment_refused"] = (f"your always-pay rule did not pay: the gold "
-                                      f"({round(float(p['gold']), 2) if isinstance(p.get('gold'), (int, float)) else 'unread'})"
-                                      f" was below the letter's {_FLOORED[(p.get('character_id'), p.get('event'))]}, so "
-                                      "it took the free option instead of paying into debt; args.debt=true pays at "
-                                      "any gold")
+    """One recorded pick as the seat reads it, with the call that sets a rule for it. Whether a rule of the seat's was used is
+    said here, in its own words and by the options shown."""
+    import faction_letters as FL  # noqa: PLC0415 - faction_letters imports this module
+    import shown as _sh  # noqa: PLC0415
+    me, event = p.get("character_id"), p.get("event")
+    _sh.note_picks({"picks": [p]})
+    row = {"date": p.get("date"), "event": event,
+           "options": _sh.tell(me, event, p.get("options"), _opt(p.get("applied"))),
+           "applied": _opt(p.get("applied")), "rule": None}
+    if _twins.is_twin(event):
+        row["options_not_told"] = "the options and effects of this event are not told by this toolkit"
+    elif any(_sh.named_by_outcome(event, k) for k in row["options"]):
+        row["names"] = NAMES_BY_OUTCOME
+    # of two events in the same words the one name told is asked for, or a rule on the other's would say which it was
+    held = _sh.rule_on(me, _twins.TOLD_AS.get(event, event))
+    used = _rule_used(p, held, row["options"], row)
     if p.get("by_faction_demand"):
         row["by"] = "faction_demand_response"
     if isinstance(p.get("gold"), (int, float)):
         row["gold_at_pick"] = round(float(p["gold"]), 2)
     cheaper = _priced_pick(row)
-    if not p.get("rule") and p.get("event") and len(row["options"]) >= 2:   # one option: nothing to choose
-        # (1079.11.13: the populist letter's call named its first option, an
-        # acceptance): a faction's demand letter names its refuse option, and says what it does
-        import faction_letters as FL  # noqa: PLC0415 — faction_letters imports this module
-        refuse = [i for i, k in enumerate(row["options"]) if FL.is_refuse_key(k)]
-        first = refuse[0] if len(refuse) == 1 else 0
+    # the call that answers it by name the next time: only where the seat was shown more than one option to choose between
+    if used is not True and not p.get("rule") and event and len(row["options"]) >= 2:
+        # A faction's demand is granted or refused: no ready call stands for one of the two
         row["next"] = {"tool": "do", "args": {"intent": "event_rule", "args": {
-            "op": "set", "event": p["event"], "answer": "option",
-            "option": (row["options"][first] or first)}}}
-        if len(refuse) == 1:
+            "op": "set", "event": event, "answer": "option", "option": row["options"][0]}}}
+        if any(FL.is_refuse_key(k) for k in row["options"]):
+            row.pop("next")
             row["refusing"] = FL.REFUSE_MEANS
-        elif family_of(p["event"]) in GUARD_FAMILIES and isinstance(row.get("applied"), str) \
-                and option_pays_gold(p["event"], row["applied"]):
-            # (a seated game: three stress events, each a new key, each answered by the game's AI with the
-            # option that takes gold; the call offered set the event's first option, which reveals the ruler's secrets):
-            # an answer that took gold is said so, and the call guards the event's whole family before the next fires
+        elif family_of(event) in GUARD_FAMILIES and isinstance(row.get("applied"), str) and _shown_gold(event, row["applied"]):
+            # an answer that took gold is said so, and the call guards the event's whole family
             row["applied_takes_gold"] = True
-            gc = guard_call(p["event"])
-            if gc is not None:
-                row["next"] = gc
-                row["next_does"] = ("one rule on each event of " + str(family_of(p["event"])) + " whose options "
-                                    "take gold, before the next fires: " + FAMILY_RULE)
+            row["next"] = guard_call(event)
+            row["next_does"] = FAMILY_RULE
         elif cheaper is not None:
             # The rule that
             # takes the option costing the least prestige next time this event fires
             row["next"]["args"]["args"]["option"] = cheaper
+        # an option the rule's own check does not take is offered as any other: a call left out would tell of the check
     return row
 
 
+def _shown_gold(event: str, option: Any) -> bool:
+    """Whether the option's tooltip, as told, takes gold from the ruler who answers."""
+    import shown as _sh  # noqa: PLC0415
+    return any(e.get("effect") in _TAKES_GOLD and e["on"] == "you" for e in _sh.option_shown(event, option))
+
+
+def _rule_used(p: dict, held: Optional[tuple], options: list, row: dict) -> Optional[bool]:
+    """Write into `row` whether a rule answered this pick: the rule in the seat's own words, rule_used, and when it was not
+    used who answered. None when the seat held none and none was there."""
+    import shown as _sh  # noqa: PLC0415
+    if held is None and not p.get("rule"):
+        return None
+    name, rule = held or (None, None)
+    row["rule"] = _sh.say(_sh.word(p.get("character_id"), name), rule) if held else EARLIER_RULE
+    by = p.get("answered_by") if p.get("rule") else "ai"
+    if by not in ("ai", "event_rule_else"):
+        row["rule_used"] = True                  # its option, or the same as the AI's own pick, which is not told
+        if held and rule.get("answer") == "pay_if" and "covered" in p:
+            row["covered"] = p.get("covered")
+        if p.get("covered") is False and held and rule["answer"] not in _pol.POLICIES \
+                and _FLOORED.get((p.get("character_id"), p.get("event"))) is not None:
+            # An always-pay rule declined the letter at fire time: the gold was below the top of its price
+            g = round(float(p["gold"]), 2) if isinstance(p.get("gold"), (int, float)) else "unread"
+            row["payment_refused"] = (f"your rule did not pay: it pays when your gold covers the most the letter can ask, and yours ({g}) "
+                                      "did not, so it took "
+                                      "the free option instead of paying into debt; args.debt=true pays at any gold")
+        return True
+    if held and rule["answer"] in _pol.POLICIES and by == "event_rule_else":
+        row["rule_used"] = True                  # a policy names no option, so its second choice is as good as its first
+        return True
+    row["rule_used"] = False
+    row["applied_by"] = APPLIED_BY_ELSE if by == "event_rule_else" else APPLIED_BY_AI
+    row["why"] = RULE_NOT_USED
+    if held and name == p.get("event") and rule.get("option") in options and rule["answer"] not in _pol.POLICIES:
+        row["rule_wanted"] = rule["option"]
+        if p.get("why") == "option_not_available" and rule["answer"] == "option":
+            row["why"] = RULE_OPTION_NOT_OFFERED
+    return False
+
+
 def rule_answer_row(row: dict) -> dict:
-    """A pick_row a rule of yours decided, as the news' short row: who answered (your rule; its else option; the
-    game's AI when the rule's else is ai) and with which option."""
+    """A pick_row on which the seat held a rule, as the news' short row: who answered (your rule; its else option; the
+    game's AI) and with which option."""
     out = {"date": row.get("date"), "event": row.get("event"), "applied": row.get("applied")}
-    if row.get("rule_wanted") is None:
+    if row.get("rule_used"):
         out["by"] = "your rule"
     else:
-        out["by"] = row.get("applied_by") or "the game's AI"
-        out["rule_wanted"] = row.get("rule_wanted")
+        out["by"] = row.get("applied_by") or APPLIED_BY_AI
         out["why"] = row.get("why")
+        if row.get("rule_wanted") is not None:
+            out["rule_wanted"] = row["rule_wanted"]
     return out
 
 
 def _priced_pick(row: dict) -> Optional[str]:
     """The prestige the applied option gives or takes (from the event's file), and, when it
     takes prestige, the option of the same event that takes the least (None when no other is cheaper or
-    the files do not say). Unconditional amounts only: an amount inside a condition is said as such."""
-    import event_prices as _ep  # noqa: PLC0415
+    the files do not say). Only what the option's tooltip names whatever the moment (shown.option_shown)."""
+    import shown as _sh  # noqa: PLC0415
     ev, applied, opts = row.get("event"), row.get("applied"), row.get("options") or []
     if not isinstance(ev, str) or not isinstance(applied, str):
         return None
-    p = _ep.option_prestige(ev, applied)
-    if not p or p.get("unread"):
+
+    def prestige(o) -> Optional[float]:
+        """The option's prestige by its tooltip; 0 when it names none, None when it names no amount."""
+        ns = [e.get("amount") for e in _sh.option_shown(ev, o) if e["effect"] == "add_prestige" and e["on"] == "you"]
+        return None if any(not isinstance(n, (int, float)) for n in ns) else sum(ns)
+    mine = prestige(applied)
+    if mine:
+        row["prestige"] = mine
+    if mine is None or mine >= 0:
         return None
-    if isinstance(p.get("amount"), (int, float)):
-        row["prestige"] = p["amount"]
-    if p.get("if_conditions_held") is not None:
-        row["prestige_if_its_conditions_held"] = p["if_conditions_held"]
-    if not (isinstance(p.get("amount"), (int, float)) and p["amount"] < 0):
-        return None
-    best, best_amount = None, p["amount"]
+    best, best_amount = None, mine
     for o in opts:
-        if not isinstance(o, str) or o == applied:
-            continue
-        q = _ep.option_prestige(ev, o)
-        if q is not None and q.get("unread"):
-            continue
-        amount = (q or {}).get("amount", 0) if not (q or {}).get("if_conditions_held") else None
-        if isinstance(amount, (int, float)) and amount > best_amount:
-            best, best_amount = o, amount
+        n = prestige(o) if isinstance(o, str) and o != applied else None
+        if n is not None and n > best_amount:
+            best, best_amount = o, n
     if best is not None:
         row["cheaper_option"] = {"option": best, "prestige": best_amount,
-                                 "basis": ("add_prestige in each option of the event's file (unconditional); prestige only: "
-                                          "its gold and other effects are not compared")}
+                                 "basis": "prestige as each option's tooltip names it; nothing else is compared"}
     return best
+
+
+#: the effects that take gold from the ruler who answers
+_TAKES_GOLD = ("remove_short_term_gold", "remove_long_term_gold", "pay_short_term_gold", "pay_long_term_gold")
 
 
 def _rules_of(raw: dict, me: int) -> Optional[list]:
@@ -557,7 +642,7 @@ def _picks_of(raw: dict, me: int) -> list:
 EVENT_VARIANTS = (("court_chaplain_task.0301", "court_chaplain_task.0302"),)
 #: an option's statements that are not what it does (its name, the AI's weights, tooltips, conditional branches)
 _NOT_EFFECTS = frozenset({"name", "ai_chance", "custom_tooltip", "trigger", "show_as_tooltip", "flavor",
-                          "stress_impact", "exclusive", "highlight_portrait", "clicksound", "fallback",
+                          "stress_impact", "stress_and_fulfillment_impact", "exclusive", "highlight_portrait", "clicksound", "fallback",
                           "show_as_unavailable", "if", "else", "else_if", "random", "random_list", "hidden_effect",
                           "trigger_event"})
 
@@ -681,13 +766,27 @@ def variant_rule(event: str, other: str, rule: dict) -> Optional[dict]:
     return out
 
 
-#: What an always-pay claim-letter rule is set as, and why
-ALWAYS_PAY_FLOOR = ("an always-pay letter rule pays only while the gold covers the letter: set as pay_if at the "
-                    "letter's price, the free option when the gold is short (never into debt); args.debt=true "
-                    "pays at any gold")
-DECLINE_AS_FREE = "decline on a letter of three or more options: its one option that does nothing"
 #: (ruler, event) -> the amount an always-pay rule was floored at (pick_row says so when it declines)
 _FLOORED: dict = {}
+
+
+def shut_rule(p: dict) -> Optional[str]:
+    """Why an option a set_event_rule write can take is shut to a player, None when none is. What the bridge must do for them,
+    with its switch on (faction_letters.window_terms), goes into the write as `needs`."""
+    import faction_letters as FL  # noqa: PLC0415
+    ev = p["event"]
+    named = p.get("option") or p.get("option_index") or 0
+    opts, _ = FL.letter_options(ev)
+    takes = [named] if p.get("answer") == "option" else [o["index"] for o in opts or []] \
+        if len(opts or []) == 2 else [named]
+    p.pop("needs", None)
+    for o in takes + ([p["else"]] if p.get("else") not in (None, "", "ai") else []):
+        why, needs = FL.window_terms(ev, o)
+        if why:
+            return f"{o}: {why}"
+        if needs and p.get("needs") != "later":
+            p["needs"] = needs
+    return None
 
 
 async def _pays_claim_letter(event: str, option: Any) -> bool:
@@ -697,6 +796,8 @@ async def _pays_claim_letter(event: str, option: Any) -> bool:
     if event not in _N.CLAIM_LETTERS:
         return False
     fp = option_pays_gold(event, option)
+    if fp is None and option_bodies(event) is not None:
+        return False                             # no option of this letter: nothing to floor, and the game's AI answers
     return fp if fp is not None else ((isinstance(option, str) and option.endswith(".a")) or _int(option) == 0)
 
 
@@ -706,35 +807,17 @@ async def _pays_claim_letter(event: str, option: Any) -> bool:
 #: one that takes gold and one that does not (in a seated game the stress events stress_threshold.1001, .2311 and
 #: .1721 each fired once, each a new key, and the game's AI answered each with the option that pays gold)
 FAMILY_RE = re.compile(r"^([a-z][a-z0-9_]*)\.\*$")
-#: the bridge's rule table holds 32 rules a ruler (event_rules.h kMaxRulesPerChar)
+#: The rules a seat may hold: its own, a family counted as one. (The bridge's table has the same number of places, which
+#: event_policy fills from them: how many a family takes there is not told)
 RULES_MAX = 32
-FAMILY_ANSWERS = ("decline",)
 #: The families whose gold-paying answer the news meets with the family guard's call: the stress events, whose
 #: gold options buy nothing but a coping trait (any namespace can be guarded by the call itself)
 GUARD_FAMILIES = ("stress_threshold.*",)
-FAMILY_RULE = ("on each event of the family with an option that takes gold and one that does not: the option that "
-               "does not with the highest base weight the game's AI gives it (its file's ai_chance base), else the "
-               "event's option that is always offered and takes no gold; when no free option is always offered, "
-               "else the free one offered unless a condition holds (its trigger a NOT or NAND), and failing that "
-               "the free one of the next highest weight. An option is named only by a key no other option of the "
-               "event shares. An event with no option taking gold gets no rule, and a rule of yours already on an "
-               "event is kept. The rule replaces the AI's pick on every firing, also when it would not have paid: "
-               "the bridge answers by event, not by what an option costs")
-FAMILY_NOT_COVERED = ("an event the game's AI answers when neither named option is offered (the AI's pick then "
-                      "stands, gold or not): `exposed` names each event where that can happen")
-#: what one rule can name (bridge/include/event_rules.h Rule: option_key and one else_key)
-RULE_HOLDS = ("a rule names one option and one else (the bridge's rule format holds no longer list): an event's "
-              "other free options cannot be named after them")
-#: why an event of the family gets no rule (guard_analysis)
-NOT_GUARDED_WHY = {
-    "no_options": "the event has no option: it asks nothing",
-    "no_gold_option": "no option takes gold",
-    "every_option_takes_gold": "every option takes gold: no free option to name",
-    "no_free_option_of_its_own_key": "its free options share their key with another option, so none can be named",
-    "keys_unread": "an option's key is not readable in the file",
-}
-EXPOSED_WHEN = ("neither the rule's option nor its else is offered: the game's AI picks, and these options take "
-                "gold")
+FAMILY_RULE = ("on each event of the family that has both an option that takes gold and one that does not: the first option in "
+               "the window's order that takes no gold and that a player is offered, taken at every firing until the "
+               "rule is cleared; when the game does not offer it then, the next such option. When it offers neither, "
+               "the game's AI answers, and may pay. A rule of yours already on an event is kept. Which "
+               "events these are is not told: news events_answered shows each when it comes")
 _NAMESPACE_EVENTS: dict = {}
 
 
@@ -746,189 +829,26 @@ def namespace_events(ns: str) -> Optional[list]:
     root = game_dir()
     if root is None:
         return None
+    if root in _EVENT_INDEX:
+        return [e for e in _EVENT_INDEX[root] if e.startswith(ns + ".")]
     pat = re.compile(r"^(" + re.escape(ns) + r"\.[a-z0-9_]+)\s*=\s*\{", re.M)
     out: list = []
     try:
         for f in sorted((root / "events").rglob("*.txt")):
-            for m in pat.finditer(f.read_text(encoding="utf-8-sig", errors="replace")):
+            for m in pat.finditer(_GT.read(f)):
                 if m.group(1) not in out:
                     out.append(m.group(1))
-                    _EVENT_CACHE.setdefault(m.group(1), (True, str(f.relative_to(root))))
+                    _EVENT_CACHE.setdefault(m.group(1), (True, f.relative_to(root).as_posix()))
     except OSError:
         return None
     _NAMESPACE_EVENTS[ns] = out
     return out
 
 
-def _ai_base(opt: list) -> float:
-    """The `base` of an option's ai_chance (`ai_chance = N` or `{ base = N ... }`); 0 when it states none."""
-    for k, v in opt:
-        if k == "ai_chance":
-            if isinstance(v, str):
-                return float(v) if re.fullmatch(r"-?\d+(?:\.\d+)?", v) else 0.0
-            b = next((x for kk, x in v if kk == "base" and isinstance(x, str)), None) if isinstance(v, list) else None
-            return float(b) if b and re.fullmatch(r"-?\d+(?:\.\d+)?", b) else 0.0
-    return 0.0
-
-
-def offered_when(opt: list) -> str:
-    """When the game offers an option, by its own `trigger`: "always" (none), "unless" (every statement of it a
-    NOT or a NAND: offered unless a condition holds), "if" (offered only when its condition holds)."""
-    trig = [v for k, v in opt if k == "trigger"]
-    if not trig:
-        return "always"
-    t = trig[0]
-    if isinstance(t, list) and t and all(k in ("NOT", "NAND") for k, _v in t):
-        return "unless"
-    return "if"
-
-
-def guard_analysis(event: str) -> tuple:
-    """(choice, why): choice {event, option, else?, takes_gold, exposed?} when the event has an option that takes
-    gold (its whole body, option_pays_gold) and a free one with a key of its own; else (None, a NOT_GUARDED_WHY
-    code), or (None, None) when the files cannot say."""
-    import event_prices as _ep  # noqa: PLC0415
-    import faction_letters as FL  # noqa: PLC0415
-    found, where = event_in_files(event)
-    root = game_dir()
-    if not found or root is None:
-        return None, None
-    try:
-        tree = FL._parsed(root / where)
-    except OSError:
-        return None, None
-    body = next((v for k, v in tree if k == event and isinstance(v, list)), None)
-    opts = [v for k, v in body or [] if k == "option" and isinstance(v, list)]
-    if not opts:
-        return None, "no_options"
-    keys = [_ep.option_key(o) for o in opts]
-    if None in keys:
-        return None, "keys_unread"
-    pays = [bool(_PAYS_GOLD.search(FL._flat(o))) for o in opts]
-    if not any(pays):
-        return None, "no_gold_option"
-    if all(pays):
-        return None, "every_option_takes_gold"
-    # The bridge takes the first option whose key matches (event_rules.h decide): a key two options share names
-    # only the first, so a free option is named only by a key of its own
-    free = [i for i in range(len(opts)) if not pays[i] and keys.count(keys[i]) == 1]
-    if not free:
-        return None, "no_free_option_of_its_own_key"
-    when = {i: offered_when(opts[i]) for i in free}
-    by_weight = sorted(free, key=lambda i: (-_ai_base(opts[i]), i))
-    always = [i for i in free if when[i] == "always"]
-    unless = [i for i in by_weight if when[i] == "unless"]
-    fallback = always[0] if always else (unless[0] if unless else None)
-    rest = [i for i in by_weight if i != fallback]
-    best = rest[0] if rest else fallback
-    els = fallback if fallback is not None and fallback != best else (rest[1] if len(rest) > 1 else None)
-    out = {"event": event, "option": keys[best], "takes_gold": [k for k, p in zip(keys, pays) if p]}
-    if els is not None:
-        out["else"] = keys[els]
-    if not any(when[i] == "always" for i in (best, els) if i is not None):
-        # No named option is always offered: the AI's pick can stand, and the gold it can take is said
-        ex: dict = {"when": EXPOSED_WHEN,
-                    "named_offered": {keys[i]: (when[i] if when[i] == "always" else
-                                                f"{when[i]}: {FL._flat(next(v for k, v in opts[i] if k == 'trigger'))[:160]}")
-                                      for i in (best, els) if i is not None},
-                    "gold_options": []}
-        for i, p in enumerate(pays):
-            if p:
-                g = _ep.option_gold_taken(event, i)
-                ex["gold_options"].append({"option": keys[i], "takes": (
-                    g.get("gold") if isinstance((g or {}).get("gold"), (int, float)) else
-                    (g or {}).get("rule") or (g or {}).get("unknown") or "gold, by a statement the file computes")})
-        out["exposed"] = ex
-    return out, None
-
-
 def gold_guard_choice(event: str) -> Optional[dict]:
-    """For one event: {event, option, else?, takes_gold: [keys], exposed?} (guard_analysis); None when no rule
-    is set on it."""
-    return guard_analysis(event)[0]
-
-
-async def do_event_family(gw, a: dict, me: int, actor, ns: str, refuse) -> dict:
-    """op=set answer=decline on `<ns>.*`: a gold guard on each event of the namespace (gold_guard_choice); op=clear:
-    the rules this table holds for the namespace's events. Refused whole, nothing set, when the table cannot hold
-    them."""
-    R = _R()
-    op = str(a.get("op") or "set")
-    if op not in ("set", "clear"):
-        return refuse("family_op", f"an event family ({ns}.*) takes op=set or op=clear", ["op"])
-    events = namespace_events(ns)
-    if events is None:
-        return refuse("event_files_unread", "the game's event files are not readable here (set CK3_GAME_DIR to the "
-                                            "game/ folder): a family rule is read from them", ["event"])
-    if not events:
-        return refuse("event_not_found", f"no file under the game's events/ defines an event of {ns}", ["event"])
-    back = _d(R._unwrap_reply(await gw.read("query_event_rules", {"character_id": me})))
-    # a ruler with no table yet holds no rule (the bridge makes his table at the first set)
-    have = (_rules_of(back, me) or []) if back.get("success") is True else None
-    if have is None:
-        return R.envelope("do", ok=False, actor=actor, game=gw.game(),
-                          blocked=R.why_blocked("read_timeout", summary="query_event_rules did not answer: the "
-                                                                        "rules held now are needed first",
-                                                raw_reason=str(back.get("reason") or "no_reply")),
-                          bridge_health=gw.health)
-    held = {str(r.get("event")) for r in have}
-    if op == "clear":
-        mine = [e for e in events if e in held]
-        rows = []
-        for e in mine:
-            w = _d(R._unwrap_reply(await gw.write("set_event_rule", {"character_id": me, "op": "clear", "event": e})))
-            rows.append({"event": e, "cleared": w.get("success") is True,
-                         **({} if w.get("success") is True else {"refused": w.get("reason") or "no_reply"})})
-        return R.envelope("do", verdict="applied", actor=actor, game=gw.game(), bridge_health=gw.health,
-                          result={"intent": "event_rule", "op": "clear", "family": f"{ns}.*", "cleared": rows})
-    if a.get("answer") not in FAMILY_ANSWERS or a.get("option") is not None or a.get("else") not in (None, "", "ai"):
-        return refuse("family_answer", f"a family rule ({ns}.*) is answer=decline with no option and no else: it "
-                                       "names, on each event, the option that takes no gold (" + FAMILY_RULE + ")",
-                      ["answer"])
-    analysed = [(e,) + guard_analysis(e) for e in events]
-    choices = [c for _e, c, _w in analysed if c]
-    unguarded: dict = {}
-    for e, c, w in analysed:
-        if c is None:
-            unguarded.setdefault(w or "files_unread", []).append(e)
-    new = [c for c in choices if c["event"] not in held]
-    kept = [c["event"] for c in choices if c["event"] in held]
-    if len(held) + len(new) > RULES_MAX:
-        return refuse("too_many_rules", f"{len(new)} rules for {ns}.* beside the {len(held)} you hold: the table "
-                                        f"holds {RULES_MAX} a ruler. Nothing was set; clear some (op=clear)", ["event"],
-                      result={"intent": "event_rule", "family": f"{ns}.*", "would_set": len(new), "held": len(held)})
-    rows = []
-    for c in new:
-        p = {"character_id": me, "op": "set", "event": c["event"], "answer": "option", "option": c["option"],
-             **({"else": c["else"]} if c.get("else") else {})}
-        w = _d(R._unwrap_reply(await gw.write("set_event_rule", p)))
-        rows.append({"event": c["event"], "option": c["option"], **({"else": c["else"]} if c.get("else") else {}),
-                     "takes_gold": c["takes_gold"], **({"exposed": c["exposed"]} if c.get("exposed") else {}),
-                     "set": w.get("success") is True,
-                     **({} if w.get("success") is True else {"refused": w.get("reason") or "no_reply"})})
-    back = _d(R._unwrap_reply(await gw.read("query_event_rules", {"character_id": me})))
-    now = _rules_of(back, me) if back.get("success") is True else None
-    if now is not None:
-        got = {str(r.get("event")) for r in now}
-        for r in rows:
-            r["read_back"] = r["event"] in got
-    result = {"intent": "event_rule", "op": "set", "family": f"{ns}.*", "events_in_files": len(events),
-              "guarded": rows, "rule": FAMILY_RULE, "rule_holds": RULE_HOLDS, "not_covered": FAMILY_NOT_COVERED,
-              "exposed": [c["event"] for c in choices if c.get("exposed")],
-              **({"kept_yours": kept} if kept else {}),
-              "no_gold_option": len(unguarded.get("no_gold_option") or []),
-              "not_guarded": {"count": len(events) - len(choices), "of": len(events),
-                              "events": {w: {"why": NOT_GUARDED_WHY.get(w, "the event's file was not readable"),
-                                             "events": es} for w, es in unguarded.items()}},
-              "readback": {"via": "query_event_rules", "read": now is not None}}
-    bad = [r["event"] for r in rows if not r["set"] or r.get("read_back") is False]
-    if bad:
-        return R.envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), result=result,
-                          blocked=R.write_blocked(gate="write_not_applied", raw_reason="readback_disagrees",
-                                                  summary=f"{len(bad)} of the family's rules did not hold: "
-                                                          + ", ".join(bad[:4])),
-                          bridge_health=gw.health)
-    return R.envelope("do", verdict="applied", actor=actor, game=gw.game(), result=result, bridge_health=gw.health)
+    """What the policy "take no option that takes gold" is on one event, as the bridge's rule (event_policy.choice); None when
+    there is nothing to guard or no rule can."""
+    return _pol.choice(event, {"answer": "decline"})
 
 
 def family_of(event: Any) -> Optional[str]:
@@ -940,47 +860,54 @@ def family_of(event: Any) -> Optional[str]:
 
 
 def guard_call(event: Any) -> Optional[dict]:
-    """The call that sets the gold guard on `event`'s family, when the event's options include one that takes gold
-    and one that does not; else None."""
+    """The call that sets the gold guard on `event`'s family. Whether the event has a free option does not change it."""
     fam = family_of(event)
-    if fam is None or gold_guard_choice(event) is None:
+    if fam is None:
         return None
     return {"tool": "do", "args": {"intent": "event_rule", "args": {"op": "set", "event": fam, "answer": "decline"}}}
 
 
-#: What the spending preset leaves to the event rules, and the call that guards the family that pays gold most: a
-#: stress event (stress_threshold.*) offers a coping trait that takes 50 gold or more (improvident, profligate:
-#: medium_gold_value at the least, whose floor is medium_gold_min_value 50);
-#: once the ruler has the trait the game's AI weighs that option +200 at every later one, and the trait's decision
-#: (in the preset now) pays again every 3 years
+#: What the spending preset leaves to the event rules
 SPENDING_EVENTS_ROW = {
-    "not_covered": ("the game's AI answers your ruler's events itself: a veto drops a command, and an event's "
-                    "option is no command. Each stress event (stress_threshold.*) can offer a coping trait that "
-                    "takes 50 gold or more at once (improvident, profligate), and with that trait the AI picks it at "
-                    "every later stress event"),
-    "guard": {"tool": "do", "args": {"intent": "event_rule", "args": {"op": "set", "event": "stress_threshold.*",
-                                                                     "answer": "decline"}}},
-    "guard_does": "one rule on each stress event whose options take gold, before any fires: " + FAMILY_RULE,
+    "not_covered": ("the game's AI answers your ruler's events itself, and some options take gold: a veto drops a "
+                    "command, and an event's option is no command. An event_rule answers an event in advance; "
+                    "event=\"<family>.*\" with answer=decline guards a whole family of events, met or not (the part "
+                    "of an event's name before the dot, news events_answered)"),
+    "guard_does": FAMILY_RULE,
 }
 
 
-VARIANT_UNMATCHED = "no option of this variant does what the rule's option does: not set; set it by its own key"
-VARIANT_ELSE_PAYS = "on this variant the rule's else option pays gold: not set; set it with the free option as else"
-
-
 # ── do(intent="event_rule") ───────────────────────────────────────────────────
+#: Said of a rule with an option, an index, an else or another coin on an event that has not come, or on a family: by the
+#: form of the call alone, in the same words whatever the name is
+NAMES_AN_OPTION = ("an event that has not come to you, and a family of events, take a rule in general words alone, whatever the "
+                   "name: answer=decline (take no option that takes gold), or answer=pay_up_to with amount=<the most gold to "
+                   "pay> and keep=<the gold the purse must still hold after it> (0 when left out). No option, no else, no other "
+                   "coin. When the event has come, news events_answered shows its options, and a rule may name one of them. "
+                   "Nothing was set")
+POLICY_TAKES_NO_OPTION = ("decline and pay_up_to take no option, no else and no coin but gold: they are rules in general words. "
+                          "answer=option or answer=pay_if names an option of an event that has come. Nothing was set")
+NOT_AN_OPTION_SHOWN = "that is not an option this event has shown you, by name or by place"
+NOT_TAKEN = ("no rule was set: this toolkit does not take this one for the event. Why is not told, since it does not rest on "
+             "anything the event has shown you")
+NO_FREE_OPTION_SHOWN = "every option this event has shown takes gold, so there is none this rule could take. Nothing was set"
+NOTHING_HELD = ("you hold no rule under that name, so none of yours was cleared. A rule set before this server started is "
+                "cleared by this call too")
+
+
 async def do_event_rule(gw, a: dict, character_id: int, actor) -> dict:
-    """op=set {event, answer, option, else, currency, amount}; op=clear {event}; op=watch
-    (record every pick, no rule); op=list (the rules and the last picks)."""
+    """op=set {event, answer, option, else, currency, amount, keep}; op=clear {event}; op=watch
+    (record every pick, no rule); op=list (the rules and the last picks). `event` is an event's key, a family,
+    `<namespace>.*`, or a plain name (shown.PLAIN_NAMES). What is said of a rule on an event that has not come rests on the form of the call alone."""
     R = _R()
+    import shown as _sh  # noqa: PLC0415
+    import news as _N  # noqa: PLC0415
     me = character_id or R._as_int((actor or {}).get("id"))
     op = str(a.get("op") or ("set" if a.get("answer") else "list"))
-    event = str(a.get("event") or "")
-    answer = a.get("answer")
-    option = a.get("option")
-    currency = a.get("currency")
-    amount = a.get("amount")
-    else_ = a.get("else")    # "ai" (default) or a second option, when the rule's cannot be taken
+    event, plain = _sh.named(a.get("event"))
+    said_as = plain or event            # every reply names the event as the call did
+    answer, option, else_ = a.get("answer"), a.get("option"), a.get("else")    # else: "ai" (default) or a second option
+    currency, amount, keep = a.get("currency"), a.get("amount"), a.get("keep")
 
     def refuse(code: str, summary: str, fields=None, result=None):
         return R.envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), result=result,
@@ -989,13 +916,13 @@ async def do_event_rule(gw, a: dict, character_id: int, actor) -> dict:
                                                   fix={"rejected_fields": fields} if fields else None),
                           bridge_health=gw.health)
 
+    def done(result: dict) -> dict:
+        return R.envelope("do", verdict="applied", actor=actor, game=gw.game(), bridge_health=gw.health,
+                          result={"intent": "event_rule", "op": op, **result})
+
     if op not in EVENT_RULE_OPS:
         return refuse("op_must_be_set_clear_watch_or_unwatch", f"args.op is one of {', '.join(EVENT_RULE_OPS)}",
                       ["op"])
-    fam = FAMILY_RE.match(event)
-    if fam and op in ("set", "clear"):
-        # event="<namespace>.*": a gold guard on each of the namespace's events, set before any of them fires
-        return await do_event_family(gw, a, me, actor, fam.group(1), refuse)
     if op == "list":
         raw = _d(R._unwrap_reply(await gw.read("query_event_rules", {"character_id": me})))
         if raw.get("success") is not True:
@@ -1003,371 +930,275 @@ async def do_event_rule(gw, a: dict, character_id: int, actor) -> dict:
                               blocked=R.why_blocked("read_timeout", summary="query_event_rules did not answer",
                                                     raw_reason=str(raw.get("reason") or "no_reply")),
                               bridge_health=gw.health)
-        rules = _rules_of(raw, me)
         picks = _picks_of(raw, me)
         return R.envelope("do", actor=actor, game=gw.game(), bridge_health=gw.health, result={
-            "intent": "event_rule", "op": "list", "watched": rules is not None, "rules": rules or [],
+            "intent": "event_rule", "op": "list", "watched": _rules_of(raw, me) is not None, "rules": _sh.rules(me),
+            "earlier_rules": _sh.EARLIER_NOTE,
+            **({"not_set": "a read: no rule was set or changed. args.answer names what to answer"} if event else {}),
             "picks": [pick_row(p) for p in picks[-LIST_PICKS:]], "picks_total": len(picks),
+            **({"options_note": _sh.OPTIONS_NOTE} if picks else {}),
+            **({"event_shown": _sh.event_shown(me, event) or _sh.NOT_MET} if event else {}),
             "hook_installed": raw.get("hook_installed"),
             **({"disabled_by_env": True} if raw.get("disabled_by_env") else {})})
-    params: dict = {"character_id": me, "op": op}
-    checked = None
-    floored_at = None
-    if op in ("set", "clear"):
-        if not event:
-            return refuse("event_required", "args.event is the event's key (court_chaplain_task.0301)", ["event"])
-        params["event"] = event
+
+    # ── what the form of the call decides, whatever the event ──
+    if op != "watch" and not event:
+        return refuse("event_required", "args.event is an event's key, a family of events (<family>.*), or one of the plain names "
+                      f"{_sh.PLAIN_NAMES_SAID}", ["event"])
+    rule: dict = {}
     if op == "set":
         if answer not in EVENT_ANSWERS:
             return refuse("answer_must_be_option_decline_or_pay_if",
                           f"args.answer is one of {', '.join(EVENT_ANSWERS)}", ["answer"])
-        params["answer"] = answer
-        oi = _int(option)
-        if oi is not None:
-            params["option_index"] = oi
-        elif isinstance(option, str) and option:
-            params["option"] = option
-        elif option is not None:
-            return refuse("bad_option_key", "args.option is the option's key or its index (0 = the first)",
-                          ["option"])
-        if answer == "pay_if":
-            if currency is not None:
-                params["currency"] = currency
+        rule["answer"] = answer
+        if answer in ("pay_if", "pay_up_to"):
             if _int(amount) is None:
-                return refuse("amount_required", "pay_if needs args.amount (whole gold, prestige or piety)",
-                              ["amount"])
-            params["amount"] = _int(amount)
-        if else_ not in (None, "", "ai"):
-            if not isinstance(else_, str) or else_ == option:
-                return refuse("bad_else_option_key", "args.else is 'ai' (the default) or another option's key",
-                              ["else"])
-            params["else"] = else_
-        found, where = event_in_files(event)
-        if found is False:
-            return refuse("event_not_found", f"no file under the game's events/ defines {event}", ["event"])
-        checked = {"in_game_files": found, ("file" if found else "why"): where}
-        if found and option is not None:
-            # (a seated game, step 16: a rule 0302 -> 0301.a answered "applied"; 0301.a is not an option of
-            # 0302): an option the event's file does not have is refused, naming the event's options
-            import faction_letters as FL  # noqa: PLC0415
-            opts, _why = FL.letter_options(event)
-            keys = [o.get("key") for o in opts or []]
-            # a key is refused only when the file names every option (a stress event's options are named by
-            # the game at fire time, stress_threshold.1731.e.journaller.gain: the file cannot say); an index
-            # past the last option is refused whenever the options were read
-            if opts is not None and (not (oi is not None and 0 <= oi < len(opts)) if oi is not None
-                                     else (None not in keys and option not in keys)):
-                return refuse("option_not_in_event",
-                              f"{option} is not an option of {event}; its options: "
-                              + ", ".join(f"{o['index']}={o.get('key')}" for o in opts) + ". Nothing was set",
-                              ["option"], result={"intent": "event_rule", "options": opts})
-        if found and isinstance(option, str) and option:
-            # Whether the game offers the option, as far as its file says
-            import faction_letters as FL  # noqa: PLC0415
-            off = FL.option_offered(event, option)
-            if off.get("offered") != "always":
-                checked["option_offered"] = dict(off, rule=FL.OFFER_RULE)
-        if found and else_ not in (None, "", "ai"):
-            # The else is checked against the event's options whether or not the rule names its own option: an
-            # else the event does not have never matches at fire time, and the game's AI then picks (a pay_if rule
-            # with else=decline and no option let the AI pay a three-option claim letter)
-            import faction_letters as FL  # noqa: PLC0415
-            opts, _ = FL.letter_options(event)
-            keys = [o.get("key") for o in opts or []]
-            if opts is not None and None not in keys and else_ not in keys:
-                fo = free_option(event)
-                return refuse("bad_else_option_key",
-                              f"{else_} is not an option of {event}, so it would never be taken and the game's AI "
-                              "would pick instead; its options: "
-                              + ", ".join(f"{o['index']}={o.get('key')}" for o in opts) + ". Nothing was set"
-                              + (f"; the option that pays nothing: else={fo}" if fo else ""), ["else"],
-                              result={"intent": "event_rule", "options": opts, **({"instead": {
-                                  "tool": "do", "args": {"intent": "event_rule", "args": dict(
-                                      {k: a[k] for k in a if k != "else"}, op="set", **{"else": fo})}}}
-                                  if fo else {})})
-        if found and answer == "option" and option is not None and a.get("debt") is not True \
-                and await _pays_claim_letter(event, option):
-            # (1090.11.06: an always-pay rule on 0301.a paid the 108-gold letter at 38.19 gold, -68
-            # after; the tool had warned at set-up, and nothing refused it at fire time): an always-pay claim-letter
-            # rule pays only from a purse that covers the letter, unless args.debt is true. It is set as pay_if at
-            # the letter's price with the free option as its else, so the bridge declines at fire time when the gold
-            # is short (event_rules.h compares the gold with the amount then), and refresh_letter_floors keeps the
-            # amount at the price as the chaplain's learning moves
-            import news as _N  # noqa: PLC0415
-            lv = await _N.chaplain_learning(gw, await gw.read("query_council", {"character_id": me}))
-            cost = letter_price_high(lv, option)
-            fo = free_option(event)
-            if cost is None or fo is None:
-                return refuse("letter_floor_unread",
-                              "an always-pay letter rule pays only from a purse that covers the letter, and "
-                              + ("the chaplain's learning (the letter's price) was not read" if cost is None else
-                                 f"{event} has no option that pays nothing to take when the gold is short")
-                              + f". Nothing was set; args.debt=true pays at any gold, into debt ({DEBT_FORBIDS})",
-                              ["answer"])
-            amount = int(-(-cost // 1))
-            answer, else_ = "pay_if", fo
-            params.update(answer="pay_if", currency="gold", amount=amount, **{"else": fo})
-            checked["always_pay_floor"] = {"set_as": f"pay_if gold>={amount} else={fo}", "letter_costs": cost,
-                                           "why": ALWAYS_PAY_FLOOR}
-            floored_at = amount
-        elif found and answer == "option" and a.get("debt") is True:
-            checked["debt"] = "set: this rule pays at any gold, into debt too"
-        if found and answer == "decline":
-            # (`0302 decline` refused needs_two_options; 0302 has three options and the 0301
-            # rule set just before had already put 0302 on its free option): decline on a letter of three or more
-            # options takes the one option that does nothing, by what each option does
-            fo = free_option(event)
-            import faction_letters as FL  # noqa: PLC0415
-            opts3, _ = FL.letter_options(event)
-            if fo is not None and opts3 is not None and len(opts3) > 2:
-                answer = "option"
-                params.update(answer="option", option=fo)
-                params.pop("option_index", None)
-                checked["decline_as"] = {"option": fo, "why": DECLINE_AS_FREE}
-        if found and answer in ("decline", "pay_if"):
-            # Decline and pay_if choose between exactly two options; on an event
-            # with more the bridge keeps the AI's pick at every firing (needs_two_options)
-            import faction_letters as FL  # noqa: PLC0415
-            opts, _ = FL.letter_options(event)
-            fo = free_option(event) if answer == "pay_if" and opts is not None and len(opts) > 2 else None
-            if fo is not None and else_ in (None, "", "ai") and fo != option:
-                # pay_if on a letter of three or more options: when the gold does not cover it, the option that
-                # does nothing (the decline), found by what each option does
-                else_ = params["else"] = fo
-                checked["else_by_effect"] = fo
-            elif answer == "pay_if" and opts is not None and len(opts) > 2 and else_ not in (None, "", "ai"):
-                pass                          # The named else option is taken when the amount is not covered
-            elif opts is not None and len(opts) != 2:
-                rk = FL.refuse_key(opts)
-                return refuse("needs_two_options",
-                              f"{event} has {len(opts)} options; {answer} chooses between two, so the game's AI "
-                              "would keep answering it. Name the option: answer=option, option="
-                              + (rk if rk else "<its key or index>")
-                              + (f" ({FL.REFUSE_MEANS})" if rk else ""),
-                              ["answer"], result={"intent": "event_rule", "options": opts})
-        if found and answer == "pay_if" and else_ not in (None, "", "ai") and option_pays_gold(event, else_):
-            # The else is taken
-            # exactly when the gold does not cover the amount, so an else that pays gold pays from a purse below it
-            fo = free_option(event)
-            return refuse("else_pays_gold",
-                          f"{else_} pays gold too: a pay_if rule takes its else when the gold is below {amount}, so "
-                          f"it would pay from less, into debt ({DEBT_FORBIDS}). Nothing was set"
-                          + (f"; the option that pays nothing: else={fo}" if fo else ""), ["else"],
-                          result={"intent": "event_rule", **({"instead": {"tool": "do", "args": {
-                              "intent": "event_rule", "args": dict({k: a[k] for k in a if k != "else"}, op="set",
-                                                                   **{"else": fo})}}} if fo else {})})
-    if op == "set":
-        # (a seated game, step 16, 1071: an always-pay rule paid the Athlone letter at 9 gold, -104, and every
-        # declaration stayed refused into 1079): a rule that pays a claim letter while the gold held does not cover
-        # it is refused; its `instead` pays only from a purse that does (pay_if at the letter's price)
-        cw = await letter_cost_warning(gw, me, event, answer, option, amount)
-        if cw and not (answer == "option" and a.get("debt") is True):     # Debt accepted, said in cost_warning
-            frm = (f"whenever the gold is at least {cw['pays_from']}" if "pays_from" in cw
-                   else f"from {cw['gold']} gold")
-            return refuse("pays_letter_into_debt",
-                          f"this rule pays the next claim letter ({cw['each_letter']} gold) {frm}: "
-                          f"{cw['debt']}. Nothing was set; cost_warning.instead pays only while the gold covers it",
-                          ["answer", "amount"], result={"intent": "event_rule", "cost_warning": cw})
-    raw = _d(R._unwrap_reply(await gw.write("set_event_rule", params)))
-    if raw.get("success") is not True:
-        code = str(raw.get("reason") or "no_reply")
-        return refuse(code, f"the bridge refused: {code}", result={"intent": "event_rule", "op": op, "raw": raw})
-    variants = []
-    if op in ("set", "clear"):
+                return refuse("amount_required", f"{answer} needs args.amount (whole gold"
+                              + (", prestige or piety)" if answer == "pay_if" else ", the most to pay)"), ["amount"])
+            kept = 0 if keep is None or answer == "pay_if" else _int(keep)
+            if kept is None or not 0 <= _int(amount) <= _pol.AMOUNT_MAX or not 0 <= kept <= _pol.AMOUNT_MAX:
+                return refuse("bad_amount", f"args.amount and args.keep are whole numbers from 0 to {_pol.AMOUNT_MAX}",
+                              ["amount", "keep"])
+            rule["amount"] = _int(amount)
+            if answer == "pay_up_to":
+                rule["keep"] = kept
+        if event_in_files(_N.CLAIM_LETTERS[0])[0] is None:
+            # the files are not readable at all: said of every event alike
+            return refuse("event_files_unread", "the game's event files did not read, so no rule can be checked, whichever the "
+                          "event. Nothing was set; ask again", ["event"])
+        if _sh.twin_met(me, event):
+            return refuse("option_not_for_a_player", f"{_twins.SAME_WORDS}. Nothing was set", ["event"])
+        policy, came = answer in _pol.POLICIES, _sh.met(me, event)
+        named = option is not None or else_ not in (None, "", "ai") or (policy or not came) and (
+            currency not in (None, "", "gold") or a.get("debt") is True)
+        if not came and (named or not policy):
+            return refuse("names_an_option", NAMES_AN_OPTION, ["event", "answer", "option", "else", "currency", "debt"])
+        if policy and named:
+            return refuse("policy_takes_no_option", POLICY_TAKES_NO_OPTION, ["option", "else", "currency", "debt"])
+        if event not in _sh.own_rules_of(me) and len(_sh.own_rules_of(me)) >= RULES_MAX:
+            return refuse("too_many_rules", f"you hold {RULES_MAX} rules, a family counted as one, which is the most. Nothing "
+                          "was set; op=clear gives one up", ["event"])
+
+    # ── what the bridge can do for this ruler, asked before anything is looked up ──
+    code = await _pol.watch(gw, me)
+    if code:
+        return refuse(code, f"the bridge refused: {code}",
+                      result={"intent": "event_rule", "op": op, "raw": {"success": False, "reason": code}})
+    if op == "watch":
+        return done({"rules": _sh.rules(me)})
+    await asyncio.to_thread(_pol.warm)
+    if op == "clear":
+        held = _sh.forget_asked(me, event)
+        _pol.drop_explicit(me, event)
         for ev in (event,) + variants_of(event):
-            # The rule now set on the letter is the floored always-pay one, or not
-            if floored_at is None:
-                _FLOORED.pop((me, ev), None)
-            else:
-                _FLOORED[(me, ev)] = floored_at
-        # The same rule on each variant of the event, its options matched by effect
-        for other in variants_of(event):
-            vr = variant_rule(event, other, params) if op == "set" else dict(params, event=other)
-            if vr is None:
-                variants.append({"event": other, "set": False, "why": VARIANT_UNMATCHED})
-                continue
-            if vr.get("answer") == "pay_if" and vr.get("else") and option_pays_gold(other, vr["else"]):
-                variants.append({"event": other, "set": False, "why": VARIANT_ELSE_PAYS})
-                continue
-            vraw = _d(R._unwrap_reply(await gw.write("set_event_rule", vr)))
-            variants.append({"event": other, "set": vraw.get("success") is True,
-                             **{k: vr[k] for k in ("answer", "option", "else", "amount") if k in vr},
-                             **({} if vraw.get("success") is True else {"refused": vraw.get("reason") or "no_reply"})})
-    back = _d(R._unwrap_reply(await gw.read("query_event_rules", {"character_id": me})))
-    rules = _rules_of(back, me) if back.get("success") is True else None
-    result = {"intent": "event_rule", "op": op, "rules": rules if rules is not None else raw.get("rules"),
-              "readback": {"via": "query_event_rules", "read": rules is not None}}
-    if checked is not None:
-        result["event_check"] = checked
-    if variants:
-        result["variants"] = variants
-    if op == "set":
-        result["applies_to"] = ("every time the game fires this event for your ruler, from now on until "
-                                "changed; if the rule's option cannot be taken: "
-                                + (f"{else_} when the game offers it, else " if else_ not in (None, "", "ai") else "")
-                                + "the game's AI picks, and news names it the AI's")
-        cw = await letter_cost_warning(gw, me, event, answer, option, amount)
-        if cw:
-            result["cost_warning"] = cw
-        lf = await letter_facts(gw, me, event, answer, option, rules)
-        if lf:
-            result["claim_letter"] = lf
-        oe = named_option_effects(event, params.get("option", option), params.get("else"),
-                                  params.get("option_index"))
-        if oe:
-            result["option_effects"] = oe
-        here = [r for r in rules or [] if r.get("event") == event and r.get("answer") == answer]
-        if rules is not None and not here:
-            return R.envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), result=result,
-                              blocked=R.write_blocked(gate="write_not_applied", raw_reason="readback_disagrees",
-                                                      summary="the bridge's table does not hold the rule just set"),
-                              bridge_health=gw.health)
-    return R.envelope("do", verdict="applied", actor=actor, game=gw.game(), result=result,
-                      bridge_health=gw.health)
+            _FLOORED.pop((me, ev), None)
+        await _pol.put(gw, me, cleared=event)
+        if not held:
+            return refuse("no_rule_for_event", NOTHING_HELD, ["event"], result={"intent": "event_rule", "op": op,
+                                                                                "rules": _sh.rules(me)})
+        return done({"cleared": said_as, "rules": _sh.rules(me)})
+    if policy:
+        if came:
+            # he has seen its options: what cannot be kept on them is said now
+            if _pol.guards(event) and _pol.choice(event, rule) is None:
+                seen = _sh.seen(me, event)
+                all_gold = bool(seen) and all(_shown_gold(event, o) for o in seen)
+                return refuse(*(("else_pays_gold", NO_FREE_OPTION_SHOWN) if all_gold else ("rule_not_taken", NOT_TAKEN)),
+                              ["answer"], result={"intent": "event_rule", "event_shown": _sh.event_shown(me, event)})
+        for ev in (event,) + variants_of(event):
+            _FLOORED.pop((me, ev), None)
+        _pol.drop_explicit(me, event)
+        _sh.note_asked(me, event, rule, plain)
+        await _pol.put(gw, me)
+        return done({"event": said_as, "rule": _sh.say(said_as, rule), "does": _sh.POLICY_DOES[answer], "told": _sh.POLICY_TOLD,
+                     "rules": _sh.rules(me), **({"event_shown": _sh.event_shown(me, event)} if came else {})})
+    return await _rule_by_option(gw, a, me, event, rule, refuse, done, plain)
 
 
-def named_option_effects(event: str, option: Any, else_: Any = None, index: Any = None) -> Optional[dict]:
-    """{option key: what it does, read from the event's file and the scripted effects it calls
-    (event_prices.option_effects_brief), ..., "note"} for each option a rule names (its option, its else); None when
-    it names none. Fact only: the effects as the files set them, or which could not be read."""
-    import event_prices as _ep  # noqa: PLC0415
-    import faction_letters as FL  # noqa: PLC0415
-    names: list = []
-    oi = _int(index) if index is not None else _int(option)
-    if oi is not None:
-        opts, _why = FL.letter_options(event)
-        key = (opts[oi].get("key") if opts and 0 <= oi < len(opts) else None)
-        names.append(key if key else oi)
-    elif isinstance(option, str) and option:
-        names.append(option)
-    if isinstance(else_, str) and else_ not in ("", "ai") and else_ not in names:
-        names.append(else_)
-    if not names:
-        return None
-    out: dict = {str(n): _ep.option_effects_brief(event, n) for n in names}
-    out["note"] = _ep.OPTION_EFFECTS_NOTE
-    return out
-
-
-async def letter_facts(gw, me: int, event: str, answer: Any, option: Any, rules) -> Optional[dict]:
-    """A recorded case (claim letters cost about 402 gold in one test run and 381 in another, most unused; and a
-    rule on 0301 did not cover a 0302 letter): at the call that sets a rule on a chaplain's claim letter, what one
-    letter costs, how long the claim lasts, how many months of income that is, and the gold the realm's next title
-    still needs; and the letter's other event when no rule covers it. None for another event."""
-    import news as _N  # noqa: PLC0415
-    if event not in _N.CLAIM_LETTERS:
-        return None
+async def _rule_by_option(gw, a: dict, me: int, event: str, rule: dict, refuse, done, plain=None) -> dict:
+    """op=set answer=option | pay_if on an event that came: only the options it was shown exist here, by name or by their
+    place among those shown. A refusal gives its reason when what was shown holds it, and says that it is not told when not."""
     R = _R()
-    out: dict = {}
-    have = {str(r.get("event")) for r in rules or [] if isinstance(r, dict)}
-    other = [e for e in _N.CLAIM_LETTERS if e != event and e not in have]
-    if other:
-        calls = _N.letter_rule_calls(None)
-        out["not_covered"] = {e: calls[e] for e in other}
-        out["why"] = ("the chaplain's letter comes as either event; a rule on one does not answer the other "
-                      "(the AI pays a 0302 letter, into debt, under a rule set only on 0301)")
-    pays = answer == "pay_if" or (answer == "option" and option not in (_N.CLAIM_DECLINE_OPTION, 1, "1"))
-    if not pays:
-        return out or None
-    purse = _d((await R.ruler_purse(gw, me)) or {})
-    gold, inc = purse.get("gold"), purse.get("monthly_income")
-    lv = await _N.chaplain_learning(gw, await gw.read("query_council", {"character_id": me}))
-    pr = _N.claim_letter_price(lv)
-    if pr is None:
-        out["each_letter"] = "unread: the chaplain's learning was not read"
+    import shown as _sh  # noqa: PLC0415
+    import news as _N  # noqa: PLC0415
+    answer, currency = rule["answer"], a.get("currency") or "gold"
+    seen, shown_now = _sh.seen(me, event), {"intent": "event_rule", "event_shown": _sh.event_shown(me, event)}
+
+    def one(x: Any) -> Optional[str]:
+        i = _int(x)
+        if i is not None:
+            return seen[i] if 0 <= i < len(seen) else None
+        return x if isinstance(x, str) and x in seen else None
+    said = f"; the options shown: {', '.join(seen) or 'none'}. Nothing was set"
+    if answer == "option" and a.get("option") in (None, ""):
+        return refuse("option_required", f"answer=option names one of the options shown{said}", ["option"], shown_now)
+    if a.get("option") in (None, ""):
+        gold = [o for o in seen if _shown_gold(event, o)]
+        option = gold[0] if len(gold) == 1 else seen[0] if seen else None
+    else:
+        option = one(a.get("option"))
+    if option is None:
+        return refuse("option_not_shown", NOT_AN_OPTION_SHOWN + said, ["option"], shown_now)
+    given_else = a.get("else") if a.get("else") not in (None, "", "ai") else None
+    els = one(given_else) if given_else is not None else None
+    if given_else is not None and els is None:
+        return refuse("option_not_shown", NOT_AN_OPTION_SHOWN + said, ["else"], shown_now)
+    if els == option:
+        return refuse("bad_else_option_key", f"args.else is 'ai' (the default) or another option than the rule's own{said}",
+                      ["else"], shown_now)
+    if answer == "pay_if":
+        if currency not in EVENT_CURRENCIES:
+            return refuse("bad_currency", f"args.currency is one of {', '.join(EVENT_CURRENCIES)}", ["currency"])
+        rule["currency"] = currency
+    given = {**rule, "option": option, **({"else": els} if els else {})}
+    params = dict(given)
+    floored = price_unread = False
+    if event in _N.CLAIM_LETTERS:
+        got = await _letter_rule(gw, me, event, params, a.get("debt") is True, refuse)
+        if "ok" in got:
+            return got
+        params, floored, price_unread = got["params"], got["floored"], got["price_unread"]
+    elif answer == "pay_if":
+        others = [o for o in seen if o != option]
+        if els is None and len(others) != 1:
+            return refuse("needs_two_options", "pay_if takes one option when the amount is held and another when it is not: "
+                          + ("only one is shown" if not others else "name the other with args.else") + said, ["else"], shown_now)
+        els = params["else"] = els or others[0]
+        if _shown_gold(event, els):
+            return refuse("else_pays_gold", f"{els} takes gold too: a pay_if rule takes it when you hold less than the "
+                          f"amount, so it would pay from less, into debt ({DEBT_FORBIDS}). Nothing was set", ["else"], shown_now)
+        if _pol.key_takes_gold(event, els):
+            return refuse("rule_not_taken", NOT_TAKEN, ["option", "else"], shown_now)
+    row = await asyncio.to_thread(_pol.by_key, event, params)
+    if row is None or any(shut_option(event, params[k]) for k in ("option", "else") if params.get(k)):
+        return refuse("rule_not_taken", NOT_TAKEN, ["option", "else"] if params.get("else") else ["option"], shown_now)
+    rows = {event: row}
+    own = _sh.own_rules_of(me)
+    for other in variants_of(event):
+        # The same rule on the letter's other form, its options matched by effect
+        vr = variant_rule(event, other, params) if other not in own else None
+        if vr is None or any(shut_option(other, vr[k]) for k in ("option", "else") if vr.get(k)) or (
+                vr.get("answer") == "pay_if" and vr.get("else") and _pol.key_takes_gold(other, vr["else"])):
+            continue
+        vrow = _pol.by_key(other, vr)
+        if vrow is not None:
+            rows[other] = vrow
+    before, before_plain = own.get(event), _sh.word(me, event)
+    _sh.note_asked(me, event, given, plain)
+    why = await _pol.send(gw, me, event, row)
+    if why and why not in ("too_many_rules", "bad_option_key", "bad_option_index", "bad_else_option_key", "bad_event_key",
+                           "else_is_the_rules_own_option", "option_required"):
+        _sh.forget_asked(me, event)
+        return refuse(why, f"the bridge refused: {why}",
+                      result={"intent": "event_rule", "op": "set", "raw": {"success": False, "reason": why}})
+    if why:
+        _sh.forget_asked(me, event)
+        if before is not None:
+            _sh.note_asked(me, event, before, before_plain if before_plain != event else None)
+        _pol._LOG.warning("event rules of %s: set %s was not taken: %s", me, event, why)
+        return refuse("rule_not_taken", NOT_TAKEN, ["option"], shown_now)
+    _pol.explicit(me, event, rows)
+    for ev in (event,) + variants_of(event):
+        # The rule now set on the letter pays only a purse that covers it, or not
+        if floored:
+            _FLOORED[(me, ev)] = params["amount"]
+        else:
+            _FLOORED.pop((me, ev), None)
+    await _pol.put(gw, me)
+    now = await _pol._table(gw, me)
+    result = {"event": plain or event, "rule": _sh.say(plain or event, given), "rules": _sh.rules(me),
+              "readback": {"via": "query_event_rules", "read": now is not None}, **_sh.rule_reply(me, event, given.get("else"))}
+    if price_unread:
+        result["warning"] = _sh.CLAIM_PRICE_UNREAD
+    if now is not None and event not in now:
+        return R.envelope("do", ok=False, verdict="rejected", actor=None, game=gw.game(),
+                          result={"intent": "event_rule", "op": "set", **result},
+                          blocked=R.write_blocked(gate="write_not_applied", raw_reason="readback_disagrees",
+                                                  summary="the bridge's table does not hold the rule just set"),
+                          bridge_health=gw.health)
+    return done(result)
+
+
+def shut_option(event: str, option: Any) -> bool:
+    """Whether a player's window would not let him choose the option as this ruler can (faction_letters.window_shut)."""
+    import faction_letters as FL  # noqa: PLC0415
+    return FL.window_shut(event, option) not in (None, FL.NOT_ITS_OPTION)
+
+
+async def _letter_rule(gw, me: int, event: str, params: dict, debt: bool, refuse) -> dict:
+    """The rule on the chaplain's claim letter so that it never pays from a purse that does not cover it, unless debt is
+    asked for: {params, floored, price_unread}, or a refusal's envelope."""
+    import news as _N  # noqa: PLC0415
+    params = dict(params)
+    option, fo = params["option"], free_option(event)
+    pays = await _pays_claim_letter(event, option)
+    out = {"params": params, "floored": False, "price_unread": False}
+    if params["answer"] == "option" and (debt or not pays):
         return out
-    cost = pr.get("gold", pr.get("gold_high"))
-    duchy = option == _N.CLAIM_DUCHY_OPTION
-    if duchy:
-        cost = _N.claim_duchy_gold_cost(lv)
-    out["each_letter"] = {"gold": cost, "basis": _N.CLAIM_DUCHY_BASIS if duchy else _N.CLAIM_PRICE_RULE[:120]}
-    out["claim_lasts"] = "until your ruler's death unless pressed: " + _N.CLAIM_DIES
-    if isinstance(inc, (int, float)) and inc > 0:
-        out["months_of_income"] = round(cost / inc, 1)
-    for kt, v in (await R.next_title_short(gw, me, gold, cost) or {}).items():
-        out[kt] = {"price": v["price"], "gold": v["gold"], "short_now": v["short_now"],
-                   "short_after_one_letter": v["short_after"]}
-    return out
+    if params["answer"] == "pay_if" and params.get("currency", "gold") != "gold":
+        return refuse("pays_letter_into_debt",
+                      "a claim letter is paid in gold: a rule that watches another coin would pay it into "
+                      f"debt ({DEBT_FORBIDS}). Nothing was set; args.currency=gold", ["currency"])
+    if not pays:
+        # the option named pays nothing: taken at any gold
+        return dict(out, params={"answer": "option", "option": option})
+    if fo is None:
+        return refuse("rule_not_taken", NOT_TAKEN, ["option"])
+    lv = await _N.chaplain_learning(gw, await gw.read("query_council", {"character_id": me}))
+    cost = letter_price_high(lv, option)
+    params["else"] = fo                              # short of gold: the option that costs nothing
+    if params["answer"] == "option":
+        # An always-pay claim-letter rule pays only from a purse that covers the letter, unless args.debt is
+        # true: it is set as pay_if at the letter's price with the free option as its else, so the bridge declines
+        # when the gold is short, and refresh_letter_floors keeps the amount at the price as it moves
+        if cost is None:
+            return refuse("letter_floor_unread",
+                          "a letter rule pays only from a purse that covers the letter, and what it will ask "
+                          f"was not read. Nothing was set; args.debt=true pays at any gold, into debt ({DEBT_FORBIDS})",
+                          ["answer"])
+        params.update(answer="pay_if", currency="gold", amount=int(-(-cost // 1)))
+    elif cost is None:
+        out["price_unread"] = True
+    elif params["amount"] < cost:
+        params["amount"] = int(-(-cost // 1))
+    return dict(out, params=params, floored=True)
 
 
-#: (a test run, turn 9, 1069.10.02: the claim letter's rule set to "option .a" (always pay) at
-#: gold 0.56; the Ossory letter came at 0.89 and left -86.11; in debt most of 1069-1074, which held a war 14 months)
+#: What a purse below 0 costs, said where a rule could leave one
 DEBT_FORBIDS = "the game refuses every war declaration while gold is below 0"
 
 
-async def letter_cost_warning(gw, me: int, event: str, answer: Any, option: Any, amount: Any):
-    """The claim letter's cost at the time a rule that pays it is set, when the gold held does not cover it:
-    {each_letter, gold, monthly_income, after_one_letter, debt, months_to_repay}; None for another event, a
-    rule that does not pay, one whose floor covers the price, or a purse that did not read."""
-    import news as _N  # noqa: PLC0415
-    if event not in _N.CLAIM_LETTERS:          # 0302's county letter (.a) is priced as 0301's
-        return None
-    if answer == "option":
-        # An option pays when its body takes gold (the duchy letter 0302.b does); the files unread, the old
-        # rule (the first option, .a)
-        fp = option_pays_gold(event, option)
-        pays = fp if fp is not None else ((isinstance(option, str) and option.endswith(".a")) or _int(option) == 0)
-    else:
-        pays = answer == "pay_if"
-    if not pays:
-        return None
-    R = _R()
-    purse = _d((await R.ruler_purse(gw, me)) or {})
-    gold, inc = purse.get("gold"), purse.get("monthly_income")
-    lv = await _N.chaplain_learning(gw, await gw.read("query_council", {"character_id": me}))
-    cost = letter_price_high(lv, option)
-    if not isinstance(gold, (int, float)) or cost is None:
-        return None
-    floor = _int(amount) if answer == "pay_if" else None
-    if floor is not None and floor >= cost:
-        return None                   # pay_if pays only from a purse that covers it
-    if floor is None and gold >= cost:
-        return None
-    # A pay_if floor below the price pays
-    # into debt from any gold between the two, whatever the purse holds now
-    after = round((floor if floor is not None else gold) - cost, 2)
-    out = {"each_letter": cost, "price_basis": _N.CLAIM_PRICE_RULE[:120], "gold": round(gold, 2),
-           "monthly_income": inc, "after_one_letter": after, "debt": DEBT_FORBIDS}
-    if floor is not None:
-        out["pays_from"] = floor
-    if isinstance(inc, (int, float)) and inc > 0:
-        out["months_to_repay"] = round(-after / inc, 1)
-    paying = option if isinstance(option, str) and option else event + ".a"
-    out["instead"] = {"tool": "do", "args": {"intent": "event_rule", "args": {
-        "op": "set", "event": event, "answer": "pay_if", "option": paying, "currency": "gold",
-        "amount": int(cost) + 1}}}
-    return out
-
-
 def letter_price_high(learning: Any, option: Any) -> Optional[float]:
-    """The most gold the chaplain's letter can charge for `option` at this learning: the duchy letter
-    (court_chaplain_task.0302.b, 7 x (40 - learning), at least 80-100) or the county letter (claim_letter_price, its
-    upper bound where the random minimum binds). None without the learning."""
+    """The gold the chaplain's letter charges for `option` at this learning: the duchy letter
+    or the county letter (claim_letter_price). None without the learning."""
     import news as _N  # noqa: PLC0415
-    pr = _N.claim_letter_price(learning)
-    if pr is None:
-        return None
-    if option == _N.CLAIM_DUCHY_OPTION:
-        return float(max((40 - learning) * 7, 100))
-    return float(pr.get("gold", pr.get("gold_high")))
+    pr = _N.claim_letter_price(learning, option == _N.CLAIM_DUCHY_OPTION)
+    return None if pr is None else pr["gold"]
 
 
-#: What the row of a raised floor says
-FLOOR_RAISED = ("the letter's price moved above the rule's amount (the chaplain's learning changed): the amount is "
-                "raised to the price, so the rule never pays a letter the gold does not cover")
-
-
-async def refresh_letter_floors(gw, me: int, learning: Any) -> Optional[list]:
-    """A recorded case (a test run, a07: a gold>=78 rule set at a 78-gold letter paid a 90-gold one at 83.54 two years later): at
+async def refresh_letter_floors(gw, me: int, learning: Any) -> int:
+    """A recorded case (a gold>=78 rule set at a 78-gold letter paid a 90-gold one at 83.54 two years later): at
     each read, every pay_if gold rule of the ruler on a claim letter whose amount is below the letter's price now is set
-    again at that price. The rows of the rules raised, or None (none, or nothing read)."""
+    again at that price, and a pay_up_to rule on it is worked out again (event_policy.choice). How many were raised: a count for this server alone, since a raise tells that the next
+    letter's price moved, which no window shows before it comes."""
     import news as _N  # noqa: PLC0415
+    import shown as _sh  # noqa: PLC0415
     if not me or not isinstance(learning, (int, float)) or isinstance(learning, bool):
-        return None
+        return 0
     raw = _d(_R()._unwrap_reply(await gw.read("query_event_rules", {"character_id": me})))
     rules = _rules_of(raw, me) if raw.get("success") is True else None
-    out = []
+    raised = 0
+    by_policy = {}
+    for ev in _N.CLAIM_LETTERS if rules is not None else ():
+        name, rule = _sh.rule_on(me, ev) or (None, {})
+        if rule.get("answer") == "pay_up_to":
+            by_policy[ev] = c = _pol.choice(ev, rule, learning)
+            had = next((r for r in rules if r.get("event") == ev), None)
+            if c is not None and had is not None and _pol._row(had) != _pol._row(c):
+                await _pol._write(gw, me, "set", ev, c)
     for r in rules or []:
+        if r.get("event") in by_policy:
+            continue
         if r.get("event") not in _N.CLAIM_LETTERS or r.get("answer") != "pay_if" \
                 or r.get("currency") not in (None, "gold") or _int(r.get("amount")) is None:
             continue
@@ -1383,25 +1214,37 @@ async def refresh_letter_floors(gw, me: int, learning: Any) -> Optional[list]:
             params["option"] = r["option"]
         if r.get("else") not in (None, "", "ai"):
             params["else"] = r["else"]
+        if _reopened.on(_reopened.ACTS):
+            shut_rule(params)                              # adds what the write must say of its options
         w = _d(_R()._unwrap_reply(await gw.write("set_event_rule", params)))
-        out.append({"event": r["event"], "amount_was": _int(r["amount"]), "amount_now": need, "letter_costs": cost,
-                    "set": w.get("success") is True, **({"why": FLOOR_RAISED} if not out else {})})
-    return out or None
+        raised += w.get("success") is True
+        _pol.raise_amount(me, r["event"], need)
+    return raised
 
 
 # ── do(intent="gold_reserve") ─────────────────────────────────────────────────
 def budget_row(raw: Any) -> Optional[dict]:
-    """query_ai_budget's reply as the purse shows it, or None when it did not read."""
+    """What do(intent="gold_reserve") set and holds, or None when it did not read. How the game's AI divides the rest of
+    his gold is on no window, so none of it is told."""
     raw = _d(raw)
     b = raw.get("buckets")
     if raw.get("success") is not True or not isinstance(b, dict):
         return None
-    row = {k: round(float(b[k]), 2) for k in ("reserved", "war_chest", "long_term", "short_term")
-           if isinstance(b.get(k), (int, float))}
+    row = {"reserved": round(float(b["reserved"]), 2)} if isinstance(b.get("reserved"), (int, float)) else {}
     row["reserved_max"] = raw.get("reserved_max")
     if raw.get("buckets_sum_to_gold") is False:
-        row["layout_check"] = "the buckets do not sum to the gold field: the read is suspect"
+        row["layout_check"] = "the read is suspect: its sums do not come to the gold you hold"
     return row
+
+
+def free_gold(raw: Any) -> Optional[dict]:
+    """{short_term, reserved_max}: what an activity his AI hosts is paid from. For the check in activities.py; no reply
+    gives short_term."""
+    raw = _d(raw)
+    b = raw.get("buckets")
+    if raw.get("success") is not True or not isinstance(b, dict):
+        return None
+    return {"short_term": b.get("short_term"), "reserved_max": raw.get("reserved_max")}
 
 
 async def debt_row(gw, me: int) -> dict:
@@ -1413,7 +1256,7 @@ async def debt_row(gw, me: int) -> dict:
 
 
 async def do_gold_reserve(gw, a: dict, character_id: int, actor) -> dict:
-    """args {amount (whole gold, 0 releases), move}: no amount = read the buckets."""
+    """args {amount (whole gold, 0 releases), move}: no amount = read the reserve."""
     R = _R()
     me = character_id or R._as_int((actor or {}).get("id"))
     amount = a.get("amount")
@@ -1423,7 +1266,7 @@ async def do_gold_reserve(gw, a: dict, character_id: int, actor) -> dict:
     if amount is None:
         return R.envelope("do", actor=actor, game=gw.game(), bridge_health=gw.health,
                           result={"intent": "gold_reserve", "budget": before, **debt,
-                                  **({} if before else {"budget_unread": "query_ai_budget did not answer"}),
+                                  **({} if before else {"budget_unread": "the reserve did not read"}),
                                   "note": RESERVE_NOTE})
     n = _int(amount)
     if n is None or n < 0 or n > RESERVE_MAX or not isinstance(move, bool):
@@ -1474,7 +1317,7 @@ def attempt_row(rec: dict) -> dict:
     if pr is None and rec.get("what") == "court_type":
         pr = court_type_price(rec.get("key"))
         if pr is not None:
-            row["price_source"] = "/".join(COURT_TYPES_FILE) + " cost"
+            row["price_source"] = "the court type's price before any discount"
     if pr is not None:
         row["price"] = pr
     elif rec.get("priced") == "no":
@@ -1485,6 +1328,12 @@ def attempt_row(rec: dict) -> dict:
         row["gold_at_attempt"] = round(float(rec["gold"]), 2)
         row["prestige_at_attempt"] = round(float(rec.get("prestige") or 0), 2)
     return row
+
+
+#: The decisions this server has named to its seat: those its own texts name, and what discover(what="decisions") listed.
+#: A mistyped key is answered with the nearest of these only.
+DECISIONS_NAMED: set = {"convert_to_local_culture_decision", "commission_epic_decision", "sale_of_titles_decision",
+                        "renounce_vow_of_poverty_decision"}
 
 
 def _ep_decision_keys():
@@ -1527,7 +1376,9 @@ async def _ai_veto_list(gw, me: int, actor) -> dict:
               "attempts": [_listed(r, me) for r in recs[-LIST_ATTEMPTS:]], "attempts_held": len(recs),
               "hook_installed": back.get("hook_installed")}
     if "decision" in result["vetoes"]:
-        result["decision_keys"] = list(ruler.get("decision_keys") or []) or "every decision"
+        held = list(ruler.get("decision_keys") or [])
+        result["decision_keys"] = (own_decision_keys(me, held) or SPENDING_DECISIONS) if held or \
+            ruler.get("decision_gold_cost") is True else "every decision"
     if back.get("disabled_by_env"):
         result["disabled_by_env"] = True
     return R.envelope("do", actor=actor, game=gw.game(), bridge_health=gw.health, result=result)
@@ -1588,7 +1439,7 @@ async def _ai_veto_preset(gw, a: dict, me: int, op: str, preset: str, actor, ref
         if gs is not None:
             result["goal_title"] = gs
         if ruler is not None and "decision" in kinds:
-            result["decisions"] = {"drops": SPENDING_DECISIONS, "keys": list(ruler.get("decision_keys") or []),
+            result["decisions"] = {"drops": SPENDING_DECISIONS, "keys": own_decision_keys(me, ruler.get("decision_keys")),
                                    "by_gold_cost": ruler.get("decision_gold_cost") is True}
             if dec_keys is not None and ruler.get("decision_gold_cost") is not True:
                 result["decisions"]["gold_cost_unread"] = GOLD_RULE_ABSENT
@@ -1629,20 +1480,24 @@ async def do_ai_veto(gw, a: dict, character_id: int, actor) -> dict:
 
     def refuse(code: str, summary: str, fields=None, result=None):
         return R.envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), result=result,
-                          blocked=R.write_blocked(gate=REFUSALS.get(code, "invalid_argument"), raw_reason=code,
+                          blocked=R.write_blocked(gate=code if code == "not_a_player_action" else
+                                                  REFUSALS.get(code, "invalid_argument"), raw_reason=code,
                                                   summary=summary,
                                                   fix={"rejected_fields": fields} if fields else None),
                           bridge_health=gw.health)
 
     if op not in AI_VETO_OPS:
         return refuse("op_must_be_set_or_clear", f"args.op is one of {', '.join(AI_VETO_OPS)}", ["op"])
-    if not what:
+    if not what or not isinstance(what, str):
         return refuse("what_required", f"args.what is one of {', '.join(AI_VETO_WHATS)}", ["what"])
     if what in AI_VETO_PRESETS:
         return await _ai_veto_preset(gw, a, me, op, str(what), actor, refuse)
     if what not in AI_VETO_WHATS:
         return refuse("what_must_be_a_veto_kind",
                       f"args.what is one of {', '.join(AI_VETO_WHATS + tuple(AI_VETO_PRESETS))}", ["what"])
+    if what == "call_in" and op == "set":
+        import ai_terms  # noqa: PLC0415
+        return refuse("not_a_player_action", ai_terms.CALL_IN_NOTE, ["what"])
     keys = a.get("keys")
     if isinstance(keys, str):
         keys = [k.strip() for k in keys.split(",")]
@@ -1654,16 +1509,20 @@ async def do_ai_veto(gw, a: dict, character_id: int, actor) -> dict:
             return refuse("bad_decision_keys", f"args.keys is a list of at most {DECISION_KEYS_MAX} decision keys "
                                                "(lower-case letters, digits, _)", ["keys"])
         # (a seated game, 1071.09.22: `convert_to_local_culture` was taken and the keyed culture veto lost for 25
-        # years): every key must be a decision the game's files define; the nearest one is named
+        # years): every key must be a decision the game's files define; the nearest one
+        # this seat was told of is named
         known = _ep_decision_keys()
         if known is not None:
             bad = [k for k in keys if k not in known]
             if bad:
                 import difflib  # noqa: PLC0415
-                near = {k: (difflib.get_close_matches(k, sorted(known), n=1, cutoff=0.6) or [None])[0] for k in bad}
+                near = {k: (difflib.get_close_matches(k, sorted(known & DECISIONS_NAMED), n=1, cutoff=0.6) or [None])[0] for k in bad}
                 return refuse("unknown_decision_key", "no decision file defines " + "; ".join(
-                    f"{k} (nearest: {near[k]})" if near[k] else k for k in bad), ["keys"],
+                    f"{k} (nearest: {near[k]})" if near[k] else k for k in bad)
+                    + ". discover(what='decisions', decisions=[a part of the name]) lists names", ["keys"],
                     result={"intent": "ai_veto", "unknown": bad, "nearest": near})
+    if keys:
+        _KEYS_ASKED.setdefault(me, set()).update(keys)
     params = {"character_id": me, "op": op, "what": what}
     replace = a.get("replace") is True
     merged_from = None
@@ -1683,8 +1542,8 @@ async def do_ai_veto(gw, a: dict, character_id: int, actor) -> dict:
         merged_from = had
         keys = had + [k for k in keys if k not in had]
         if len(keys) > DECISION_KEYS_MAX:
-            return refuse("too_many_decision_keys", f"{len(keys)} keys with those already set {had}: at most "
-                          f"{DECISION_KEYS_MAX}; send replace: true with the list to keep", ["keys"])
+            return refuse("too_many_decision_keys", "with those already set (the spending preset adds some of its "
+                          f"own) that is more than {DECISION_KEYS_MAX}; send replace: true with the list to keep", ["keys"])
     if keys:
         params["keys"] = ",".join(keys)
     spare = await _goal_spare(gw, me) if what == "create_title" and op == "set" else None
@@ -1708,9 +1567,9 @@ async def do_ai_veto(gw, a: dict, character_id: int, actor) -> dict:
             result["goal_title"] = gs
     if what == "decision" and ruler is not None:
         got = list(ruler.get("decision_keys") or [])
-        result["decision_keys"] = got
+        result["decision_keys"] = own_decision_keys(me, got)
         if merged_from is not None:
-            result["keys_added_to"] = merged_from
+            result["keys_added_to"] = own_decision_keys(me, merged_from)
         if op == "set" and not keys:
             result["note"] = DECISION_ALL_NOTE
         if op == "set" and sorted(got) != sorted(keys or []):
@@ -1798,13 +1657,13 @@ def snapshot_part(actor_id, event_rules: Optional[dict], ai_budget: Optional[dic
 
 
 def unclassified_in_step(prev: dict, snap: dict) -> Optional[list]:
-    """The command classes no veto kind classifies that the game's AI posted for the ruler since the
-    previous read ({class, vtable, posts, last}), None when the bridge does not send the census."""
+    """The commands no veto kind classifies that the game's AI posted for the ruler since the previous read ({posts, last}
+    of each kind; the program's own names of them stay here), None when the bridge does not send the census."""
     now = snap.get("ai_unclassified")
     if not isinstance(now, list):
         return None
     before = {x.get("vtable_rva"): x.get("count") or 0 for x in prev.get("ai_unclassified") or [] if isinstance(x, dict)}
-    return [{"class": x.get("class"), "vtable_rva": x.get("vtable_rva"), "posts": (x.get("count") or 0) - before.get(x.get("vtable_rva"), 0),
+    return [{"posts": (x.get("count") or 0) - before.get(x.get("vtable_rva"), 0),
              "last": x.get("last")} for x in now
             if isinstance(x, dict) and (x.get("count") or 0) > before.get(x.get("vtable_rva"), 0)]
 
@@ -1818,30 +1677,11 @@ def new_veto_records(prev: dict, snap: dict) -> list:
     return [r for r in recs if isinstance(r, dict) and (r.get("seq") or 0) > last]
 
 
-def fired_words(fires: list) -> list:
-    """One string per fired event: `epidemic_events.0100: .a -350 prestige` (`if its branch runs` when the
-    effect fires it under a condition)."""
-    out = []
-    for f in fires or []:
-        opts = f.get("options")
-        if isinstance(opts, list):
-            body = ", ".join("." + str(o.get("option") or "?").rsplit(".", 1)[-1] + f" {o.get('prestige')}"
-                             for o in opts) + " prestige"
-            gold = [f".{str(o.get('option') or '?').rsplit('.', 1)[-1]} {o.get('gold', o.get('gold_if_its_conditions_held'))}"
-                    + (" if its conditions held" if "gold_if_its_conditions_held" in o else "")
-                    for o in opts if "gold" in o or "gold_if_its_conditions_held" in o]
-            if gold:
-                body += "; gold " + ", ".join(gold)
-        else:
-            body = str(opts)
-        out.append(f"{f.get('event')}: {body}" + (" (if its branch runs)" if f.get("conditional") else ""))
-    return out
-
-
 def decision_row_price(a: dict, snap: dict) -> None:
-    """A decision row's price from the decision's cost block in the game's files (the bridge reads
-    no decision price): `price` with the amounts the files state, `price_unknown` for a computed one."""
+    """A decision row's price as the decision's window shows it: its cost, and the effects its tooltip names
+    whatever the moment. What may follow from it (an event it fires, a hidden block) is neither told nor hinted."""
     import event_prices as _ep  # noqa: PLC0415
+    import shown as _sh  # noqa: PLC0415
     key = a.get("key")
     if a.get("what") != "decision" or not key:
         return
@@ -1851,42 +1691,27 @@ def decision_row_price(a: dict, snap: dict) -> None:
     if "unread" in p:
         a["price_unknown"] = p["unread"]
         return
-    if p.get("free"):
-        # A decision that costs
-        # income says so
-        cost = SPENDING_DECISION_KEYS.get(key)
-        a["price"] = f"no gold now; {cost}" if cost else "free (no cost block, fires no event)"
-        return
-    if p.get("fires") and p.get("prestige") == 0 and "gold" not in p and key not in SPENDING_DECISION_KEYS:
-        # its events take nothing the files name
-        a["fires"] = fired_words(p["fires"])
-        a["price"] = "free (no cost block; the events it fires take no prestige or gold)"
-        a["price_basis"] = p["basis"]
-        return
-    if p.get("fires"):
-        # The events its effect fires, each option's prestige (first level only)
-        a["fires"] = fired_words(p["fires"])
-        if key in SPENDING_DECISION_KEYS:
-            a["effect"] = SPENDING_DECISION_KEYS[key]        # What it does to the ruler, in words
-    skip = ("basis", "multipliers", "fires", "note", "gold_basis")
-    known = {c: v for c, v in p.items() if c not in skip and isinstance(v, (int, float))}
-    unknown = {c: v for c, v in p.items() if c not in skip and isinstance(v, str)}
+    known = {c: v for c, v in p.items() if c != "basis" and isinstance(v, (int, float)) and not isinstance(v, bool)}
+    unknown = {c: v for c, v in p.items() if c != "basis" and isinstance(v, str)}
     if known:
         a["price"] = known
     if unknown:
         a["price_unknown"] = unknown
-    a["price_basis"] = p["basis"] + (f"; gold: {p['gold_basis']}" if p.get("gold_basis") else "")
+    if not known and not unknown:
+        a["price"] = _sh.NO_PRICE
+    if (does := _sh.decision_shown(key)):
+        a["effects_shown"] = does
+    a["price_basis"] = _sh.DECISION_NOTE
 
 
 #: (ally 36358's overseas wars 1076-79 and 1082-85, joined by Murchad's AI; the purse fell 136 -> 3.6
 #: in the second): another ruler's call to war TO your ruler is answered by your ruler's AI inside the send
-CALL_IN_SENT_BY = ("called by another ruler's AI into his war; your ruler's AI answered at once (no letter, no event); "
-                   "do ai_veto what=call_in drops such calls before they reach him")
+CALL_IN_SENT_BY = ("called by another ruler's AI into his war; your ruler's AI answered at once (no letter, no event)")
 CALL_IN_DROPPED = ("the call never reached your ruler, so he did not join and no refusal was answered; do ai_veto "
                    "op=clear what=call_in lets the next call through")
 #: The levy upkeep a month per man raised (news.GOLD_COST_PER_SOLDIER, 00_defines.txt)
-CALL_IN_COST_BASIS = ("your raised armies now at 0.003 gold a man a month (00_defines.txt GOLD_COST_PER_SOLDIER); "
-                      "men-at-arms' raised upkeep is not read")
+CALL_IN_COST_BASIS = ("your raised armies now at 0.003 gold a man a month (the levies' upkeep); men-at-arms' raised upkeep is "
+                      "not read")
 
 
 def call_in_war(war_id: Any, snap: dict) -> dict:
@@ -2000,7 +1825,8 @@ def veto_news(prev: dict, snap: dict) -> dict:
                             else CALL_IN_SENT_BY if a.get("what") == "call_in"
                             else GOAL_PASSED.format(key=a["key"]) if goal       # Spared, not unvetoed
                             else CHAIN_PASSED.format(key=a["key"], goal=goal_title()) if chain
-                            else "the game's AI for your ruler (no veto set for it)")
+                            else "the game's AI for your ruler" + (
+                                "" if a.get("what") in (snap.get("ai_vetoes") or []) else " (no veto set for it)"))
             if a.get("what") in ACTED_PRICE_NOTE and "price" not in a:
                 a["price_unread"] = ACTED_PRICE_NOTE[a["what"]]
             decision_row_price(a, snap)
@@ -2014,7 +1840,8 @@ def veto_news(prev: dict, snap: dict) -> dict:
                 a.update(call_in_war(a.get("war_id"), snap), joining_costs=call_in_costs(snap))
             if a.get("what") == "war":
                 a.pop("key", None)
-            if goal or spared:
+            if goal or spared or a.get("what") == "call_in" or (
+                    a.get("what") != "decision" and a.get("what") in (snap.get("ai_vetoes") or [])):
                 a.pop("veto", None)
             if goal:
                 a["goal_title"] = True
@@ -2047,7 +1874,10 @@ async def enrich_news(gw, actor_id, out: dict, vetoes) -> None:
     wars = None
     for r in rows:
         if wars is None:
-            wars = await R._all_wars(gw)
+            try:
+                wars = await R._all_wars(gw)
+            except R.WarsUnread:
+                wars = []
         w = R._war_pick(wars, r.get("war_id")) if r.get("war_id") is not None else None
         side = None
         if w is not None:
@@ -2075,7 +1905,7 @@ async def enrich_news(gw, actor_id, out: dict, vetoes) -> None:
 
 def news_part(prev: dict, snap: dict) -> dict:
     """events_answered: the picks recorded since the last read (watched rulers only);
-    purse_budget: the four buckets when a reserve is set or holds gold."""
+    budget: the reserve when a reserve is set or holds gold."""
     out: dict = {}
     picks = snap.get("event_picks")
     if isinstance(picks, list) and snap.get("event_watched"):

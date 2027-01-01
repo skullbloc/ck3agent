@@ -146,7 +146,7 @@ def test_1_a_running_war_waits_then_shows_the_join():
     out = run(news.block(gw, 0, dict(_snap("1086.02.10", 468.94, {}, []), wars=joined), offers_served=False,
                          baseline="turn"))
     (row,) = out["asks_answered"]
-    assert row["answer"] == "joined" and "attackers" in row["how"]
+    assert row["answer"] == "joined" and "on your side" in row["how"]
     assert len(out["allies_joined"]) == 1                  # counted once, from the war list
 
 

@@ -26,7 +26,7 @@ The channel never needs a character id and never reads one.
 THE SERVER PROCESSES SHARE NOTHING BY DEFAULT. N seats are N MCP server
 processes on one host; the ledger is one append-only file under the INSTANCE's
 telemetry directory (`instance.resolve(...).telemetry_dir`, namespaced by
-`CK3_INSTANCE_ID`), under the EPISODE's id, guarded by an fcntl lock. Every
+`CK3_INSTANCE_ID`), under the EPISODE's id, guarded by a file lock. Every
 process that knows the instance and the episode sees the same ledger, and the
 driver adopts that one file into the bundle at seal. Chosen over writing into
 the bundle directory directly because the seats do not know the bundle root
@@ -49,7 +49,6 @@ test that claims a message was read has called one of the two.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -64,10 +63,12 @@ try:                                    # imported as ck3agent.server.channel (s
     from . import instance as _instance
     from .cycle_cadence import CycleCounter, wait_completed  # noqa: F401
     from . import cycle_cadence as _cc
+    from . import file_lock as _file_lock
 except ImportError:                     # imported flat as `channel` (the server)
     import instance as _instance        # type: ignore[no-redef]
     from cycle_cadence import CycleCounter, wait_completed  # type: ignore[no-redef]  # noqa: F401
     import cycle_cadence as _cc         # type: ignore[no-redef]
+    import file_lock as _file_lock      # type: ignore[no-redef]
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -149,7 +150,7 @@ GATE_UNAVAILABLE = "channel_unavailable"
 #: the cell's schedule is unreadable or the game date at the send is. Never a
 #: default: an earlier version stamped every send before a resumed session's
 #: first wait "cycle 0" (the session-local counter's start), and 18 of its 19
-#: quota refusals were false (seat-review.md problem 3).
+#: quota refusals were false.
 R_CYCLE_UNKNOWN = "cycle_unknown"
 #: Why `observe` could not deliver (a warning code beside an ABSENT `messages`).
 W_UNREAD = "channel_unread"
@@ -161,7 +162,7 @@ UNREAD = "unread"
 
 #: The sealed artefact's name in the bundle.
 LEDGER_NAME = "channel_ledger.jsonl"
-LEDGER_PRODUCER = "s0-channel"
+LEDGER_PRODUCER = "channel"
 
 _POSINT_RE = re.compile(r"^[1-9][0-9]*$")
 
@@ -406,34 +407,34 @@ class Ledger:
     def lock_path(self) -> Path:
         return self.path.with_name(self.path.name + ".lock")
 
-    def _locked(self, mode: int):
+    def _locked(self, *, shared: bool = False):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fh = open(self.lock_path, "a+")
-        fcntl.flock(fh.fileno(), mode)
+        _file_lock.lock(fh, shared=shared)
         return fh
 
     def append(self, record: Mapping[str, Any]) -> dict:
         out = {"episode_id": self.episode_id}
         out.update(record)
-        lock = self._locked(fcntl.LOCK_EX)
+        lock = self._locked()
         try:
             with self.path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(out, sort_keys=True) + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            _file_lock.unlock(lock)
             lock.close()
         return out
 
     def records(self) -> list[dict]:
         if not self.path.exists():
             return []
-        lock = self._locked(fcntl.LOCK_SH)
+        lock = self._locked(shared=True)
         try:
             return read_records(self.path)
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            _file_lock.unlock(lock)
             lock.close()
 
 

@@ -6,12 +6,12 @@ Prompt construction for the CK3 LLM agent.
 - format_event: renders an incoming game event for LLM decision
 """
 
-from redesign import STRADDLE_AGE
-
 
 # ---------------------------------------------------------------------------
 # System prompt
 # ---------------------------------------------------------------------------
+
+import parity_reads as _pr
 
 # [release export] `_SYSTEM_CORE, build_system_prompt` removed: not part of the MCP server surface.
 
@@ -110,7 +110,7 @@ def _format_ruler(ruler: dict) -> str:
     for key, label in [
         ("age", "Age"), ("health", "Health"), ("stress", "Stress"), ("dread", "Dread"),
     ]:
-        val = ruler.get(key)
+        val = _pr.health_shown(ruler) if key == "health" else ruler.get(key)
         if val is not None:
             health_parts.append(f"{label}: {val}")
     if health_parts:
@@ -142,7 +142,9 @@ def _format_ruler(ruler: dict) -> str:
     # Family — bridge nests spouse/children/heirs inside "family" sub-object
     family = ruler.get("family", {})
     family_parts = []
-    spouse_id = ruler.get("spouse_id") or family.get("spouse_id")
+    # (null where there are several: the list names them)
+    spouse_id = ruler.get("spouse_id") or family.get("spouse_id") or ", ".join(
+        str(x.get("id")) for x in family.get("spouses") or [] if isinstance(x, dict) and x.get("alive"))
     if spouse_id and spouse_id not in (0, None):
         family_parts.append(f"Spouse: {spouse_id}")
     heir_id = ruler.get("heir_id")
@@ -207,8 +209,8 @@ def _format_council(council: list[dict]) -> str:
     for c in council:
         position = str(c.get("position", "?")).replace("councillor_", "").title()
         name = c.get("name", f"char {c.get('character_id', '?')}")
-        skill = c.get("skill", "?")
-        lines.append(f"- {position}: {name} (skill: {skill})")
+        named, skill = _pr.seat_skill(c)
+        lines.append(f"- {position}: {name}" + (f" ({named}: {skill})" if skill is not None else ""))
     return "\n".join(lines)
 
 
