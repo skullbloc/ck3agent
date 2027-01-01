@@ -32,6 +32,13 @@ import sys
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _campaign_mode(monkeypatch):
+    """These rows grade control/add mechanics on arbitrary characters: the setting for
+    several rulers is on. Without it: test_player_parity."""
+    monkeypatch.setenv("CK3_CAMPAIGN_MULTI_REALM", "1")
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 
 redesign = pytest.importorskip("redesign")
@@ -331,3 +338,20 @@ def test_a_witnessed_release_applies_and_an_unwitnessed_one_warns():
     assert out2["verdict"] == "applied"
     assert out2["result"]["release_witnessed"] is False
     assert any("may still hold the character" in w["detail"] for w in out2["warnings"])
+
+
+@pytest.mark.parametrize("date, state, loading", [("unknown", None, True), ("1066.09.15", "dormant", True),
+                                                  ("1066.09.15", "active", False), ("1066.09.15", None, False)])
+@pytest.mark.parametrize("action", ["control", "add"])
+def test_no_such_character_while_the_save_still_loads_is_said_as_loading(action, date, state, loading):
+    """A loading game shows its start date some seconds before it holds a character: the date alone does not tell."""
+    class Loading(_Gw):
+        def game(self):
+            return {"tick": 0, "date": date, "paused": False, "speed": None}
+
+        async def read(self, name, params):
+            return {"session_state": state} if name == "get_tick_info" and state else {}
+    out = asyncio.run(redesign.session_impl(Loading({"success": False, "reason": "character_not_found"}), action,
+                                            character_id=30853))
+    assert out["ok"] is False and out["blocked"]["retryable"] is loading, out
+    assert ("still loading" in out["blocked"]["summary"]) is loading, out

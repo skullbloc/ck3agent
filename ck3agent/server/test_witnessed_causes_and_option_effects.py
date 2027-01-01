@@ -42,8 +42,10 @@ import news  # noqa: E402
 import redesign as R  # noqa: E402
 import reply_fit  # noqa: E402
 import seat_events as SE  # noqa: E402
+import shown as SH  # noqa: E402
 from test_ireland_walk_replies import Gw  # noqa: E402
-from test_seat_events import Table, TGw, actor  # noqa: E402
+from test_seat_events import TGw, actor  # noqa: E402
+from test_event_rule_attacker import EventTable  # noqa: E402
 
 ME, POPE, RIVAL, COURTIER, VASSAL, ALLY, HEGEMON = 31762, 29012, 40001, 30695, 30822, 31266, 50001
 
@@ -270,7 +272,8 @@ def test_1_RED_no_head_of_faith_gold_without_its_letter(game):
     for row in (piety, gold):
         assert not any("head of faith" in str(e.get("what")) for e in row.get("in_this_step") or []), row
     assert piety["unexplained"] < -500
-    assert any(news.HOF_GOLD_LETTER in r and "not among" in r for r in piety["ruled_out"]), piety
+    assert any("head of faith's gold" in r and "not among" in r for r in piety["ruled_out"]), piety
+    assert news.HOF_GOLD_LETTER not in str(piety)          # a letter that did not come is not named
     assert "not_read" in piety
 
 
@@ -278,7 +281,7 @@ def test_1_RED_the_excommunication_letter_prices_500_piety_sent_by_the_ai(game):
     prev, snap, out = _step([EXCOMMUNICATION_LETTER, BIRTH])
     piety = news._resource_change(prev, snap, "piety", out)
     (row,) = [e for e in piety["in_this_step"] if "request_excommunication_interaction" in e["what"]]
-    assert row["expected"] == -500.0 and "massive_piety_loss" in row["basis"]
+    assert row["expected"] == -500.0 and row["basis"] == news.LETTER_CHARGE_BASIS
     assert row["sent_by"].startswith("the game's AI for your ruler")
     assert not any("head of faith" in str(e.get("what")) for e in piety["in_this_step"])
     # -563.39 less the income (36.57) and the 500: what is left is the step's own
@@ -292,7 +295,7 @@ def test_1_CONTROL_the_head_of_faith_gold_is_named_with_its_letter(game):
     piety = news._resource_change(prev, snap, "piety", out)
     gold = news._resource_change(prev, snap, "gold", out)
     assert any(e.get("expected") == -250 and news.HOF_GOLD_LETTER in e["what"] for e in piety["in_this_step"])
-    assert any(e.get("expected") == 100.0 for e in gold["in_this_step"])
+    assert any(e.get("expected") == 20.0 for e in gold["in_this_step"])
 
 
 def test_1_unread_letters_name_no_interaction_and_say_they_were_not_read(game):
@@ -352,10 +355,10 @@ def test_1_CONTROL_without_that_record_the_price_match_still_reads_as_a_creation
 def test_2_RED_a_lost_claim_war_names_the_factor_rule_and_no_number(game):
     w = {"_cb": "claim_cb", "my_side": "attacker", "outcome": "defender_victory"}
     row = news.war_end_prestige(w)
-    assert "expected" not in row and "-10 x the war's prestige factor" in row["basis"], row
-    lp = R.loss_price("claim_cb", 5.79)
-    assert isinstance(lp["prestige"], str) and "-10 x" in lp["prestige"] and "no file" in lp["prestige_not_read"]
-    assert abs(lp["gold"] - (-3 * 12 * 5.79)) < 0.1
+    assert "expected" not in row and row["basis"] == news.WAR_END_BASIS, row
+    lp = R.loss_price("claim_cb")
+    assert lp["prestige"] == lp["prestige_not_read"] == DG.LOSS_SHOWN
+    assert lp["gold"] == R.GOLD_NOT_READ
 
 
 def test_2_RED_an_attackers_claim_win_is_prestige_experience_not_prestige(game):
@@ -367,12 +370,12 @@ def test_2_RED_an_attackers_claim_win_is_prestige_experience_not_prestige(game):
 def test_2_RED_a_lost_defensive_independence_war_takes_150(game):
     row = news.war_end_prestige({"_cb": "independence_faction_war", "my_side": "defender",
                                  "outcome": "attacker_victory"})
-    assert row["expected"] == -150.0 and "for the defender" in row["basis"]
+    assert row["expected"] == -150.0 and row["basis"] == news.WAR_END_BASIS
 
 
 def test_2_CONTROL_without_the_files_the_claim_row_still_carries_no_number(no_files):
     op = DG.outcome_price("claim_cb")
-    assert isinstance(op["defeat"], str) and "unread" in op["defeat"]
+    assert op["defeat"] == DG.LOSS_SHOWN
     assert DG.outcome_price("vassalization_cb")["defeat"] == -350
 
 
@@ -403,17 +406,22 @@ def test_3_RED_a_non_ruler_ally_and_the_other_refused_ones_are_marked():
     assert "callable" not in rows[ALLY]
     assert rows[COURTIER]["relation"] == "not a ruler" and rows[COURTIER]["callable"] is False
     assert R.CALL_ALLY_NOT_RULER_WORDS in rows[COURTIER]["why"] and "house_member" in rows[COURTIER]
-    assert rows[VASSAL]["callable"] is False and rows[HEGEMON]["callable"] is False
+    assert rows[VASSAL]["callable"] == R.ALLY_VASSAL_CALLABLE and rows[HEGEMON]["callable"] is False
     assert R.CALL_ALLY_HEGEMON_WORDS in rows[HEGEMON]["why"]
-    assert rows[40656]["callable"] is False and "under 100" in rows[40656]["why"]
-    assert sorted(out["not_callable"]["ids"]) == sorted([COURTIER, VASSAL, HEGEMON, 40656])
+    assert rows[40656]["callable"] is False and "his military strength is 40" in rows[40656]["why"]
+    assert sorted(out["not_callable"]["ids"]) == sorted([COURTIER, HEGEMON, 40656])
+
+
+def _refuses(p):
+    return {"result": {"results": [{"target_id": p["target_id"], "sendable": False, "engine_reason": "Cormac is not a ruler",
+                                    "refused_by": "interaction_not_valid_for_target"}]}}
 
 
 def _war_gw():
     war = {"war_id": 167772174, "name": "Independence War", "primary_attacker": 32422, "primary_defender": ME,
            "attackers": [32422], "defenders": [ME]}
     return Gw({"query_character": _chars, "query_wars": {"scope": "all_active", "wars": [war]},
-               "query_alliances": ALLIANCES})
+               "query_alliances": ALLIANCES, "query_interaction_check": _refuses})
 
 
 def test_3_RED_a_call_to_one_who_holds_no_realm_is_refused_before_it_is_sent():
@@ -457,31 +465,21 @@ def test_3_RED_the_batch_query_marks_the_allies_too(bridge):  # noqa: F811
 
 # ── 4: what an option does ──────────────────────────────────────────────────────────────────────────────────────────
 
-def test_4_RED_a_rule_accepting_a_peasant_demand_names_its_effects(game):
-    gw = TGw(Table())
+def test_4_a_rule_on_a_demand_not_come_says_nothing_of_its_effects(game):
+    gw = TGw(EventTable())
     env = run(SE.do_event_rule(gw, {"op": "set", "event": "faction_demand.1101", "answer": "option",
                                     "option": "FACTION_DEMAND_PEASANT_ACCEPT"}, 0, actor()))
-    assert env["verdict"] == "applied", env
-    eff = env["result"]["option_effects"]["FACTION_DEMAND_PEASANT_ACCEPT"]["effects"]
-    ctrl = next(r for r in eff if r["effect"] == "change_county_control")
-    assert ctrl["amount"] == -75.0 and "every_faction_county_member" in ctrl["on"] and "otherwise" in ctrl["when"]
-    mod = next(r for r in eff if r["effect"] == "add_county_modifier")
-    assert mod["for"] == "10 years" and mod["modifier_does"]["monthly_county_control_growth_factor"] == "-0.50"
+    assert env["blocked"]["raw_reason"] == "names_an_option", env
+    assert "option_effects" not in str(env) and "change_county_control" not in str(env)
 
 
 def test_4_RED_effects_the_files_do_not_give_are_named(game):
-    got = SE.named_option_effects("faction_demand.9001", "FACTION_DEMAND_ACCEPT")
-    brief = got["FACTION_DEMAND_ACCEPT"]
-    assert "some_engine_effect" in brief["not_read"]
-    # an expression of names is written out as the file writes it (12 x scope:x), not "a value computed in play"
-    assert next(r for r in brief["effects"] if r["effect"] == "add_gold")["value"] == "12 x scope:x"
-
-
-def test_4_RED_the_standing_demand_answer_names_the_accepts_effects(game):
-    eff = FA.demand_answer_effects({"factions": [{"type": "peasant_faction"}]}, "accept")
-    assert any(r["effect"] == "change_county_control" for r in
-               eff["faction_demand.1101"]["FACTION_DEMAND_PEASANT_ACCEPT"]["effects"])
-    assert FA.demand_answer_effects({"factions": [{"type": "peasant_faction"}]}, "ai") is None
+    got = EP.option_effects_read("faction_demand.9001", "FACTION_DEMAND_ACCEPT")
+    assert "some_engine_effect" in got["not_read"]
+    gold = next(r for r in got["rows"] if r["effect"] == "add_gold")
+    assert gold["value"] == "12 x scope:x"
+    # the reply says an amount is shown then, and not the script's expression
+    assert SH.effect_rows([gold]) == [{"effect": "add_gold", "on": "you", "amount": SH.SHOWN_THEN}]
 
 
 # ── 5: what a page and a cut leave out ──────────────────────────────────────────────────────────────────────────────
@@ -512,11 +510,11 @@ def test_5_RED_a_100_gold_fall_stays_on_the_first_page(monkeypatch):
     assert sum(1 for p in pages if (p["result"].get("news", {}).get("purse") or {}).get("gold")) == 1
 
 
-def test_5_CONTROL_a_small_purse_row_is_laid_out_as_before(monkeypatch):
+def test_5_every_purse_row_is_kept_whatever_its_size(monkeypatch):
     monkeypatch.setenv("CK3_REPLY_PAGES", "on")
     reply_fit.reset_pages()
-    assert reply_fit.money_keep(_observe(-3.0)["result"]) == []
-    assert reply_fit.money_keep(_observe(-100.51)["result"]) == ["news.purse.gold"]
+    assert "news.purse.gold" in reply_fit.money_keep(_observe(-3.0)["result"])
+    assert "news.purse.gold" in reply_fit.money_keep(_observe(-100.51)["result"])
 
 
 def _companies(n=12):
@@ -527,14 +525,14 @@ def _companies(n=12):
 
 def _merc_gw():
     return Gw({"query_hireable_mercenaries": _companies(),
-               "query_character": lambda p: {"id": ME, "alive": True, "gold": 30.0, "ruler_tier": 3,
+               "query_character": lambda p: {"id": ME, "liege_id": 0, "alive": True, "gold": 30.0, "ruler_tier": 3,
                                              "income_breakdown": {"total_monthly": 4.32}},
                "query_maa_types": {"types": []}, "query_realm": {"realm_total_counties": 6}})
 
 
 def test_5_RED_the_mercenary_listing_is_cheapest_first_with_months_on_both_prices():
     env = run(R._do_enumerate(_merc_gw(), "mercenaries", 0, [], {"id": ME}, {}))
-    rows = env["result"]["available"]
+    rows = env["result"]["unchecked"]
     prices = [r["price_estimate"] for r in rows]
     assert prices == sorted(prices)
     r = rows[0]
@@ -547,14 +545,14 @@ def test_5_RED_the_mercenary_listing_is_cheapest_first_with_months_on_both_price
 
 def test_5_RED_a_cut_listing_names_the_rows_cut_and_the_call_that_reads_them():
     env = run(R._do_enumerate(_merc_gw(), "mercenaries", 0, [], {"id": ME}, {}))
-    for r in env["result"]["available"]:
+    for r in env["result"]["unchecked"]:
         r["filler"] = "z" * 900
     out = reply_fit.fit(env, "do", {"action_class": "mercenaries"}, cap=8192)
     (lst,) = out["result"]["truncated"]["lists"]
     assert lst["cut"] == lst["of"] - lst["shown"] and lst["cut"] > 0
-    shown = [r["company_id"] for r in out["result"]["available"] if "company_id" in r]
+    shown = [r["company_id"] for r in out["result"]["unchecked"] if "company_id" in r]
     assert lst["read_them"] == {"tool": "do", "args": {"action_class": "mercenaries", "candidates": lst["cut_ids"]}}
     assert not set(lst["cut_ids"]) & set(shown[:lst["shown"] - (1 if lst.get("last_row_cut") else 0)])
     # the call reads those companies
     again = run(R._do_enumerate(_merc_gw(), "mercenaries", 0, lst["cut_ids"], {"id": ME}, {}))
-    assert sorted(r["company_id"] for r in again["result"]["available"]) == sorted(lst["cut_ids"])
+    assert sorted(r["company_id"] for r in again["result"]["unchecked"]) == sorted(lst["cut_ids"])

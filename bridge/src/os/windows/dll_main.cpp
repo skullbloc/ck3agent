@@ -1,5 +1,5 @@
 // windows/dll_main.cpp — the entry point of ck3_bridge_win, the Windows bridge
-// DLL (built as version.dll; the forwards are in proxy.cpp). Compiled ONLY
+// DLL (built as msacm32.dll; the forwards are in proxy.cpp). Compiled ONLY
 // into the DLL target, never into ck3_os or a test exe.
 //
 // DllMain runs under the loader lock, so it does almost nothing (ADR
@@ -9,7 +9,7 @@
 // file or socket work, no allocation in DllMain.
 //
 // The init thread is ADR phase P4, and P4 only:
-//   1. resolve the forwards to the real system version.dll (proxy.cpp);
+//   1. resolve the forwards to the real system msacm32.dll (proxy.cpp);
 //   2. open the log (os::paths bridge_log; %TEMP% if the paths refuse);
 //   3. is the host ck3.exe? (os::process_identity). Not the game: inert,
 //      forwarding only;
@@ -17,17 +17,16 @@
 //      identity_gate verdict against pinned_identity.h), logged with both
 //      identities;
 //   5. match: log "match" and start NOTHING else (no hooks, no IPC listener:
-//      the ADR's P4 exit is "match on 1.18.3.1, REFUSED and no listener on
-//      any other build"). Mismatch / not found: log REFUSED with both
+//      the ADR's P4 exit is "match on the pinned build, REFUSED and no
+//      listener on any other"). Mismatch / not found: log REFUSED with both
 //      identities, start nothing; the forwards keep working and the game
 //      keeps running;
 //   6. evidence only: at kCallReportAtMs (1.5 s and 90 s), log how many calls went
 //      through each forward, then return. A SIGKILLed game never detaches, so
 //      this line, not a detach record, is the witness that the forwards were
 //      used.
-// P5 (CK3_WIN_BRIDGE_CORE builds): on match, step 5 starts the bridge core in
-// observe-only mode (bridge_init: fault net, offsets check, IPC listener; no
-// hooks — those are P6). Builds without the core start nothing, as in P4.
+// P5 (CK3_WIN_BRIDGE_CORE builds): on match, step 5 starts the bridge core
+// (bridge_init: fault net, offsets check, IPC listener, the reviewed hooks). Builds without the core start nothing, as in P4.
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -42,7 +41,11 @@ namespace bridge { void abandon_ipc_threads(); }   // ipc_server.cpp
 #endif
 
 #include "identity_gate.h"
+#ifdef CK3_TARGET_BUILD
+#include "pinned_identity_target.h"   // generated: the ck3.exe of the build this library is for
+#else
 #include "pinned_identity.h"
+#endif
 #include "proxy.h"
 
 #include <cstdarg>
@@ -181,12 +184,12 @@ DWORD WINAPI init_thread(LPVOID) {
             log_line("identity INTERNAL: cell check=%s gate check=%s", id.check, g.check);
         if (match) {
 #ifdef CK3_WIN_BRIDGE_CORE
-            log_line("identity match key=%s sha256_witness=%s: starting the bridge core (observe-only, P5)",
+            log_line("identity match key=%s sha256_witness=%s: starting the bridge core",
                      g.key, g.sha_witness);
             ck3_bridge_start();
             log_line("bridge core start returned (see the bridge log for its outcome)");
             os::dll_init_record(os::EntryPhase::init_done, tid, true,
-                                "identity match: bridge core started (observe-only, P5)");
+                                "identity match: bridge core started");
 #else
             log_line("identity match key=%s sha256_witness=%s: nothing started (ADR P4: no hooks, no IPC listener)",
                      g.key, g.sha_witness);

@@ -109,6 +109,12 @@ void enumerate_ai_characters(std::function<bool(const CharacterInfo&)> callback)
 
 // Generate RNG using the same hash chain as the native AI
 uint32_t generate_rng() {
+#ifdef CK3_TARGET_BUILD   // only a number for a request's name: on another build the manager's own seed is left alone
+    static std::atomic<uint32_t> n{1};
+    uint32_t x = n.fetch_add(1, std::memory_order_relaxed) * 0x9e3779b9u;
+    x = (x ^ (x >> 16)) * 0x45d9f3bu;
+    return (x ^ (x >> 16)) | 1u;
+#endif
     if (!g_ai_manager || !is_mapped(reinterpret_cast<uintptr_t>(g_ai_manager))) return 0;
     uintptr_t mgr = reinterpret_cast<uintptr_t>(g_ai_manager);
 

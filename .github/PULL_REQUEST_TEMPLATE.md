@@ -9,7 +9,7 @@
 ## Live check
 
 - [ ] None needed (docs, tests, Python-only)
-- [ ] Ran against CK3 1.18.3.1 with a strict build. Paste `ck3agent --version`, `ck3agent doctor` and the bridge log tail below. Loosened runs do not count.
+- [ ] Ran against CK3 1.21.2 with a strict build. Paste `ck3agent --version`, `ck3agent doctor` and the bridge log tail below. Loosened runs do not count.
 
 ## Touches offsets
 

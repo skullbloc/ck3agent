@@ -95,6 +95,20 @@ int main() {
         CHECK(cc::message_msvc(bad, 1024).empty(), "msvc result: implausible block reads empty");
         std::uint64_t g[4] = {reinterpret_cast<std::uintptr_t>(heap), sizeof heap - 1, 0, 0};
         CHECK(cc::message_libstdcxx(g, 1024) == heap, "gnu result: message");
+
+        // take_message_libstdcxx: the string AI_TRY_DECISION_CORE returns. A long one is
+        // freed; a short one lies inline, its characters at +16 where the length was once read.
+        const char longer[] = "Took decision. ai_will_do was 7";
+        char* own = static_cast<char*>(std::malloc(sizeof longer));
+        std::memcpy(own, longer, sizeof longer);
+        std::uint64_t t[4] = {reinterpret_cast<std::uintptr_t>(own), sizeof longer - 1, sizeof longer - 1, 0};
+        CHECK(cc::take_message_libstdcxx(t, 1024) == longer && t[0] == 0, "gnu taken: a long message, freed");
+        std::uint64_t i[4] = {0, 9, 0, 0};
+        i[0] = reinterpret_cast<std::uintptr_t>(&i[2]);
+        std::memcpy(&i[2], "too short", 9);
+        CHECK(cc::take_message_libstdcxx(i, 1024) == "too short", "gnu taken: an inline message, not freed");
+        std::uint64_t e[4] = {0, 0, 0, 0};
+        CHECK(cc::take_message_libstdcxx(e, 1024).empty(), "gnu taken: nothing written");
     }
 #ifdef _WIN32
     CHECK(offsetof(cc::Result, msg) == 8 && sizeof(cc::Result) == 40, "Result: success +0, message +8");

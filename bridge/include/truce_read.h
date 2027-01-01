@@ -9,7 +9,7 @@
 // (common/scripted_effects/00_war_effects.txt add_truce_*_effect): the slot of X is X's
 // truce on the other, "X cannot attack him" (the has_truce trigger's own words: "Truces are
 // one way"). FUN_06368b70 (rel, today) clears a slot whose expiry is <= today: sentinel
-// date, result 3. re/findings/re_truce_relation_slot.md has the decompiles.
+// date, result 3; but result 3 alone is also what a truce from no war carries. re/findings/re_truce_relation_slot.md has the decompiles.
 //
 // The bridge first searched GetTruceList(attacker) (char+0x1C0+0x6A0, an array of
 // character pointers) for the defender: a seated game read `truce false` three times
@@ -22,7 +22,10 @@
 
 namespace bridge::truce {
 
-//: result code of a slot that holds no truce (FUN_06368b70 writes it on expiry)
+//: The result code of a truce that came from no war's ending, and of an empty slot. A truce with it binds all the
+//: same: HasTruce (0x06269520) compares the slot's date with the no-truce date and never reads the result. The save
+//: of 1098.10.10 holds 60 such truces of the 545 rulers asked (a new tributary's, one who left a bloc); each was read
+//: as "no truce" while this code was taken for an empty slot.
 inline constexpr int32_t kResultNone = 3;
 
 struct Slot {
@@ -48,12 +51,23 @@ inline Slot slot_of(uint32_t lo, uint32_t hi, uint32_t me, int32_t exp_a, int32_
         return s;
     }
     s.matched = true;
-    if (e == sentinel || r == kResultNone || e <= 0) return s;
+    if (e == sentinel || e <= 0) return s;
     if (today > 0 && e <= today) return s;      // the game clears it on that day
     s.active = true;
     s.expiry = e;
     s.result = r;
     return s;
+}
+
+//: What a truce or an alliance with the target means for a declaration, by the game's own condition
+//: (common/character_interactions/00_war.txt, is_valid_showing_failures_only): `has_truce` and
+//: `is_allied_to` are asked only of an actor whose culture has cannot_attack_truces, respectively
+//: cannot_attack_allies. For everyone else the window warns that the war will break it, and
+//: 00_war_effects.txt takes the price (-250 prestige and a level, legitimacy, the broke_truce
+//: modifier). The culture's parameter is not read here: a truce that stands settles nothing.
+enum class Declares { kClear, kCultureDecides, kUnread };
+inline Declares declares(bool read, bool stands) {
+    return !read ? Declares::kUnread : stands ? Declares::kCultureDecides : Declares::kClear;
 }
 
 }  // namespace bridge::truce

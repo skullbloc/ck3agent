@@ -24,6 +24,12 @@ steers, and knows nothing about memory layouts. Two contracts sit between
 them: `re/offsets/ck3_offsets.h`, from reverse engineering to the bridge, and
 the handler table in `bridge/src/action_registry.inc`, from the bridge to the agent.
 
+On Windows the library is `msacm32.dll` beside `ck3.exe`, which the game loads
+by itself; it compares the game's CodeView record instead of an ELF BuildID and
+listens on a TCP port of 127.0.0.1, whose number and token it writes to
+`endpoint.json`. The rest of this page is the same there but for the names of
+Linux calls.
+
 ## Inside the game
 
 1. **Load.** `LD_PRELOAD` puts the library in every process the launch
@@ -49,7 +55,7 @@ the handler table in `bridge/src/action_registry.inc`, from the bridge to the ag
 |--------|------|
 | `ck3agent/server/mcp_server.py` | registers the 13 tools with FastMCP (by default: `msg_send`, `note_read`, `note_write` and `guide_read` register too only when a scripted environment declares a scheduled run's channel, notepad or guide); owns the socket; `query`, `discover`, `steer` and `pass_turn` are implemented here |
 | `ck3agent/server/tools.py` | maps `query` domains, `discover` targets and the act-shaped write params to bridge actions |
-| `ck3agent/server/redesign.py` | the goal-shaped tools: `observe`, `inspect`, `cbs`, `plan_war`, `succession_plan`, `set_phase`, `declare_war`, `do`, `session`. Also the one envelope, the gate table, the `set_phase` presets and the `do` intent table. No I/O; it calls the bridge through a gateway that never changes the clock. |
+| `ck3agent/server/redesign.py` | the goal-shaped tools: `observe`, `inspect`, `cbs`, `plan_war`, `succession_plan`, `set_phase`, `declare_war`, `do`, `session`. Also the one envelope, the gate table and the `do` intent table. No I/O; it calls the bridge through a gateway that never changes the clock. |
 | `ck3agent/server/bridge_client.py`, `async_bridge_client.py` | NDJSON framing, request ids, the v2 handshake in observe or control mode |
 | `ck3agent/server/instance.py` | socket, log and telemetry paths, per `CK3_INSTANCE_ID` |
 | `ck3agent/cli.py` | `setup`, `doctor`, `launch`, `serve`, `run`, `config`, `version`, `hook-state` |

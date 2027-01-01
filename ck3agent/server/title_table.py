@@ -50,7 +50,7 @@ def _i(v) -> Optional[int]:
 #: What each county row's next_call is, and whom a war names.
 NEXT_CALL_RULE = ("next_call per county not yours: declare_war (declare_args) when the casus-belli "
                   "read cbs() answers says a war for that county is declarable now against its "
-                  "realm ruler; else, without a claim, the court chaplain's fabricate-claim do call "
+                  "realm ruler; else, without a claim, the listing that asks the game whether a claim on it can be made now "
                   "(no read gives how long a fabrication takes); "
                   "else the gate. A war's target_id is the realm ruler (realm_ruler_id: the "
                   "independent ruler at the top, the holder himself when he is independent): "
@@ -116,21 +116,23 @@ async def _next_calls(gw, me: int, rows: list) -> None:
             r["next_call"] = {"gate": "read_timeout", "summary": "the casus-belli read for its realm "
                                                                 "ruler did not answer (or no ruler read)"}
             continue
-        mine = [o for o in opts if _i(o.get("cb_title_id")) == r.get("title_id")]
+        # an option fought for a title the read does not name was asked of the game title by title
+        mine = [o for o in opts if _i(o.get("cb_title_id")) == r.get("title_id")] + [
+            dict(o, cb_title_id=r["title_id"]) for o in opts
+            if not _i(o.get("cb_title_id")) and r.get("title_id") in (o.get("titles_passed") or [])]
         ok = next((o for o in mine if R.cb_option_declarable(o)), None)
         if ok is not None:
             r["next_call"] = {"tool": "declare_war", "args": {"declare_args": R.declare_args_of(ok, ruler)}}
         elif r.get("your_claim"):
             claim = next((o for o in mine if R.is_claim_cb_name(o.get("cb"))), None)
-            blk = R.unmet_gate(claim) if claim else {"gate": "cb_invalid_for_target",
-                                                       "summary": "no claim casus belli for this county "
-                                                                  "in the game's list"}
+            if claim is None:                 # not looked at here: no verdict on it
+                r["next_call"] = {"tool": "cbs", "args": {"target_id": ruler}}
+                continue
+            blk = R.unmet_gate(claim)
             r["next_call"] = {"gate": blk.get("gate"), "summary": blk.get("summary")}
         else:
-            r["next_call"] = {"tool": "do", "args": {"intent": "council_task",
-                                                     "args": {"seat": R.FABRICATE_CLAIM_SEAT,
-                                                              "task": "task_fabricate_claim",
-                                                              "target_title_id": r.get("title_id")}}}
+            r["next_call"] = {"tool": "do", "args": {"action_class": "fabricate_targets",
+                                                     "args": {"candidates": [r.get("title_id")]}}}
 
 
 async def title_table(gw, *, character_id: int, title_key: str = "", title_id: int = 0,
@@ -305,6 +307,11 @@ async def title_table(gw, *, character_id: int, title_key: str = "", title_id: i
         result["creation_rule"] = R.MINT_DEJURE_RULE
         if next_calls and title.get("holder_id") != me and tkey:
             result["creation"] = await _creation(gw, me, tkey, prog, duchy_rows, out_rows)
+            asked = (result["creation"].get("counties") or {}).get("need")
+            if _i(asked):
+                result["summary"]["creation_needs_counties"] = asked       # what the game asks of this ruler
+        else:
+            result["creation_rule"] = R.MINT_DEJURE_RULE + ". creation_needs_counties here is before legitimacy"
     return result, errors, None
 
 
@@ -328,9 +335,12 @@ async def _creation(gw, me: int, tkey: str, prog: dict, duchy_rows: list, county
             and d["counties"] > 0]
     near.sort(key=lambda d: (-d["counties_you_control"], d["counties"] - d["counties_you_control"],
                              d.get("key") or ""))
-    cand = [d for d in near if d["counties_you_control"] >= R.dejure_need(d["counties"], 3)]
-    duchy = cand[0] if cand else None
     (chk,) = await gw.read_many([("query_create_title_cost", {"actor_id": me, "title_key": tkey})])
+    # A kingdom's share is a duchy's too for the same ruler; under an empire only the base is known here
+    land = R.game_land(_d(chk)) if R.title_tier_of_key(tkey) == 4 else None
+    pct = land["percent"] if land else 50
+    cand = [d for d in near if d["counties_you_control"] * 100 > d["counties"] * pct]
+    duchy = cand[0] if cand else None
     row, blk = await R.title_requirements(gw, me, tkey, prog=prog, chk=_d(chk))
     row["blocked"] = blk
     rows = [row]
@@ -351,9 +361,13 @@ async def _creation(gw, me: int, tkey: str, prog: dict, duchy_rows: list, county
     R.attach_tier_bill(rows)
     req = {q["requirement"]: q for q in row.get("requirements") or []}
     out: dict = {"source": "the requirements do(action_class='formable_titles') gives for this title"}
+    if row.get("price_in_hand") is not None:
+        # The price beside the land, the gold, the income and the months to the price
+        out["price_in_hand"] = row["price_in_hand"]
     dj = req.get("de_jure_counties")
     if dj:
-        out["counties"] = {"have": dj["have"], "need": dj["need"], "met": dj["met"]}
+        out["counties"] = {"have": dj["have"], "need": dj["need"], "met": dj["met"],
+                           **({"basis": dj["basis"]} if dj.get("basis") else {})}
     tr = req.get("tier_rule") or {}
     out["tier_rule"] = {k: tr[k] for k in ("met", "rule", "unread", "bill") if k in tr}
     pr = req.get("price") or {}
@@ -394,7 +408,8 @@ async def _creation(gw, me: int, tkey: str, prog: dict, duchy_rows: list, county
                                 **({"next_call": call} if call else {})}
     elif tr.get("met") is False:
         out["nearest_unmet"] = {"requirement": "tier_rule", "step": tr.get("rule"),
-                                "detail": "no de-jure duchy here has its counties held enough to create"}
+                                "nearest_duchies": [{"title_key": d["key"], "counties": f"{d['counties_you_control']}/{d['counties']} held"}
+                                                    for d in near[:3]]}
     elif pr.get("met") is False:
         out["nearest_unmet"] = {"requirement": "price", "step": f"{pr.get('cost')} {pr.get('currency')}",
                                 "you_have": pr.get("have")}

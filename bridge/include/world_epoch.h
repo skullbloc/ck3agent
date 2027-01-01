@@ -21,11 +21,11 @@
 // THE FIRST SAMPLE MUST PRECEDE THE FIRST WORLD-SCOPED WRITE. The first
 // loaded sample always reads "game_state_appeared" and fires every reset. It
 // is not taken only in on_tick, i.e. at the first tick AFTER UNPAUSE — but
-// the drain runs while paused, and the pilot seats' first set_phase landed in a
-// drain at tick 0 (867.01.01, paused). The first tick then quarantined those
-// locks as a "reload" of the world they were written in: 12 of 32 seats' first
-// genome read back `applied` and was gone at the next observe, with no `locked`
-// key (a recorded pilot's bridge log: every round's only WORLD-RELOAD is
+// the drain runs while paused, and a seat's first set_phase can land in a
+// drain at tick 0 (867.01.01, paused). The first tick then quarantined its
+// locks as a "reload" of the world they were written in: in recorded games
+// the first genome read back `applied` and was gone at the next observe, with no `locked`
+// key (their bridge logs: the only WORLD-RELOAD is
 // "game_state_appeared ... <- gs=(nil)", right after a tick-0 write). Sampling at
 // the top of the drain, before it runs any queued action, makes the first
 // sighting precede every write the drain can make, so the reset it fires finds

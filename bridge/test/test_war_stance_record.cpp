@@ -9,7 +9,7 @@
 // rec+0x18 validated against WAR_DB (war+8 == rec+0x18), side rec+0x68 & 4,
 // stance = rec+0x70 reverse-mapped against STANCE_DB_GLOBAL's 7 slots; war
 // sides from war+0x28 / war+0x58 participant arrays and war+0x228 / +0x22C.
-// Read 2026-11-06 with re/coredump/core_reader.py. All 87 wars carry exactly
+// Read 2026-11-06 from a core dump. All 87 wars carry exactly
 // one attacker and one defender record; six are below, in ARRAY order, three of
 // them (0x10000000, 0x10000005, 0x10000009) with the defender's record last (the
 // shape: Charles, primary attacker, read `is_attacker false,

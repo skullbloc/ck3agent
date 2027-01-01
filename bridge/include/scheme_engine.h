@@ -57,4 +57,19 @@ bool execute_scheme_check_intent(Intent* intent);
 int scheme_can_start(uintptr_t type_ptr, void* owner, void* target, bool want_reasons,
                      std::string* reasons_json);
 
+// What the window of the interaction shows of a scheme before it starts, by the game's own functions for that window
+// (re/findings/re_schemes.md section 7). Game thread. Writes nothing.
+struct SchemeBefore {
+    enum Replaces { kUnread, kNone, kOne };
+    int32_t days = 0;               // 0: not read. The window does not print it
+    std::string takes;              // what it prints, "11 months"; empty: not read
+    Replaces replaces = kUnread;
+    uint32_t scheme_id = 0;         // of the one it ends (kOne), with its type and, when that is a character, its target
+    std::string type;
+    uint32_t target_id = 0;
+    std::string target_name;
+};
+// nullptr, or why nothing was read. A field of its own that could not be read stays unread in `out`.
+const char* scheme_before_start(uintptr_t type_ptr, void* owner, void* target, SchemeBefore* out);
+
 }  // namespace bridge

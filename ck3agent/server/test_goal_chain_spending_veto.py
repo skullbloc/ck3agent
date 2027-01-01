@@ -27,7 +27,6 @@ sys.path.insert(0, str(HERE.parents[1]))
 import news as N  # noqa: E402
 import notes as NT  # noqa: E402
 import redesign as R  # noqa: E402
-import ruler_death as RD  # noqa: E402
 import seat_events as SE  # noqa: E402
 
 MURCHAD, BRIAN = 31762, 36303
@@ -236,7 +235,7 @@ def test_3_armies_raised_at_both_reads_give_the_upkeep_and_the_months_stood_down
     ar = mt["armies_raised"]
     assert mt["months"] is None and ar["men"] == 1800 and ar["upkeep_a_month"] == 5.4
     assert ar["if_stood_down"] == {"net_monthly": 4.84, "months": 61}
-    assert "GOLD_COST_PER_SOLDIER" in ar["basis"] and "not read" in ar["basis"]
+    assert "upkeep" in ar["basis"] and "not read" in ar["basis"]
 
 
 def test_3_raised_only_now_gives_the_upkeep_and_no_stood_down_count():
@@ -271,7 +270,7 @@ def _call(seq, dropped, war=184549402):
 
 def test_4_call_in_is_a_kind_the_preset_leaves_out_with_its_reason():
     assert "call_in" in SE.AI_VETO_WHATS and "call_in" not in SE.AI_VETO_PRESETS["spending"]
-    assert "defensive ones too" in SE.AI_VETO_LEFT_OUT["call_in"]
+    assert "a player must answer" in SE.AI_VETO_LEFT_OUT["call_in"]
     assert SE.REFUSALS["call_in_interactions_unresolved"] == "engine_unreachable"
 
 
@@ -282,7 +281,7 @@ def test_4_an_accepted_call_names_the_caller_the_war_and_what_joining_costs():
     (a,) = SE.veto_news({"ai_veto_records": []}, {**snap, "ai_veto_records": [_call(1, False)]})["ai_acted"]
     assert a["called_by"] == ALLY and a["war"] == "Moravian War for Suðrland" and a["attacker_id"] == ALLY
     assert a["joining_costs"]["upkeep_a_month"] == -4.95 and "answered at once" in a["sent_by"]
-    assert a["veto"] == {"tool": "do", "args": {"intent": "ai_veto", "args": {"op": "set", "what": "call_in"}}}
+    assert "veto" not in a                                      # a player must answer a call: no veto is offered
     assert "key" not in a and "price_unread" not in a
 
 
@@ -307,16 +306,6 @@ def test_5_the_turn_one_veto_note_says_it_stops_titles_other_than_the_goals():
     (t,) = [n["text"] for n in doc["notes"] if n["id"] == "ai-spends-for-you"]
     assert "titles other than your goal and those it needs" in t and "what=spending" in t
     assert len(json.dumps(NT.turn_one_texts(doc), ensure_ascii=False).encode()) <= 1700
-
-
-# ── 6. the death band over the two named rulers ────────────────────────────────────────────────────────────────
-
-def test_6_the_two_named_deaths_are_in_the_rows_and_inside_the_band():
-    rows = json.load(open(HERE / "fixtures" / "ruler_deaths.json"))["rows"]
-    for game in ("AJ", "AK"):
-        first = next(r for r in rows if r["game"] == game and r["ruler"] == MURCHAD)
-        y = RD.estimate(first["age"], first["health"])["years"]
-        assert first["died"] is True and y["p25"] < first["hi"] <= y["p90"], (game, first, y)
 
 
 # ── two wordings seen live (a recorded run, 1072.05.31) ──────────────────────────────────────────────────

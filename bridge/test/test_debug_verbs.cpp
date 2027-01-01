@@ -4,7 +4,7 @@
 //
 //   1. CENSUS FROM THE CODE. The debug set is what CK3_BRIDGE_DEBUG_VERBS adds
 //      to action_registry.inc: the table is expanded here with and without the
-//      define and the difference taken. It must equal the five pinned names, so
+//      define and the difference taken. It must equal the six pinned names, so
 //      a verb moved out of the #ifdef, or a new one added to it, reds here.
 //      (A NEW ungated verb of the raw-pointer class is caught by
 //      check_raw_pointer_inputs.py, which walks the handlers.)
@@ -114,12 +114,12 @@ int main() {
     for (const char* n : kDebugTable)
         if (!rel.count(n)) debug.insert(n);
     const std::set<std::string> pinned = {"inject_mouse_click",
-                                          "memory_probe", "resolve_global",
+                                          "memory_probe", "query_asked_as_played", "resolve_global",
                                           "select_observe_default",
                                           "set_cb_selector_override"};
     std::string got;
     for (const auto& n : debug) got += n + " ";
-    check(debug == pinned, "debug set from action_registry.inc = the five pinned verbs: " + got);
+    check(debug == pinned, "debug set from action_registry.inc = the six pinned verbs: " + got);
 
     Session* s = g_session_registry.create("debug-verbs-test");
     Scoped scope(s);

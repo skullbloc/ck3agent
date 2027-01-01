@@ -6,8 +6,7 @@
 // e61ff264...), CCouncilTaskTypeDatabase *(base+0x0bed76d8), the flat map at
 // inst+0x1b0 (mask inst+0x1bc, stride 0x18, ctrl +0x04, value +0x10) exactly as
 // do_set_council_task walks it; per type: name std::string +0x10, clone template
-// +0x14d8, seat = *(+0x30)'s name +0x10. Read 2026-11-04 with re/coredump/
-// core_reader.py. Built twice: plain (must pass) and -DFAMILY_PREFIX_CONTROL,
+// +0x14d8, seat = *(+0x30)'s name +0x10. Read 2026-11-04 from a core dump. Built twice: plain (must pass) and -DFAMILY_PREFIX_CONTROL,
 // the superseded rule (the asked type's own seat or refuse), registered WILL_FAIL:
 // it refuses the ministries ruler with task_seat councillor_court_chaplain.
 #include <cstdio>

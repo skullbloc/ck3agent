@@ -101,21 +101,23 @@ def test_p2_the_row_says_the_games_ai_may_create_it_into_debt():
     env = run(R.do_impl(meath_gw(), action_class="formable_titles", character_id=ME, candidates=["d_meath"]))
     (row,) = [r for r in env["result"]["unavailable"] if r["title_key"] == "d_meath"]
     ai = row["game_ai_may_create"]
-    assert ai["matches"] is True and ai["conditions"] == {
-        "title_is_duchy": True, "your_highest_tier_is_county": True, "over_domain_limit": True}
+    assert "matches" not in ai and "conditions" not in ai      # when his AI would is its own and no window shows it
     assert ai["domain"] == {"counties_you_hold": 5, "limit": 4}
     assert ai["debt_if_created"] == -182.9
-    assert "into debt" in ai["why"] and "gold_reserve does not" in ai["lever"]["no_veto"]
+    assert "leave him in debt" in ai["why"] and "event_rule does not" in ai["lever"]["no_veto"] and "gold_reserve" not in ai["lever"]["no_veto"]
     # a live read: a count's grant of a county is refused inside the realm; no grant call is offered
-    assert "call" not in ai["lever"] and "leaves the realm" in ai["lever"]["what"]
+    assert "call" not in ai["lever"] and "leaves his realm" in ai["lever"]["what"]
     assert ai["lever"]["mint_yourself"]["args"]["args"]["title_key"] == "d_meath"
 
 
-def test_p2_within_the_domain_limit_the_rule_does_not_match_and_says_so():
-    env = run(R.do_impl(meath_gw(domain_size=4), action_class="formable_titles", character_id=ME,
-                        candidates=["d_meath"]))
-    (row,) = [r for r in env["result"]["unavailable"] if r["title_key"] == "d_meath"]
-    assert row["game_ai_may_create"]["matches"] is False and "not read" in row["game_ai_may_create"]["note"]
+def test_p2_the_row_is_the_same_within_the_domain_limit():
+    rows = {}
+    for size in (4, 5):
+        env = run(R.do_impl(meath_gw(domain_size=size), action_class="formable_titles", character_id=ME,
+                            candidates=["d_meath"]))
+        (row,) = [r for r in env["result"]["unavailable"] if r["title_key"] == "d_meath"]
+        rows[size] = {k: v for k, v in row["game_ai_may_create"].items() if k != "domain"}
+    assert rows[4] == rows[5]
 
 
 def test_p2_no_row_when_the_games_check_asks_for_the_gold():
@@ -125,11 +127,11 @@ def test_p2_no_row_when_the_games_check_asks_for_the_gold():
     assert "game_ai_may_create" not in row
 
 
-def test_p2_the_rule_is_the_decompile_and_the_runs_numbers():
+def test_p2_the_runs_numbers_and_the_line_without_his_ais_conditions():
     # 1070.12.12 inspect economy: 3 counties against a limit of 4 (the limit the rule compares)
     s = json.dumps(env_of("economy_1070_12_12"))
     assert '"domain_limit": 4' in s and '"domain_size": 3' in s
-    assert "domain limit" in news.AI_CREATE_RULE and "duchy" in news.AI_CREATE_RULE
+    assert "domain" not in news.AI_CREATE_RULE and "may" in news.AI_CREATE_RULE
 
 
 # ── P1(c): every AI-spent row names who decided and its lever ──────────────────
@@ -215,6 +217,9 @@ def test_p3_news_names_a_legitimacy_move_and_the_price_factor_it_moved():
     out = two_reads(Gw({}), a, b)
     lg = out["purse"]["legitimacy"]
     assert lg["tier"] == {"was": "county", "now": "duchy"} and lg["change"] == -309.0
+    assert "claim_war_price_factor" not in lg                      # he holds no claim to press
+    a, b = (dict(x, claims={7: {"title_id": 7}}) for x in (a, b))
+    lg = news.legitimacy_change(a, b)
     assert lg["claim_war_price_factor"]["now"] == [2.0, 2.0]
     assert lg["claim_war_price_factor"]["was"] == list(DG.legitimacy_factor(309.0, 2))
 
@@ -271,23 +276,24 @@ def test_p4_a_new_claim_row_says_its_kind_the_rulers_age_and_the_wars_gates():
     (c,) = out["claims_gained"]
     assert c["kind"] == {"type": "unpressed", "inheritable": False,
                          "at_your_death": "lost (an unpressed claim does not pass to your heir)"}
-    assert c["holder_is_your_ruler"] == {"age": 36, "health": 2.81}
+    assert c["holder_is_your_ruler"] == {"age": 36, "health_in_words": "Poor"}
     assert c["war"]["declarable_now"] is False
     (g,) = [x for x in c["war"]["gates"] if x["condition"] == "prestige"]
     assert g["have"] == -141.16 and g["missing"] > 141 and c["war"]["price_prestige"] > 0
 
 
-def test_p4_before_the_letter_the_fabrication_row_puts_its_price_beside_the_gates():
+def test_p4_before_the_letter_the_fabrication_row_puts_the_gates_and_no_price():
     s = snap("1090.02.10", chr_sect={"gold": 54.65, "prestige": -205.83, "piety": 0.0, "age": 35,
                                      "health": 2.9, "ruler_tier": 3},
              council={"council": [{"position_key": "councillor_court_chaplain", "holder_id": 56090,
                                    "current_task": "task_fabricate_claim", "skills": {"learning": 8}}]},
              legitimacy=0.0)
     f = news.letter_facts(s)
-    assert f["letter_price"]["gold"] == 96.0 and f["letter_price"]["gold_after"] == -41.35
+    assert f["letter"]["your_gold"] == 54.65 and f["letter"]["price"] == news.LETTER_PRICE_THEN and "96" not in str(f)
     conds = {g["condition"]: g for g in f["war_gates_now"]}
-    assert conds["in_debt"]["gold_after_letter"] == -41.35
-    assert conds["prestige"]["price_at_least"] == 200.0 and conds["prestige"]["missing"] == 405.83
+    assert "in_debt" not in conds
+    assert conds["prestige"]["have"] == -205.83 and "missing" not in conds["prestige"]
+    assert f["your_prestige"] == -205.83 and "price" not in str({k: v for k, v in f.items() if k != "letter"})   # no claim, no war's price
 
 
 def test_p4_claims_lost_at_a_succession_say_they_died_with_their_holder():

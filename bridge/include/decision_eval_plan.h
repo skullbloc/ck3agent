@@ -20,10 +20,10 @@
 // failure tooltip only for a decision it lists, i.e. after is_shown passed, and
 // an is_valid block written for a shown decision may assume scopes is_shown
 // established. The plan now: the failure key of a block is extracted only when
-// the decision is shown (a not-shown decision's reply is now always
-// decision_not_shown; before, the reader checked its failures array first, so
-// a not-shown decision with keys read as decision_unavailable or cannot_afford:
-// a behaviour change, said in the CHANGELOG). Confidence MEDIUM (static
+// the decision is shown. A not-shown decision's reply is decision_not_shown,
+// or cannot_afford_decision when the purse is short of a price that was read:
+// the agent's server tells the seat only that the decision is not shown to its
+// ruler, and never the price. Confidence MEDIUM (static
 // path + the smoke's registers and rows); the live row decides.
 //
 // The skip list: hashes whose trigger eval FROZE the game thread (SIGALRM

@@ -100,7 +100,7 @@ def test_the_census_reads_the_doctrine():
     """Fail OPEN: a glob that found nothing would green the row below. The floor
     and the named files are per tree: the research tree's doctrine, or the public
     export's shipped protocol, reference and porting docs."""
-    names = {str(p.relative_to(REPO)) for p in _files()}
+    names = {p.relative_to(REPO).as_posix() for p in _files()}
     if RESEARCH:
         must = ("ck3agent/knowledge/britannia-campaign.md", "ck3agent/knowledge/levers.md",
                 "ck3agent/CLAUDE.md", "ck3agent/README.md",
@@ -118,7 +118,7 @@ def test_the_census_reads_the_doctrine():
 def test_no_prose_advises_running_the_clock_for_an_answer():
     hits = []
     for p in _files():
-        rel = str(p.relative_to(REPO))
+        rel = p.relative_to(REPO).as_posix()
         for n, line in _scanned_lines(p):
             if any(rx.search(line) for rx in ADVICE):
                 if any(rel == ap and sub in line for (ap, sub) in ALLOWED):

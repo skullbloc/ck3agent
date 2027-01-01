@@ -60,7 +60,6 @@ read, the operation is refused `notepad_cycle_unknown` and logged with
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -73,10 +72,12 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 try:                                    # imported as ck3agent.server.notepad (scripts)
     from . import instance as _instance
     from . import cycle_cadence as _cc
+    from . import file_lock as _file_lock
     from .channel import ENV_ARM, ENV_SEAT, ENV_EPISODE_ID, KING, is_duke  # noqa: F401
 except ImportError:                     # imported flat as `notepad` (the server)
     import instance as _instance        # type: ignore[no-redef]
     import cycle_cadence as _cc         # type: ignore[no-redef]
+    import file_lock as _file_lock      # type: ignore[no-redef]
     from channel import ENV_ARM, ENV_SEAT, ENV_EPISODE_ID, KING, is_duke  # type: ignore[no-redef]  # noqa: F401
 
 
@@ -163,7 +164,7 @@ KIND_WRITE = "write"
 #: The sealed artefacts' names in a bundle.
 LOG_NAME = "notepad_log.jsonl"
 PADS_DIR = "notepads"
-PRODUCER = "v4note"
+PRODUCER = "notepad"
 
 _POSINT_RE = re.compile(r"^[1-9][0-9]*$")
 
@@ -420,26 +421,26 @@ class Store:
     def lock_path(self) -> Path:
         return self.path.with_name(self.path.name + ".lock")
 
-    def _locked(self, mode: int):
+    def _locked(self, *, shared: bool = False):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fh = open(self.lock_path, "a+")
-        fcntl.flock(fh.fileno(), mode)
+        _file_lock.lock(fh, shared=shared)
         return fh
 
     def records(self) -> list[dict]:
         if not self.path.exists():
             return []
-        lock = self._locked(fcntl.LOCK_SH)
+        lock = self._locked(shared=True)
         try:
             return read_records(self.path)
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            _file_lock.unlock(lock)
             lock.close()
 
     def transact(self, decide) -> dict:
         """Under the exclusive lock: `decide(pads_now)` returns the record,
         which is appended (fsync'd) before the lock is released."""
-        lock = self._locked(fcntl.LOCK_EX)
+        lock = self._locked()
         try:
             now = pads(read_records(self.path)) if self.path.exists() else {}
             rec = {"episode_id": self.episode_id, "instance_id": self.instance_id}
@@ -450,7 +451,7 @@ class Store:
                 os.fsync(fh.fileno())
             return rec
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            _file_lock.unlock(lock)
             lock.close()
 
 

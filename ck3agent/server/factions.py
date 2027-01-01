@@ -34,6 +34,11 @@ from typing import Any
 FACTION_ACTIONS: tuple = ("create", "join", "leave", "press_demand", "respond_demand")
 DEMAND_RESPONSES: tuple = ("accept", "refuse", "ai")
 
+#: The faction types a seat may found or join (common/factions). The rest are refused: the game's file lets no player into a
+#: populist, peasant or nomadic one (player_can_join = no), and the populist one lets in only rulers the AI plays, as yours is,
+#: so the game's check would say yes; an escalated revolt's and the ceremonial courts' own conditions for a player are not read.
+OPEN_TYPES: tuple = ("independence_faction", "liberty_faction", "claimant_faction", "nation_fracturing_faction")
+
 #: The interaction that appeases a faction leader: the game's own interaction key,
 #: sent through do(intent="interact"); it is not a faction action and the bridge
 #: has no faction-specific path for it. Imprisonment is redesign.imprison_rows, the
@@ -75,7 +80,7 @@ REFUSAL_SENTENCES: dict = {
     "character_id_required": "no character was given",
     "unknown_faction_action": "the faction action must be create, join, leave or press_demand",
     "response_must_be_accept_refuse_or_ai": "the answer must be accept, refuse or ai",
-    "not_a_controlled_character": "you do not hold this character; session(action='add') first",
+    "not_a_controlled_character": "this session does not hold this character; act as your own ruler",
     "rng_scope_latched": "faction actions are off for the rest of this game session: the bridge "
                          "stopped using the game's random-number scope after a safety check failed",
     # the bridge could not complete the game's call
@@ -132,6 +137,29 @@ def _refusal(code: str, engine_reason: str = "", leader=None, drain=None) -> dic
 # the vassal's seat: what may I do?
 # ---------------------------------------------------------------------------
 
+def _type_closed(ft: Any) -> dict | None:
+    if ft in OPEN_TYPES:
+        return None
+    return _R().why_blocked("not_a_player_action", raw_reason="faction_type_closed",
+                            summary=(f"{ft or 'a faction whose type did not read'}: the toolkit does not open this type: what it asks "
+                                     "of you is not read. That is the toolkit's limit, not the game's. Nothing was sent. Open: "
+                                     + ", ".join(OPEN_TYPES)))
+
+
+async def _hook_bars(gw, actor_id: int, liege_id: int) -> dict | None:
+    """The faction window's own condition on founding one (base_faction_trigger): the liege holds no strong hook on you.
+    The command's check is not known to ask it, so it is read here; unread refuses."""
+    res = await gw.read("query_hooks", {"character_id": actor_id})
+    rows = res.get("hooks") if isinstance(res, dict) and not res.get("error") else None
+    if not liege_id or not isinstance(rows, list):
+        return _R().why_blocked("read_timeout", summary="whether your liege holds a strong hook on you did not read. Nothing was sent")
+    if any(isinstance(h, dict) and _int(h.get("other_id")) == liege_id and h.get("direction") == "held_on_me"
+           and h.get("is_strong") is not False for h in rows):
+        return _R().why_blocked("faction_precondition", raw_reason="liege_holds_strong_hook",
+                                summary="your liege holds a strong hook on you, so you may found no faction against him. Nothing was sent")
+    return None
+
+
 async def options(gw, character_id: int) -> dict:
     """query_joinable_factions: the game's verdicts, computed on the game thread."""
     res = await gw.read("query_joinable_factions", {"character_id": character_id})
@@ -155,8 +183,16 @@ def option_rows(res: dict) -> tuple[list, list, list]:
         return available, unavailable, warnings
     liege = res.get("liege_name") or res.get("liege_id")
 
+    hook = res.get("hook_blocked")
+
     def place(row: dict, verdict, code: str, reason: str) -> None:
-        if verdict is True:
+        act = row["do_call"]["args"]["action"]
+        shut = _type_closed(row.get("faction_type") or row["do_call"]["args"].get("faction_type")) if act in ("create", "join") else None
+        shut = shut or (hook if act == "create" else None)
+        if verdict is True and shut:
+            row["blocked"] = shut
+            unavailable.append(row)
+        elif verdict is True:
             row["blocked"] = None
             available.append(row)
         else:
@@ -173,12 +209,12 @@ def option_rows(res: dict) -> tuple[list, list, list]:
         row = {"label": f"create {ft} against {liege}",
                "do_call": {"intent": "faction", "args": {"action": "create", "faction_type": ft}},
                "war_if_refused": t.get("war_if_refused")}
-        if t.get("existing_faction_id"):
+        if t.get("existing_faction_id") is not None:
             row["existing_faction_id"] = t["existing_faction_id"]
         place(row, t.get("can_create"), "engine_refused_create", t.get("reason") or "")
 
     for f in res.get("factions") or []:
-        if not isinstance(f, dict) or not f.get("faction_id"):
+        if not isinstance(f, dict) or f.get("faction_id") is None:
             continue
         fid, ft = f["faction_id"], f.get("faction_type")
         who = f.get("leader_name") or f.get("leader_id")
@@ -244,10 +280,9 @@ async def liege_view(gw, character_id: int, actor_id: int) -> dict:
             "county_member_count": f.get("county_member_count"),
             "discontent": t.get("discontent", f.get("discontent_pct")),
             "discontent_threshold": thr.get("discontent_threshold_pct", fac.get("discontent_threshold_pct")),
-            # The one faction power (faction_letters.faction_power, the game's own number against its
-            # threshold 80) and the threat graded by it, as query and observe's news read them
+            # The one faction power (faction_letters.faction_power); as query and observe's news read them
             "power_pct_of_liege": _FL().faction_power(t),
-            "threat_level": _FL().graded_threat(t) if t else None,
+            **({"demand_needs_power": _FL()._ft.needs_word(t)} if t else {}),
             **_ultimatum(t),
             # The bridge's one reading (faction_war.h): the faction's war as the
             # game's own press check resolves it; war_id is the war's full id, the
@@ -277,14 +312,13 @@ async def liege_view(gw, character_id: int, actor_id: int) -> dict:
     }
 
 
-#: The bridge's demand classification (factions.cpp classify_faction_demand, the
-#: one definition), relayed as the bridge gives it; nothing here re-derives it.
+#: The demand state as the bridge door gives it (parity_reads.visible_demand: what the factions screen shows, never
+#: the AI leader's own chance to press); nothing here re-derives it.
 DEMAND_STATE_KEYS: tuple = ("ultimatum", "ai_press_chance_pct", "demand_cooldown_until")
 
 
 def _ultimatum(threat_row: dict) -> dict:
-    """The demand as the bridge classified it: `ultimatum` (ai_may_press with the
-    AI leader's chance at each monthly faction tick, or none) and the cooldown
+    """`ultimatum` (ai_may_press: the faction can send its demand at any time; or none) and the cooldown
     date while one runs. No threat row for the faction is no reading: no keys."""
     return {k: threat_row[k] for k in DEMAND_STATE_KEYS if k in threat_row}
 
@@ -305,7 +339,8 @@ def _leader_levers(leader_id: int, seats: list, imprison: dict) -> dict:
     return {
         "on_council": holds,
         "gift": {"do_call": {"intent": "interact",
-                             "args": {"interaction": GIFT_INTERACTION, "target_id": leader_id}}},
+                             "args": {"interaction": GIFT_INTERACTION, "target_id": leader_id}},
+                 "not_checked": "its price and whether the game takes it now: the call asks both"},
         "imprison": imprison,
     }
 
@@ -317,6 +352,23 @@ async def inspect_factions(gw, character_id: int) -> dict:
         return err
     cid = _int((actor or {}).get("id")) or character_id
     view = await liege_view(gw, cid, cid)
+    import succession_reads as _sr  # noqa: PLC0415
+    succ = await gw.read("query_succession", {"character_id": cid})
+    hf = await _sr.gather_heir_and_factions(gw, cid, succ.get("primary_heir_id") if isinstance(succ, dict) else None,
+                                            prev_power=_sr.PREV_POWER.get(cid))
+    if hf is not None:
+        # A child or weak heir, or a faction growing: its power beside the heir, the purse and the levers
+        view["heir_and_factions"] = hf
+    # A faction over or near its threshold: its backers, their soldiers and opinions, the levers with their calls
+    import faction_war_read as _fwr  # noqa: PLC0415
+    jail = {_int(r.get("leader_id")): (r.get("levers") or {}).get("imprison") for r in view["factions"]
+            if _int(r.get("leader_id")) and isinstance((r.get("levers") or {}).get("imprison"), dict)}
+    try:
+        wr = await _fwr.gather(gw, cid, imprison=jail)
+    except Exception as e:  # noqa: BLE001 - a read that raised: the read is unread, the rest of the reply stands
+        wr = f"unread: the faction-war read faulted ({type(e).__name__})"
+    if wr:
+        view["war_read"] = wr
     return R.envelope("inspect", result={"subject": "factions", **view}, actor=actor,
                       game=gw.game(), bridge_health=gw.health)
 
@@ -384,33 +436,54 @@ async def do_faction(gw, args: dict, character_id: int, actor: dict) -> dict:
             return rejected(R.why_blocked("missing_required_argument",
                                           summary="create needs args.faction_type",
                                           fix={"rejected_fields": ["faction_type"]}))
+        if shut := _type_closed(ft):
+            return rejected(shut)
         params["faction_type"] = ft
-        if _int(args.get("liege_id")):
-            params["target_id"] = _int(args.get("liege_id"))
         # (a seated game, 1077.09-1078.10: independence_faction created three times against the same liege, each
         # answered `applied` because the readback found him a member of the faction he was already in): a create
         # of a faction type he is already in against that liege is refused with the faction he is in
-        lg = _int(args.get("liege_id"))
-        if not lg:
-            me = await gw.read("query_character", {"character_id": actor_id})
-            me = me.get("character") if isinstance(me, dict) and isinstance(me.get("character"), dict) else me
-            lg = _int((me or {}).get("liege_id")) if isinstance(me, dict) else 0
+        me = await gw.read("query_character", {"character_id": actor_id})
+        me = me.get("character") if isinstance(me, dict) and isinstance(me.get("character"), dict) else me
+        me = me if isinstance(me, dict) and not me.get("error") else {}
+        lg, free = _int(me.get("liege_id")) & 0xFFFFFF, me.get("liege_id") == 0        # read as none: the bridge says so itself
+        if args.get("liege_id") not in (None, "", 0, "0") and (_int(args["liege_id"]) & 0xFFFFFF) != lg:
+            return rejected(R.why_blocked("invalid_argument" if me.get("liege_id") is not None else "read_timeout",
+                                          raw_reason="not_your_liege",
+                                          summary=("the toolkit founds a faction against your own liege only" +
+                                                   (f" ({lg})" if lg else "") + ". Leave liege_id out. Nothing was sent"),
+                                          fix={"rejected_fields": ["liege_id"]}))
+        if lg:
+            params["target_id"] = lg
         if lg:
             fac = await gw.read("query_factions", {"character_id": lg})
             for f in (fac.get("factions") if isinstance(fac, dict) else None) or []:
-                if isinstance(f, dict) and f.get("faction_type") == ft and \
+                if isinstance(f, dict) and ft in (f.get("type"), f.get("faction_type")) and \
                         actor_id in {_int(m) for m in f.get("members") or []}:
                     return rejected(R.why_blocked(
                         "invalid_argument", raw_reason="already_member",
                         summary=f"you are already in {ft} {f.get('faction_id')} against {lg}: nothing was sent "
                                 f"(its discontent and demand: inspect factions)",
                         fix={"faction_id": _int(f.get("faction_id"))}))
+        if shut := None if free else await _hook_bars(gw, actor_id, lg):
+            return rejected(shut)
     else:
-        if not faction_id:
+        if args.get("faction_id") in (None, ""):  # 0 is a faction: the first of a world
             return rejected(R.why_blocked("missing_required_argument",
                                           summary=f"{action} needs args.faction_id",
                                           fix={"rejected_fields": ["faction_id"]}))
         params["faction_id"] = faction_id
+        # the bridge looks any id up and describes the faction in its refusal, and no window shows another realm's: only one on
+        # his own list (his liege's, and those he is in) goes on, and every other id gets one answer
+        seen = await options(gw, actor_id)
+        if seen.get("error") or not isinstance(seen.get("factions"), list):
+            return rejected(R.why_blocked("read_timeout", summary="your factions did not read. Nothing was sent"))
+        row = next((f for f in seen.get("factions") or [] if isinstance(f, dict) and _int(f.get("faction_id")) == faction_id), None)
+        if row is None or (action != "join" and row.get("is_member") is not True):
+            return rejected(R.why_blocked("faction_precondition", raw_reason="not_your_faction",
+                                          summary=(f"no faction {faction_id} " + ("against your liege is listed" if action == "join" else
+                                                   "that you are in is listed") + ". Nothing was sent")))
+        if action == "join" and (shut := _type_closed(row.get("faction_type"))):
+            return rejected(shut)
 
     submitted_on = gw.game().get("date")
     raw = await gw.write("faction_action", params)
@@ -469,14 +542,15 @@ async def do_faction(gw, args: dict, character_id: int, actor: dict) -> dict:
     # The bridge checked the outcome inside the same call; a second read, outside
     # it, decides the verdict. Its answer is one of: shows it (applied), shows the
     # opposite (rejected), or could not look (unconfirmed, never applied).
-    faction_id = _int(res.get("faction_id")) or faction_id
+    if res.get("faction_id") is not None:
+        faction_id = _int(res["faction_id"])
     verdict, readback = await _second_read(gw, action, res, actor_id, faction_id)
     result = {"intent": "faction", "action": action, "faction_id": faction_id,
               "bridge": res, "readback": readback}
     if verdict == "applied":
         if action == "press_demand":
             target = readback.get("liege_id") or "the liege"
-            result["next"] = (f"the demand is an event {target} answers within days: read the answer on "
+            result["next"] = (f"the demand is an event {target} answers later: read the answer on "
                               f"inspect(subject='factions', character_id={target}).demands_answered, or "
                               f"do(action_class='factions_to_join') demand.demands_answered")
         return R.envelope("do", verdict="applied", actor=actor, game=gw.game(), result=result,
@@ -559,32 +633,6 @@ async def _second_read(gw, action: str, res: dict, actor_id: int, faction_id: in
     return "unconfirmed", rb
 
 
-def demand_answer_effects(fac: Any, resp: str) -> "dict | None":
-    """{demand letter: {the option the answer takes: what it does}} for the letters of the factions now against the
-    ruler (query_factions' types, faction_letters.letters), read from the files (event_prices.option_effects_brief);
-    None for the AI's answer, or when no faction is listed or no letter is read."""
-    import event_prices as _ep  # noqa: PLC0415
-    FL = _FL()
-    if resp not in ("accept", "refuse"):
-        return None
-    types = sorted({str(f.get("type") or f.get("faction_type")) for f in ((fac or {}).get("factions") or [])
-                    if isinstance(f, dict) and (f.get("type") or f.get("faction_type"))}) if isinstance(fac, dict) \
-        else []
-    letters, _why = FL.letters()
-    out: dict = {}
-    for t in types:
-        ev = (letters or {}).get(t)
-        opts, _w = FL.letter_options(ev) if ev else (None, "")
-        key = next((o["key"] for o in opts or [] if (FL.is_refuse_key(o["key"]) if resp == "refuse"
-                                                         else FL.is_accept_key(o["key"]))), None)
-        if ev and key:
-            out[ev] = {"faction_type": t, key: _ep.option_effects_brief(ev, key)}
-    if not out:
-        return None
-    out["note"] = _ep.OPTION_EFFECTS_NOTE
-    return out
-
-
 async def _respond_demand(gw, args: dict, actor_id: int, actor: dict) -> dict:
     R = _R()
     resp = str(args.get("response") or "").strip()
@@ -604,12 +652,19 @@ async def _respond_demand(gw, args: dict, actor_id: int, actor: dict) -> dict:
                           bridge_health=gw.health)
     fac = await gw.read("query_factions", {"character_id": actor_id})
     stored = (fac or {}).get("demand_response") if isinstance(fac, dict) else None
+    import faction_letters as _fl  # noqa: PLC0415
     result = {"intent": "faction", "action": "respond_demand", "response": resp,
+              **({"refusing": _fl.REFUSE_MEANS} if resp == "refuse" else {}),
               "readback": {"via": "query_factions", "demand_response": stored},
-              "applies_to": "every faction demand made of this ruler from now on, until changed"}
-    oe = demand_answer_effects(fac, resp)
-    if oe:
-        result["option_effects"] = oe
+              "applies_to": ("every faction demand made of this ruler from now on, until changed; it ends with him: set it again for "
+                             "your next ruler (ruler_changed names it)"),
+              "the_letter": _FL().DEMAND_WHEN_IT_COMES}
+    import succession_reads as _sr  # noqa: PLC0415
+    di = await _sr.gather_demand_inputs(gw, actor_id)
+    if di:
+        # The inputs at the choice: the demand's terms, its power against yours, your strength and allies,
+        # mercenaries against the gold (no answer named)
+        result["demand_inputs"] = di
     if stored != resp:
         return R.envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
                           result=result,

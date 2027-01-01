@@ -12,14 +12,20 @@ import json
 
 import pytest
 
+import event_policy as P
+import event_prices as EP
+import faction_letters as FL
 import news
 import redesign as R
 import seat_events as SE
+import shown as SH
+from test_event_rule_attacker import EventTable
 from test_ireland_walk_replies import Gw
 
 ME = 31506
 LETTER = "court_chaplain_task.0301"
 OPTS = ["court_chaplain_task.0301.a", "court_chaplain_task.0301.b"]
+needs_game = pytest.mark.skipif(SE.game_dir() is None, reason="the game's files are not installed here")
 
 
 def run(c):
@@ -28,36 +34,6 @@ def run(c):
 
 def actor():
     return {"id": ME, "name": "Murchad"}
-
-
-class Table:
-    """A bridge event table: set_event_rule writes it, query_event_rules reads it."""
-
-    def __init__(self, picks=None):
-        self.rules, self.watched, self.picks = [], False, list(picks or [])
-
-    def write(self, p):
-        if p.get("op") == "set":
-            r = {"event": p["event"], "answer": p["answer"]}
-            r.update({"option": p["option"]} if "option" in p else {"option_index": p.get("option_index", 0)})
-            if p["answer"] == "pay_if":
-                r.update(currency=p.get("currency", "gold"), amount=p["amount"])
-            self.rules = [x for x in self.rules if x["event"] != p["event"]] + [r]
-            self.watched = True
-        elif p.get("op") == "clear":
-            before = len(self.rules)
-            self.rules = [x for x in self.rules if x["event"] != p["event"]]
-            if len(self.rules) == before:
-                return {"success": False, "action": "set_event_rule", "reason": "no_rule_for_event"}
-        elif p.get("op") == "watch":
-            self.watched = True
-        return {"success": True, "action": "set_event_rule", "op": p.get("op"), "character_id": ME,
-                "watched": self.watched, "rules": self.rules}
-
-    def read(self, p):
-        seats = [{"character_id": ME, "rules": self.rules}] if self.watched else []
-        return {"success": True, "action": "query_event_rules", "hook_installed": True, "disabled_by_env": False,
-                "last_seq": len(self.picks), "seats": seats, "picks": self.picks}
 
 
 class TGw(Gw):
@@ -83,62 +59,225 @@ def pick(seq, ai, applied, rule=None, why=None, gold=84.0, **kw):
 
 
 # ── event_rule ────────────────────────────────────────────────────────────────
-def test_decline_is_sent_to_the_bridge_and_read_back():
-    t = Table()
+WATCH = ("set_event_rule", {"character_id": ME, "op": "watch"})
+PAIR = "test_family.0001"
+FILE = """
+test_family.0001 = { option = { name = test_family.0001.a remove_short_term_gold = 25 }
+                     option = { name = test_family.0001.b add_prestige = 5 } }
+test_family.0002 = { option = { name = test_family.0002.a remove_short_term_gold = { value = 25 } }
+                     option = { name = test_family.0002.x-1 } option = { name = test_family.0002.c trigger = { gold > 1 } } }
+test_family.0003 = { option = { name = test_family.0003.a remove_short_term_gold = 5 }
+                     option = { name = test_family.0003.b remove_short_term_gold = 9 } }
+"""
+
+
+@pytest.fixture
+def files(tmp_path, monkeypatch):
+    """Three events in a file of their own, beside the claim letter's name."""
+    (tmp_path / "events").mkdir()
+    (tmp_path / "events" / "t.txt").write_text(FILE + "court_chaplain_task.0301 = { }\n")
+    (tmp_path / "common" / "scripted_effects").mkdir(parents=True)
+    monkeypatch.setenv("CK3_GAME_DIR", str(tmp_path))
+    monkeypatch.setattr(SE, "_EVENT_CACHE", {})
+    monkeypatch.setattr(EP, "_SCRIPTED_EFFECTS", {})
+
+
+def rule(gw, event=PAIR, op="set", **a):
+    return SH.clean(run(SE.do_event_rule(gw, {"op": op, "event": event, **a}, 0, actor())))
+
+
+def came(event=PAIR, options=("a", "b"), applied="a"):
+    """The news told the event."""
+    keys = [f"{event}.{o}" for o in options]
+    return SE.pick_row({"seq": 1, "date": "1067.1.1", "character_id": ME, "event": event, "options": keys,
+                        "ai_pick": {"index": 0, "key": keys[0]}, "applied": {"index": 0, "key": f"{event}.{applied}"},
+                        "rule": None, "gold": 80.0})
+
+
+def test_a_policy_on_an_event_not_met_is_answered_in_the_seats_words_and_kept_in_the_bridges(files):
+    t = EventTable()
+    env = rule(TGw(t), answer="decline")
+    assert env["verdict"] == "applied" and env["result"]["rule"] == f"{PAIR}: take no option that takes gold"
+    assert env["result"]["rules"] == [{"event": PAIR, "answer": "decline"}]
+    assert t.rules == [{"event": PAIR, "answer": "option", "option": PAIR + ".b", "else": "ai"}]
+    env = rule(TGw(t), answer="pay_up_to", amount=30, keep=100)
+    assert env["result"]["rules"] == [{"event": PAIR, "answer": "pay_up_to", "amount": 30, "keep": 100}]
+    assert t.rules == [{"event": PAIR, "answer": "pay_if", "option": PAIR + ".a", "currency": "gold", "amount": 125,
+                        "else": PAIR + ".b"}]
+    rule(TGw(t), answer="pay_up_to", amount=24)                     # its price is 25: never paid
+    assert t.rules == [{"event": PAIR, "answer": "option", "option": PAIR + ".b", "else": "ai"}]
+    assert not t.refused
+
+
+def test_a_policy_that_cannot_be_kept_is_said_only_when_the_event_came(files):
+    t = EventTable()
+    both = "test_family.0003"
+    assert rule(TGw(t), both, answer="decline")["verdict"] == "applied" and t.rules == []
+    row = came(both)
+    assert row["rule"] == f"{both}: take no option that takes gold" and row["rule_used"] is False
+    assert row["why"] == SE.RULE_NOT_USED and row["applied_by"] == SE.APPLIED_BY_AI
+    env = rule(TGw(t), both, answer="decline")
+    assert env["blocked"]["raw_reason"] == "else_pays_gold" and env["blocked"]["summary"] == SE.NO_FREE_OPTION_SHOWN
+
+
+@pytest.mark.parametrize("a", [{"answer": "option", "option": PAIR + ".b"}, {"answer": "option"}, {"answer": "option", "option": 7},
+                               {"answer": "pay_if", "amount": 9}, {"answer": "pay_if", "amount": 9, "currency": "x"},
+                               {"answer": "decline", "option": 0}, {"answer": "decline", "else": PAIR + ".b"},
+                               {"answer": "pay_up_to", "amount": 9, "currency": "piety"}])
+def test_an_event_not_met_takes_no_rule_that_names_an_option(files, a):
+    gw = TGw(EventTable())
+    env = rule(gw, **a)
+    assert env["blocked"]["raw_reason"] == "names_an_option" and env["blocked"]["summary"] == SE.NAMES_AN_OPTION
+    assert gw.writes == []
+
+
+def test_a_met_events_options_are_the_ones_shown(files):
+    three = "test_family.0002"
+    row = came(three, ("a", "x-1", "c"))
+    assert row["options"] == [three + ".a", three + ".x-1"]         # the third has a condition: not told
+    t = EventTable()
+    for o in (2, 5, -1, three + ".c", "nothing"):
+        env = rule(TGw(t), three, answer="option", option=o)
+        assert env["blocked"]["raw_reason"] == "option_not_shown" and SE.NOT_AN_OPTION_SHOWN in env["blocked"]["summary"]
+        assert ".0002.c" not in json.dumps(env)
+    # a hyphen is part of a key, and the seat reads its own words
+    env = rule(TGw(t), three, answer="option", option=1)
+    assert env["verdict"] == "applied" and env["result"]["rules"] == [{"event": three, "answer": "option", "option": three + ".x-1"}]
+    assert t.rules == [{"event": three, "answer": "option", "option": three + ".x-1", "else": "ai"}] and not t.refused
+
+
+def test_pay_if_on_a_met_event_never_falls_back_to_gold(files):
+    came()
+    t = EventTable()
+    env = rule(TGw(t), answer="pay_if", amount=96)
+    assert env["verdict"] == "applied" and t.rules == [
+        {"event": PAIR, "answer": "pay_if", "option": PAIR + ".a", "currency": "gold", "amount": 96, "else": PAIR + ".b"}]
+    both = "test_family.0003"
+    came(both)
+    env = rule(TGw(t), both, answer="pay_if", amount=50, option=0)
+    assert env["blocked"]["raw_reason"] == "else_pays_gold" and len(t.rules) == 1
+    env = rule(TGw(t), answer="pay_if", amount=50, currency="x")
+    assert env["blocked"]["raw_reason"] == "bad_currency"
+
+
+def test_a_rule_whose_reason_was_not_shown_is_not_taken_and_says_so(files, monkeypatch):
+    came()
+    monkeypatch.setattr(FL, "window_shut", lambda e, o=None: "what a player is not told")
+    env = rule(TGw(EventTable()), answer="option", option=0)
+    assert env["blocked"]["raw_reason"] == "rule_not_taken" and env["blocked"]["summary"] == SE.NOT_TAKEN
+    assert "a player is not told" not in json.dumps(env)
+
+
+def test_the_limit_the_list_and_the_clear_are_of_the_seats_own_rules(files):
+    t = EventTable()
     gw = TGw(t)
-    env = run(SE.do_event_rule(gw, {"op": "set", "event": LETTER, "answer": "decline"}, 0, actor()))
-    assert env["ok"] is True and env["verdict"] == "applied", env
-    assert gw.writes[0] == ("set_event_rule", {"character_id": ME, "op": "set", "event": LETTER,
-                                               "answer": "decline"})
-    assert env["result"]["rules"][0] == {"event": LETTER, "answer": "decline", "option_index": 0}
-    # The claim letter's other variant gets the same answer, its decline named by what it does (when the
-    # game's files are here); nothing else is written
-    assert all(p["event"] == "court_chaplain_task.0302" and p["answer"] == "option" for _a, p in gw.writes[1:])
-    assert env["result"]["readback"]["read"] is True
+    assert rule(gw, "test_family.*", answer="decline")["verdict"] == "applied"
+    assert {r["event"] for r in t.rules} == {PAIR, "test_family.0002"}
+    for i in range(SE.RULES_MAX - 1):
+        assert rule(gw, f"no_such.{i:04d}", answer="decline")["verdict"] == "applied", i
+    assert rule(gw, "no_such.0099", answer="decline")["blocked"]["raw_reason"] == "too_many_rules"
+    # an event of the family is not a rule of the seat's: clearing it is answered as any other name's
+    one, none = rule(gw, PAIR, op="clear"), rule(gw, "no_such.0077", op="clear")
+    assert one == none and one["blocked"]["raw_reason"] == "no_rule_for_event" and len(t.rules) == 2
+    assert len(one["result"]["rules"]) == SE.RULES_MAX
+    assert rule(gw, "test_family.*", op="clear")["verdict"] == "applied" and t.rules == []
 
 
-def test_pay_if_sends_currency_and_amount_whole_units():
-    t = Table()
+def test_a_rule_set_before_this_server_started_goes_with_its_name(files):
+    t = EventTable()
+    for e in (PAIR, "other.0001"):
+        t.write({"character_id": ME, "op": "set", "event": e, "answer": "option", "option_index": 0})
     gw = TGw(t)
-    env = run(SE.do_event_rule(gw, {"event": LETTER, "answer": "pay_if", "amount": "96",
-                                    "option": OPTS[0]}, 0, actor()))
-    assert env["verdict"] == "applied", env
-    sent = gw.writes[0][1]
-    assert sent["amount"] == 96 and sent["option"] == OPTS[0] and "option_index" not in sent
+    env = rule(gw, "test_family.0002", answer="decline")
+    assert [r["event"] for r in env["result"]["rules"]] == ["test_family.0002"] and len(t.rules) == 3
+    rule(gw, PAIR, op="clear")
+    assert {r["event"] for r in t.rules} == {"other.0001", "test_family.0002"}
 
 
-def test_an_option_index_rides_as_option_index():
-    gw = TGw(Table())
-    run(SE.do_event_rule(gw, {"event": LETTER, "answer": "option", "option": 1}, 0, actor()))
-    assert gw.writes[0][1]["option_index"] == 1 and "option" not in gw.writes[0][1]
+def test_a_single_rule_takes_the_place_of_a_familys(files, monkeypatch):
+    """The table is full: a rule on one event finds a place in it, whatever families hold."""
+    monkeypatch.setattr(SE, "namespace_events", lambda ns: [f"{ns}.{i:04d}" for i in range(1, P.TABLE_MAX + 30)] if ns == "big" else [])
+    real = P.choice
+    monkeypatch.setattr(P, "choice", lambda e, r, learning=None: {"answer": "option", "option_index": 0} if e.startswith("big.")
+                        else real(e, r, learning))
+    t = EventTable()
+    gw = TGw(t)
+    rule(gw, "big.*", answer="decline")
+    assert len(t.rules) == P.TABLE_MAX
+    rule(gw, answer="decline")
+    assert len(t.rules) == P.TABLE_MAX and t.rules[-1]["event"] == PAIR and not t.refused
+    came()
+    rule(gw, answer="option", option=0)
+    assert [r["option"] for r in t.rules if r["event"] == PAIR] == [PAIR + ".a"] and len(t.rules) == P.TABLE_MAX
 
 
-def test_pay_if_without_amount_refuses_and_sends_nothing():
-    gw = TGw(Table())
-    env = run(SE.do_event_rule(gw, {"event": LETTER, "answer": "pay_if"}, 0, actor()))
+@needs_game
+@pytest.mark.parametrize("letter", SH.CLAIM_LETTERS)
+def test_the_claim_letter_is_paid_only_up_to_the_sum_and_from_a_purse_that_keeps(letter):
+    """Both forms get the rule; its price is the most the chaplain can ask, his learning read in the background."""
+    t = EventTable()
+    council = {"query_council": {"success": True, "council": [
+        {"position_key": "councillor_court_chaplain", "holder_id": 5, "skills": {"learning": 12}}]}}
+    env = rule(TGw(t, council), letter, answer="pay_up_to", amount=1000, keep=20)
+    assert env["verdict"] == "applied" and {r["event"] for r in t.rules} == set(SH.CLAIM_LETTERS)
+    for r in t.rules:
+        assert r["answer"] in ("pay_if", "option") and (r["answer"] == "option" or r["amount"] > 20)
+        assert not P.key_takes_gold(r["event"], r["else"] if r["answer"] == "pay_if" else r["option"])
+
+
+@needs_game
+@pytest.mark.parametrize("plain,real", sorted(SH.PLAIN_NAMES.items()))
+def test_a_plain_name_sets_and_clears_the_rule_and_no_reply_gives_the_script_name(plain, real):
+    """Set by the plain name, the game's own table holds the event's; the seat reads the plain one back, in every list."""
+    t = EventTable()
+    gw = TGw(t)
+    said = [rule(gw, plain.replace("_", " ").title(), answer="decline")]
+    ns = real.split(".")[0]
+    assert said[0]["verdict"] == "applied" and t.rules and all(r["event"].startswith(ns + ".") for r in t.rules)
+    said.append(run(SE.do_event_rule(gw, {"op": "list"}, 0, actor())))
+    assert said[1]["result"]["rules"] == [{"event": plain, "answer": "decline"}]
+    SH.inherit(ME, 77)
+    assert SH.rules(77) == [{"event": plain, "answer": "decline"}]
+    said.append(run(SE.do_event_rule(gw, {"op": "clear", "event": plain}, 0, actor())))
+    assert said[2]["result"]["cleared"] == plain and not t.rules
+    said.append(run(SE.do_event_rule(gw, {"op": "set", "answer": "decline"}, 0, actor())))
+    assert said[3]["blocked"]["raw_reason"] == "event_required" and plain in said[3]["blocked"]["summary"]
+    assert ns not in json.dumps(said)
+    # CONTROL: the event's own name still sets it, and is read back as it was written
+    rule(gw, real, answer="decline")
+    assert SH.rules(ME) == [{"event": real, "answer": "decline"}]
+
+
+@pytest.mark.parametrize("a", [{"answer": "pay_up_to"}, {"answer": "pay_if"}, {"answer": "pay_up_to", "amount": "x"}])
+def test_no_amount_refuses_and_sends_nothing(files, a):
+    gw = TGw(EventTable())
+    env = rule(gw, **a)
     assert env["ok"] is False and env["blocked"]["gate"] == "missing_required_argument"
     assert gw.writes == []
 
 
-def test_a_bad_answer_refuses():
-    gw = TGw(Table())
-    env = run(SE.do_event_rule(gw, {"event": LETTER, "answer": "ai"}, 0, actor()))
+def test_a_bad_answer_refuses(files):
+    gw = TGw(EventTable())
+    env = rule(gw, LETTER, answer="ai")
     assert env["ok"] is False and env["blocked"]["gate"] == "invalid_argument" and gw.writes == []
 
 
-def test_an_event_not_in_the_game_files_refuses(monkeypatch):
-    monkeypatch.setattr(SE, "event_in_files", lambda e: (False, ""))
-    gw = TGw(Table())
-    env = run(SE.do_event_rule(gw, {"event": "no_such.0001", "answer": "decline"}, 0, actor()))
-    assert env["ok"] is False and env["blocked"]["gate"] == "name_not_found" and gw.writes == []
+def test_an_event_not_in_the_game_files_is_answered_as_any_other_not_met(files):
+    """A refusal would tell that the event does not exist, and so that another does."""
+    got = {}
+    for e in (PAIR, "no_such.0001"):
+        SH.reset()
+        t = EventTable()
+        got[e] = json.dumps(rule(TGw(t), e, answer="decline")).replace(e, "E")
+        assert len(t.rules) == (e == PAIR)
+    assert got[PAIR] == got["no_such.0001"]
 
 
-def test_unreadable_game_files_set_the_rule_and_say_so(monkeypatch):
+def test_unreadable_game_files_refuse_the_rule_and_say_so(monkeypatch):
     monkeypatch.setattr(SE, "event_in_files", lambda e: (None, "not readable here"))
-    gw = TGw(Table())
+    gw = TGw(EventTable())
     env = run(SE.do_event_rule(gw, {"event": LETTER, "answer": "decline"}, 0, actor()))
-    assert env["verdict"] == "applied"
-    assert env["result"]["event_check"] == {"in_game_files": None, "why": "not readable here"}
+    assert env["verdict"] == "rejected" and "did not read" in env["blocked"]["summary"] and gw.writes == []
 
 
 def test_the_event_check_reads_the_real_files_when_present(tmp_path, monkeypatch):
@@ -157,32 +296,34 @@ def test_a_bridge_refusal_is_typed():
         async def write(self, action, params=None):
             self.writes.append((action, params))
             return {"success": False, "action": "set_event_rule", "reason": "event_hook_not_installed"}
-    gw = Refusing(Table())
+    gw = Refusing(EventTable())
     env = run(SE.do_event_rule(gw, {"op": "watch"}, 0, actor()))
     assert env["ok"] is False and env["blocked"]["gate"] == "bridge_fault"
     assert env["blocked"]["raw_reason"] == "event_hook_not_installed"
 
 
-def test_a_readback_without_the_rule_is_not_applied():
-    class Forgetful(Table):
+def test_a_readback_without_the_rule_is_not_applied(files):
+    class Forgetful(EventTable):
         def write(self, p):
             out = super().write(p)
-            self.rules = []
+            for t in self.seats.values():
+                t.clear()
             return out
-    env = run(SE.do_event_rule(TGw(Forgetful()), {"event": LETTER, "answer": "decline"}, 0, actor()))
+    came()
+    env = rule(TGw(Forgetful()), answer="option", option=0)
     assert env["ok"] is False and env["blocked"]["gate"] == "write_not_applied"
 
 
+@needs_game
 def test_list_shows_rules_and_the_picks_with_the_next_call():
-    t = Table([pick(1, 0, 0), pick(2, 0, 1, rule="decline option=0", why="applied")])
-    t.watched = True
+    t = EventTable(seated=[ME], picks=[pick(1, 0, 0), pick(2, 0, 1, rule="option option=1", why="applied", answered_by="event_rule")])
     env = run(SE.do_event_rule(TGw(t), {"op": "list"}, 0, actor()))
     res = env["result"]
-    assert res["watched"] is True and res["picks_total"] == 2
+    assert res["watched"] is True and res["picks_total"] == 2 and res["rules"] == [] and res["earlier_rules"] == SH.EARLIER_NOTE
     first, second = res["picks"]
-    assert first["ai_would_pick"] == OPTS[0] and first["applied"] == OPTS[0] and first["rule"] is None
+    assert "ai_would_pick" not in first and first["applied"] == OPTS[0] and first["rule"] is None
     assert first["next"]["args"]["intent"] == "event_rule" and first["next"]["args"]["args"]["event"] == LETTER
-    assert second["applied"] == OPTS[1] and second["why"] == "applied" and "next" not in second
+    assert second["applied"] == OPTS[1] and second["rule"] == SE.EARLIER_RULE and second["rule_used"] is True and "next" not in second
 
 
 def test_every_bridge_code_has_a_gate():
@@ -243,10 +384,11 @@ def test_the_news_block_carries_events_and_budget():
 
 
 # ── gold_reserve ──────────────────────────────────────────────────────────────
-def test_reserve_without_amount_reads_the_buckets():
-    gw = TGw(Table(), {"query_ai_budget": BUDGET})
+def test_reserve_without_amount_reads_the_reserve_and_not_how_his_ai_divides_the_rest():
+    gw = TGw(EventTable(), {"query_ai_budget": BUDGET})
     env = run(SE.do_gold_reserve(gw, {}, 0, actor()))
-    assert env["result"]["budget"]["short_term"] == 24.0 and gw.writes == []
+    assert env["result"]["budget"] == {"reserved": 60.0, "reserved_max": 200} and gw.writes == []
+    assert not {"war_chest", "long_term", "short_term"} & set(json.dumps(env).replace('"', " ").split())
     assert "Forced charges" in env["result"]["note"]
 
 
@@ -259,7 +401,7 @@ def test_reserve_sends_the_template_and_reads_the_maximum_back(monkeypatch):
             self.writes.append((action, dict(params or {})))
             return {"success": True, "action": "script_action", "template": "gold_reserve", "token": "SACT_3",
                     "guard": "ran", "marks": [], "errors": [], "script_log_channel": {"state": "open"}}
-    gw = Sgw(Table(), {"query_ai_budget": lambda p: next(reads)})
+    gw = Sgw(EventTable(), {"query_ai_budget": lambda p: next(reads)})
     env = run(SE.do_gold_reserve(gw, {"amount": 200, "move": True}, 0, actor()))
     assert env["verdict"] == "applied", json.dumps(env)[:800]
     assert gw.writes == [("script_action", {"actor_id": ME, "amount": 200, "move": True,
@@ -274,7 +416,7 @@ def test_reserve_whose_maximum_did_not_change_is_not_applied(monkeypatch):
         async def write(self, action, params=None):
             return {"success": True, "action": "script_action", "template": "gold_reserve", "token": "SACT_3",
                     "guard": "ran", "marks": [], "errors": [], "script_log_channel": {"state": "open"}}
-    gw = Sgw(Table(), {"query_ai_budget": dict(BUDGET, reserved_max=0)})
+    gw = Sgw(EventTable(), {"query_ai_budget": dict(BUDGET, reserved_max=0)})
     env = run(SE.do_gold_reserve(gw, {"amount": 200}, 0, actor()))
     assert env["ok"] is False and env["blocked"]["gate"] == "write_not_applied"
 
@@ -288,19 +430,19 @@ def test_reserve_read_back_from_a_suspect_layout_is_unread_not_not_applied(monke
         async def write(self, action, params=None):
             return {"success": True, "action": "script_action", "template": "gold_reserve", "token": "SACT_3",
                     "guard": "ran", "marks": [], "errors": [], "script_log_channel": {"state": "open"}}
-    gw = Sgw(Table(), {"query_ai_budget": dict(BUDGET, reserved_max=0, buckets_sum_to_gold=False)})
+    gw = Sgw(EventTable(), {"query_ai_budget": dict(BUDGET, reserved_max=0, buckets_sum_to_gold=False)})
     env = run(SE.do_gold_reserve(gw, {"amount": 200}, 0, actor()))
     assert (env.get("blocked") or {}).get("gate") != "write_not_applied", json.dumps(env)[:800]
     assert env["verdict"] != "applied"
     # the control: the same reply with a layout that sums is still "not applied"
-    gw2 = Sgw(Table(), {"query_ai_budget": dict(BUDGET, reserved_max=0)})
+    gw2 = Sgw(EventTable(), {"query_ai_budget": dict(BUDGET, reserved_max=0)})
     env2 = run(SE.do_gold_reserve(gw2, {"amount": 200}, 0, actor()))
     assert env2["blocked"]["gate"] == "write_not_applied"
 
 
 @pytest.mark.parametrize("bad", [-1, 100001, "x", None])
 def test_reserve_bad_amounts_refuse(bad):
-    gw = TGw(Table(), {"query_ai_budget": BUDGET})
+    gw = TGw(EventTable(), {"query_ai_budget": BUDGET})
     a = {"amount": bad} if bad is not None else {"amount": 5, "move": "yes"}
     env = run(SE.do_gold_reserve(gw, a, 0, actor()))
     assert env["ok"] is False and env["blocked"]["gate"] == "invalid_argument" and gw.writes == []
@@ -338,11 +480,12 @@ def test_live_a_one_option_event_offers_no_rule_call():
     one = next(r for r in rows if r["event"] == "marriage_interaction.0010")
     assert "next" in one                      # the recorded defect
     assert "next" not in SE.pick_row(_bridge_pick_from_live(one, 1))
-    two = next(r for r in rows if r["event"] == "bp2_yearly.1040")
-    assert SE.pick_row(_bridge_pick_from_live(two, 2))["next"]["args"]["args"]["event"] == "bp2_yearly.1040"
+    got = [SE.pick_row(_bridge_pick_from_live(r, i)) for i, r in enumerate(rows, 2) if not r["rule"]]
+    assert all(("next" in r) == (len(r["options"]) >= 2) for r in got), got       # shown one option: nothing to choose
 
 
-def test_live_the_two_claim_letters_reshape_unchanged():
+@needs_game
+def test_live_the_two_claim_letters_reshape_without_the_ais_own_pick():
     rows = [r for r in LIVE["list_t14"]["reply"]["result"]["result"]["picks"]
             if r["event"] == "court_chaplain_task.0301"]
     assert [(r["ai_would_pick"], r["applied"], r["why"]) for r in rows] == [
@@ -350,7 +493,9 @@ def test_live_the_two_claim_letters_reshape_unchanged():
         ("court_chaplain_task.0301.a", "court_chaplain_task.0301.a", "same_as_ai")]
     for i, r in enumerate(rows):
         again = SE.pick_row(_bridge_pick_from_live(r, i + 1))
-        assert {k: again.get(k) for k in r} == r
+        same = [k for k in r if k in ("date", "event", "applied", "gold_at_pick")]
+        assert {k: again.get(k) for k in same} == {k: r[k] for k in same}
+        assert "ai_would_pick" not in again and set(again["options"]) <= set(r["options"])
 
 
 def test_live_the_reserve_reply_read_the_maximum_back():

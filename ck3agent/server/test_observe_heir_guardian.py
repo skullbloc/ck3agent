@@ -12,7 +12,7 @@ character_id, the de-jure meters keyed on what the seat holds (two, one, none),
 the standing facts, and an unknown depth refused (it does not read as brief).
 
 heir_plan: the roster order (heir line, then children) and its cap, each row's
-fields, the conqueror verdict and the groom list, a child read that names nobody
+fields, no verdict on an heir, a child read that names nobody
 reported as a warning rather than an id-0 row, a childless ruler.
 
 guardian_candidates: the four sources (council, spouses, court_of search, the
@@ -165,7 +165,7 @@ def test_no_bridge_is_bridge_disconnected(tool, monkeypatch, which):
 
 #: `goal` (first; `no_scheduled_run` outside a scheduled run);
 #: `standing_policies`
-BRIEF = {"goal", "de_jure", "standing", "wars", "money", "succession", "posture", "since",
+BRIEF = {"goal", "de_jure", "standing", "wars", "money", "succession", "succession_line", "posture", "since",
          "standing_policies", "military", "liege", "council", "news"}   # The last four
 FULL = BRIEF | {"self", "war_brief", "council_brief", "evaluations"}
 
@@ -252,8 +252,8 @@ def test_observe_full_self_carries_the_faith_and_culture_keys(tool):
 
 def test_observe_full_self_titles_held_is_query_realms_held_title_count(tool):
     """self.titles_held read realm.titles_held /
-    title_count, which do_query_realm never writes, so every seat read 0 (l14i
-    geval-p eval_e_names: Ludwig, 61 counties, titles_held 0). It is
+    title_count, which do_query_realm never writes, so every seat read 0 (a recorded
+    king: Ludwig, 61 counties, titles_held 0). It is
     held_title_count. RED without the rule (0)."""
     gw = Gw({**_seat("k_france", "d_paris", "c_paris")})
     me = tool(gw, "observe", depth="full")["result"]["self"]
@@ -275,7 +275,8 @@ def test_observe_every_read_carries_the_character_id(tool):
              "get_active_wars": {"wars": [{"war_id": 3}]}},
             chars={812: {"id": 812, "alive": True}})
     tool(gw, "observe", character_id=812, depth="full")
-    with_cid = [(a, p) for a, p in gw.reads if "character_id" in p]
+    # (player parity: the one read of whose rulers this seat holds, query_character 0, is about the seat)
+    with_cid = [(a, p) for a, p in gw.reads if "character_id" in p and (a, p) != ("query_character", {"character_id": 0})]
     assert len(with_cid) >= 9, gw.reads
     assert {p["character_id"] for _, p in with_cid} == {812}, with_cid
 
@@ -310,7 +311,7 @@ def test_observe_one_held_title_and_none(tool):
     {"success": False, "action": "query_title_hierarchy"},        # dispatch failure
 ], ids=["absent", "error", "declined"])
 def test_observe_a_failed_held_titles_read_says_unread_not_one_title(tool, failed):
-    """Witness m3: when query_title_hierarchy FAILED, observe said "this seat
+    """When query_title_hierarchy FAILED, observe said "this seat
     holds only one resolvable title": nobody looked, told as a count. RED without
     the rule (the count line)."""
     seat = {**_seat("d_york"), "query_title_hierarchy": failed,
@@ -325,7 +326,7 @@ def test_observe_a_failed_held_titles_read_says_unread_not_one_title(tool, faile
 
 
 def test_observe_a_clamped_held_titles_list_says_unread_not_one_title(tool):
-    """Witness n6: do_query_title_hierarchy zeroed a title count above 500 and
+    """do_query_title_hierarchy zeroed a title count above 500 and
     still emitted `held_titles: []`, while do_query_realm writes the count
     unclamped (`held_title_count`). RED without the rule: the empty list read as a
     successful read, "holds only one". The emitter now answers an error
@@ -474,22 +475,14 @@ def test_heir_plan_row_fields(tool):
     assert ubba["projected_adult_martial_estimate"] is None
 
 
-def test_heir_plan_conqueror_verdict_and_groom_list(tool):
+def test_heir_plan_shows_skills_and_traits_and_judges_no_heir(tool):
     env, _ = _heirs(tool)
     r = env["result"]
     rows = {h["id"]: h for h in r["heirs"]}
-    assert rows[201]["conqueror_gate"]["verdict"] == "conqueror"
-    assert rows[201]["conqueror_gate_martial_ge_18"] is True
-    assert r["has_conqueror_heir"] is True
-    assert [g["id"] for g in r["groom_targets"]] == [101, 102]
-    assert not any(w["code"] == "no_conqueror_heir" for w in env["warnings"])
-
-
-def test_heir_plan_without_a_conqueror_warns(tool):
-    env, _ = _heirs(tool, extra={201: {"id": 201, "age": 30,
-                                       "skills": {"martial": 8}, "traits": []}})
-    assert env["result"]["has_conqueror_heir"] is False
-    assert any(w["code"] == "no_conqueror_heir" for w in env["warnings"])
+    assert rows[201]["skills"]["martial"] == rows[201]["child_martial"] and rows[201]["traits"] is not None
+    assert not {"has_conqueror_heir", "groom_targets"} & set(r)
+    assert not {"conqueror_gate", "conqueror_gate_martial_ge_18", "recommended_action"} & set(rows[201])
+    assert not env["warnings"]
 
 
 def test_heir_plan_max_results_caps_the_roster(tool):
@@ -547,7 +540,7 @@ def _court():
     replies = {"query_council": {"character_id": RULER, "council": [
                    {"position_id": 1, "position_key": "councillor_marshal",
                     "position_name": "councillor_marshal", "current_task": "",
-                    "holder_id": 401, "holder_source": "seated"},
+                    "holder_id": 401},
                    {"position_id": 2, "position_key": "councillor_spymaster",
                     "position_name": "councillor_spymaster", "current_task": "",
                     "holder_id": 16777215, "vacant": True}]},
@@ -571,7 +564,7 @@ def test_guardian_candidates_reads_the_four_sources(tool):
     assert [c["id"] for c in r["aspirational_global"]] == [601]
     searches = [p for a, p in gw.reads if a == "search_characters"]
     assert searches[0] == {"filter": "alive", "sort": "martial", "sort_order": "desc",
-                           "max_results": 10, "court_of": RULER}
+                           "max_results": 10, "court_of": RULER, "verbose": True}
     assert "court_of" not in searches[1]
 
 
@@ -583,15 +576,13 @@ def test_guardian_candidates_in_court_wins_a_duplicate_and_the_ruler_is_left_out
     assert RULER not in [c["id"] for c in every]
 
 
-def test_guardian_candidates_score_and_order(tool):
+def test_guardian_candidates_show_skills_and_traits_by_martial(tool):
     r = _guardians(tool)[0]["result"]
-    by = {c["id"]: c for c in r["in_court_candidates"]}
-    assert by[401]["guardian_score"] == round(0.4 * 20 + 0.2 * 5 + 5, 2)
-    assert by[401]["good_intellect"] is True
-    assert by[301]["guardian_score"] == round(0.4 * 8 + 0.2 * 15 - 5, 2)
-    assert by[301]["bad_intellect"] is True
-    scores = [c["guardian_score"] for c in r["in_court_candidates"]]
-    assert scores == sorted(scores, reverse=True)
+    rows = r["in_court_candidates"]
+    by = {c["id"]: c for c in rows}
+    assert by[401]["skills"]["martial"] == 20 and by[401]["traits"] and r["order"] == "by martial, then by learning"
+    assert not {"guardian_score", "good_intellect", "bad_intellect"} & set(by[401]) and "scoring" not in r
+    assert [c["martial"] for c in rows] == sorted((c["martial"] for c in rows), reverse=True)
 
 
 def test_guardian_candidates_max_results_caps_each_list(tool):
@@ -641,14 +632,14 @@ def _check_taught(env):
 def test_heir_plan_teaches_only_calls_that_exist(tool):
     env, _ = _heirs(tool)
     calls = _check_taught(env)
-    assert ("inspect", {"subject": "guardian_candidates"}) in calls
-    assert any(n == "do" and kv.get("intent") == "lifestyle" for n, kv in calls)
+    assert not any(kv.get("intent") == "lifestyle" for n, kv in calls)                # an adult heir's focus is his own
+    assert not any(kv.get("intent") == "set_education_focus" for n, kv in calls)     # it would set the ruler's own focus
 
 
 def test_guardian_candidates_teaches_only_calls_that_exist(tool):
     env, _ = _guardians(tool)
-    _check_taught(env)
     text = json.dumps(env["result"])
+    assert "educate_child_interaction'" not in text and "not open to you" in text       # it teaches no call: none is open
     assert "once the assign lever" not in text and "EXPERIMENTAL" not in text
 
 

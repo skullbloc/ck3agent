@@ -5,16 +5,23 @@
 // → returns result.
 
 #include "claim_rule.h"
+#include "cb_option_list.h"
+#include "console_call.h"         // the game's own std::string, read and freed
 #include "bridge.h"
+#include "war_reads.h"
 #include "scope_slot_policy.h"
 
 #include <atomic>
+#include <cinttypes>
 #include <thread>
 #include "init_order.h"   // CK3_EARLY_INIT
 #include "ck3_compiler.h" // slot_load_acquire / slot_cas_acq_rel (cl.exe has no __atomic_*)
 #include "intent_queue.h"
 #include "ck3_offsets.h"
-#include "action_dispatch_internal.h"  // resolve_title_realm()
+#include "asked_as_played.h"
+#include "script_templates.h"
+#include "action_dispatch_internal.h"
+#include "engine_id.h"           // the whole id a game function compares
 #include "pipeline.h"                 // The pulse ledger (§2.9)
 #include "scheme_engine.h"           // scheme_type_by_name, scheme_can_start
 #include "engine_bool.h"             // Bool returns read by AL
@@ -191,6 +198,11 @@ void scope_anchor_retry() {
     }
 }
 
+// Sleeps between two looks at the slot; slot_free_or_waited bounds the sum (ARM_WAIT_US).
+static void scope_arm_nap(uint64_t us) {
+    std::this_thread::sleep_for(std::chrono::microseconds(us));
+}
+
 bool arm_fake_random_scope(uint64_t* out_saved) {
     // The engine publishes this slot with `xchg` (a lock-free linked
     // stack; see scope_slot_policy.h for the disassembly). A plain load/store
@@ -248,7 +260,11 @@ bool arm_fake_random_scope(uint64_t* out_saved) {
     g_fake_scope[0]    = &g_fake_rng;
 
     const uint64_t fake = reinterpret_cast<uint64_t>(g_fake_scope);
-    uint64_t saved = bridge::slot_load_acquire(slot);
+    // Another thread's scope is waited out, never displaced (scope_slot_policy.h, wait_at_arm).
+    uint64_t saved = bridge::slot_free_or_waited(
+        [&] { return bridge::slot_load_acquire(slot); },
+        scope_arm_nap,
+        fake, reinterpret_cast<uint64_t>(&fake));
     if (out_saved) *out_saved = saved;
 
     // COUNT THE DISPLACEMENT, unconditionally. A non-zero `saved` means we are
@@ -552,8 +568,8 @@ bool execute_war_intent(Intent* intent) {
           intent->interaction_hash, intent->interaction_name.c_str());
     IQLOG("  secondary_actor_id=0x%08x secondary_recipient_id=0x%08x\n",
           intent->secondary_actor_id, intent->secondary_recipient_id);
-    IQLOG("  force_bypass=%d queued_tick=%lu ttl_ticks=%u request_id='%s'\n",
-          intent->force_bypass, (unsigned long)intent->queued_tick,
+    IQLOG("  force_bypass=%d queued_tick=%" PRIu64 " ttl_ticks=%u request_id='%s'\n",
+          intent->force_bypass, (uint64_t)intent->queued_tick,
           intent->ttl_ticks, intent->request_id.c_str());
 
     void* actor = lookup_character(intent->actor_id);
@@ -733,8 +749,8 @@ bool execute_war_intent(Intent* intent) {
         }
 
         // Step 1: Get war data struct (just a pointer offset accessor)
-        IQLOG("  [STEP 1] calling war_target_eval(ai_ctrl=%p) @ 0x%lx\n",
-              ai_ctrl, (unsigned long)ck3::funcs::AI_WAR_TARGET_EVAL);
+        IQLOG("  [STEP 1] calling war_target_eval(ai_ctrl=%p) @ 0x%" PRIxPTR "\n",
+              ai_ctrl, (uintptr_t)ck3::funcs::AI_WAR_TARGET_EVAL);
         void* war_data = war_target_eval(ai_ctrl);
         IQLOG("  [STEP 1] war_target_eval returned war_data=%p\n", war_data);
 
@@ -742,8 +758,8 @@ bool execute_war_intent(Intent* intent) {
         // param_2 is the war evaluation data struct (NOT an exclusion list).
         // The AI.declare_war console command passes war_data here.
         // Previous bug: passed nullptr/zeroed buffer → target selector found 0 candidates.
-        IQLOG("  [STEP 2] calling war_declare_exec(ai_ctrl=%p, war_data=%p) @ 0x%lx\n",
-              ai_ctrl, war_data, (unsigned long)ck3::funcs::AI_WAR_DECLARE_EXEC);
+        IQLOG("  [STEP 2] calling war_declare_exec(ai_ctrl=%p, war_data=%p) @ 0x%" PRIxPTR "\n",
+              ai_ctrl, war_data, (uintptr_t)ck3::funcs::AI_WAR_DECLARE_EXEC);
         war_declare_exec(ai_ctrl, war_data);
         IQLOG("  [STEP 2] war_declare_exec completed\n");
 
@@ -776,8 +792,8 @@ bool execute_war_intent(Intent* intent) {
                       "(target=%u count=%d)\n",
                       was, canonical, intent->target_id & 0xFFFFFF, cnt);
             } else {
-                IQLOG("  PATH_C: skipped (cnt=%d entries=0x%lx canonical=0x%08x)\n",
-                      cnt, (unsigned long)entries, canonical);
+                IQLOG("  PATH_C: skipped (cnt=%d entries=0x%" PRIxPTR " canonical=0x%08x)\n",
+                      cnt, (uintptr_t)entries, canonical);
             }
         }
 
@@ -831,14 +847,14 @@ bool execute_war_intent(Intent* intent) {
                     /*titles_count=*/  1,
                     /*claimant_handle=*/ claimant_handle);
                 armed_override = true;
-                IQLOG("  [STEP 3] Path B' override armed: cb_ref=0x%lx (cb_index=%d) "
-                      "target_ref=0x%lx title=%u claimant=0x%08x\n",
-                      (unsigned long)cb_ref, intent->cb_index, (unsigned long)tgt,
+                IQLOG("  [STEP 3] Path B' override armed: cb_ref=0x%" PRIxPTR " (cb_index=%d) "
+                      "target_ref=0x%" PRIxPTR " title=%u claimant=0x%08x\n",
+                      (uintptr_t)cb_ref, intent->cb_index, (uintptr_t)tgt,
                       ov_title_buf[0], claimant_handle);
             } else {
                 IQLOG("  [STEP 3] Path B' override NOT armed: cb_ref unresolved "
-                      "(cb_index=%d cb_cnt=%d cb_arr=0x%lx)\n",
-                      intent->cb_index, cb_cnt, (unsigned long)cb_arr);
+                      "(cb_index=%d cb_cnt=%d cb_arr=0x%" PRIxPTR ")\n",
+                      intent->cb_index, cb_cnt, (uintptr_t)cb_arr);
             }
         } else {
             IQLOG("  [STEP 3] Path B' override NOT armed: missing explicit triple "
@@ -850,9 +866,9 @@ bool execute_war_intent(Intent* intent) {
         // force=1 bypasses pacing/probability but NOT eligibility, candidates, or CB selection.
         // Gate the AI_CB_SELECTOR observer hook to capture the S1 verdict of the
         // selection performed inside war_post_decl (it replaces the replay).
-        IQLOG("  [STEP 3] calling war_post_decl(ai_ctrl=%p, rng_seed=%u, force=1) armed_override=%d @ 0x%lx\n",
+        IQLOG("  [STEP 3] calling war_post_decl(ai_ctrl=%p, rng_seed=%u, force=1) armed_override=%d @ 0x%" PRIxPTR "\n",
               ai_ctrl, rng_seed, armed_override ? 1 : 0,
-              (unsigned long)ck3::funcs::AI_WAR_POST_DECL);
+              (uintptr_t)ck3::funcs::AI_WAR_POST_DECL);
         g_in_bridge_war_intent = true;
         {
             // war_post_decl posts declare_war_interaction with flags 7 from inside the game
@@ -885,11 +901,11 @@ bool execute_war_intent(Intent* intent) {
             if (capture_cb_verdict_get(&cb_ref, &cb_titles, &target_ref,
                                        &cb_score, &cb_extra_roll,
                                        &cb_sentinel, &cb_verdict)) {
-                IQLOG("  [STEP 3] AI_CB_SELECTOR verdict: cb_ref=0x%lx "
-                      "titles=0x%lx target=0x%lx sentinel=0x%08x score=%d "
+                IQLOG("  [STEP 3] AI_CB_SELECTOR verdict: cb_ref=0x%" PRIxPTR " "
+                      "titles=0x%" PRIxPTR " target=0x%" PRIxPTR " sentinel=0x%08x score=%d "
                       "extra_roll=%u → %s\n",
-                      (unsigned long)cb_ref, (unsigned long)cb_titles,
-                      (unsigned long)target_ref, cb_sentinel, cb_score,
+                      (uintptr_t)cb_ref, (uintptr_t)cb_titles,
+                      (uintptr_t)target_ref, cb_sentinel, cb_score,
                       cb_extra_roll, cb_verdict ? cb_verdict : "(null)");
             } else {
                 IQLOG("  [STEP 3] AI_CB_SELECTOR did not fire — selection bypassed or hook missed\n");
@@ -916,13 +932,13 @@ bool execute_war_intent(Intent* intent) {
             uintptr_t wd_ptr0 = read<uintptr_t>(wd + 0x00);
             uintptr_t wd_ptr8 = read<uintptr_t>(wd + 0x08);
             uintptr_t wd_ptr10 = read<uintptr_t>(wd + 0x10);
-            IQLOG("  war_data dump: +0x00=0x%lx +0x08=0x%lx +0x10=0x%lx\n",
-                  (unsigned long)wd_ptr0, (unsigned long)wd_ptr8, (unsigned long)wd_ptr10);
+            IQLOG("  war_data dump: +0x00=0x%" PRIxPTR " +0x08=0x%" PRIxPTR " +0x10=0x%" PRIxPTR "\n",
+                  (uintptr_t)wd_ptr0, (uintptr_t)wd_ptr8, (uintptr_t)wd_ptr10);
             // Front buffer: ptr at +0x98, count at +0x98+0x0C
             uintptr_t front_buf_ptr = read<uintptr_t>(wd + ck3::funcs::WAR_DATA_FRONT_BUF);
             int32_t front_buf_count = read<int32_t>(wd + ck3::funcs::WAR_DATA_FRONT_BUF + ck3::funcs::FRONT_BUF_COUNT);
-            IQLOG("  war_data front_buf: ptr=0x%lx count=%d\n",
-                  (unsigned long)front_buf_ptr, front_buf_count);
+            IQLOG("  war_data front_buf: ptr=0x%" PRIxPTR " count=%d\n",
+                  (uintptr_t)front_buf_ptr, front_buf_count);
         }
         // Log the intent's own title_id and cb_index for cross-reference
         IQLOG("  intent params: title_id=%d cb_index=%d claimant_id=%u\n",
@@ -1047,9 +1063,13 @@ bool execute_decision_intent(Intent* intent) {
         return false;
     }
     try {
+#if defined(_WIN32) && defined(CK3_TARGET_1_21_2)
+        valid = read<uintptr_t>(vtable) != 0;   // the class has no such slot there; where it has one, it only ever says yes
+#else
         auto is_valid = reinterpret_cast<bool(*)(void*)>(
             read<uintptr_t>(vtable + ck3::interaction_cmd::VTABLE_IS_VALID));
         valid = is_valid(decision);
+#endif
     } catch (...) {
         valid = false;
     }
@@ -1063,6 +1083,30 @@ bool execute_decision_intent(Intent* intent) {
         intent->consumed = true;
         IQLOG("Decision intent rejected: '%s' is_valid=false\n", decision_name);
         return false;
+    }
+
+    // The seat's own ruler takes it as a player does, where the bridge can (as do_send_decision)
+    {
+        const char* why = nullptr;
+        const uint32_t him = decision_as_played(intent->actor_id, decision_name, &why);
+        const char* option = intent->console_command.c_str();
+        if (acts_reopened() && !him && !why && option[0]) why = "decision_option_unavailable";
+        if (!him && !why) why = choice_left_to_the_ai(reinterpret_cast<uintptr_t>(decision));
+        if (him || why) {
+            DecisionOutcome o;
+            if (him) o = take_decision_as_played(him, decision, decision_name, option);
+            else o.reason = why;
+            intent->consumed = true;
+            if (him && o.reason.empty()) {
+                intent->executed = true;
+                intent->console_output = "Took decision" + (o.option.empty() ? std::string() : ", " + o.option);
+                return true;
+            }
+            intent->rejected = true;
+            intent->console_output = o.refusal();
+            snprintf(intent->rejection_reason, sizeof(intent->rejection_reason), "%.250s", o.refusal().c_str());
+            return false;
+        }
     }
 
     // AI_TRY_DECISION_CORE — Phase 18 confirmed:
@@ -1116,25 +1160,10 @@ bool execute_decision_intent(Intent* intent) {
             }
         }
 #else
-        // Engine-side std::string returned at result_storage. Layout matches
-        // do_send_decision (action_handlers.cpp): size at +16, ptr/SSO at +0.
-        size_t str_size = *reinterpret_cast<size_t*>(result_storage + 16);
-        if (str_size > 0 && str_size < 4096) {
-            const char* str_data;
-            if (str_size <= 15) {
-                str_data = result_storage;  // SSO inline
-            } else {
-                str_data = *reinterpret_cast<const char**>(result_storage);  // heap
-            }
-            engine_message.assign(str_data, str_size);
-            took_decision = (engine_message.find("Took decision") != std::string::npos);
-        }
-
-        // Free heap-allocated string buffer (engine uses malloc/free per do_send_decision).
-        if (str_size > 15) {
-            char* heap_ptr = *reinterpret_cast<char**>(result_storage);
-            if (heap_ptr) free(heap_ptr);
-        }
+        // The game's std::string: length at +8 (console_call.h take_message_libstdcxx).
+        engine_message = bridge::console_call::take_message_libstdcxx(
+            reinterpret_cast<std::uint64_t*>(result_storage), 4095);
+        took_decision = (engine_message.find("Took decision") != std::string::npos);
 #endif
     } catch (...) {
         IQLOG("Decision intent: exception in AI_TRY_DECISION_CORE for '%s'\n", decision_name);
@@ -1216,6 +1245,16 @@ bool execute_war_create_core_intent(Intent* intent) {
         IQLOG("WAR_CREATE_CORE_DIRECT rejected: %s\n", reason);
         return false;
     };
+
+    // The seat's ruler declares as a played one does: the check, the price and the war's first effects ask of him what they
+    // ask of a player (asked_as_played.h). Declared before every sigsetjmp below. The casus belli that are cheaper or
+    // freer for the game's AI are refused where that cannot be had.
+    const uint32_t seat = seat_ruler(atk_id);
+    const uint32_t as_whom = seat && act_as_played_ready(false) ? seat : 0;
+    if (seat && acts_reopened() && script_tpl::terms_closed(cb_name, true)) return reject("cb_terms_for_ai");
+    if (seat && acts_reopened() && !as_whom && script_tpl::is_played_cb(cb_name)) return reject("asked_as_played_unavailable");
+    played::PlayedScope as_played(as_whom ? as_whom : played::scope_state().actor);
+    played::BridgeCall call(as_whom ? played::Where::Act : played::where_state());
 
     // Per-step IQLOG checkpoints + watchdog protection on every step.
     // Prior code only guarded steps 4/6/7 (gs_resolve, lock_acquire, war_create_core)
@@ -1363,8 +1402,8 @@ bool execute_war_create_core_intent(Intent* intent) {
         }
     }
     if (!cb_type_ptr) return reject("cb_type_not_found");
-    IQLOG("WAR_CREATE_CORE_DIRECT step=2 cb resolved: cb_type_ptr=0x%lx name='%s'\n",
-          (unsigned long)cb_type_ptr, resolved_cb_name);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=2 cb resolved: cb_type_ptr=0x%" PRIxPTR " name='%s'\n",
+          (uintptr_t)cb_type_ptr, resolved_cb_name);
 
     // 2b) Title-required pre-guard. Read the CB's TARGET_MODE (cb+0x738):
     //   0 = none (subjugation/vassalization/tributary — no title)
@@ -1389,7 +1428,7 @@ bool execute_war_create_core_intent(Intent* intent) {
             // Read fault: leave cb_target_mode=-1 (skip the guard, fall through).
             IQLOG("WAR_CREATE_CORE_DIRECT step=2b target_mode read recovered (sig=%d) — skipping guard\n", sig);
         } else {
-            cb_target_mode = safe_read<int32_t>(cb_type_ptr + ck3::cb_type::TARGET_MODE);
+            cb_target_mode = read_cb_target_mode(cb_type_ptr);
             g_in_protected_region = false; watchdog_disarm();
         }
     }
@@ -1498,12 +1537,11 @@ bool execute_war_create_core_intent(Intent* intent) {
                     claimant_liege_id = atk_id;
                     court_resolved = true;
                 } else {
-                    // Landed claimant → title_realm.liege.
+                    // Landed claimant: his liege (get_liege_id_from_addr, the one read of it).
                     uintptr_t tr = safe_read<uintptr_t>(ecc + ck3::character::TITLE_REALM_DATA);
                     if (tr && is_mapped(tr)) {
-                        uintptr_t liege = safe_read<uintptr_t>(tr + ck3::title_realm::LIEGE_PTR);
-                        if (liege && is_mapped(liege)) {
-                            claimant_liege_id = safe_read<uint32_t>(liege + ck3::character::ID) & 0xFFFFFF;
+                        if (const uint32_t liege = get_liege_id_from_addr(ecc) & 0xFFFFFF) {
+                            claimant_liege_id = liege;
                             court_resolved = true;
                         }
                     }
@@ -1537,16 +1575,16 @@ bool execute_war_create_core_intent(Intent* intent) {
         //
         // ROOT CAUSE this guards: WAR_CREATE_CORE never validated that the
         // DEFENDER is a legal claim_cb target. claim_cb (offensive title CB)
-        // requires an INDEPENDENT defender — the engine drops the war on its
+        // requires, from outside his realm, an INDEPENDENT defender — the engine drops the war on its
         // next tick (kind_relation) when the target sits under a liege (a
         // sub-vassal). The bridge previously reported war_created=1 for these,
         // misleading the agent into "silent failure".
         //
         // PURE READ ONLY: resolve the defender's effective liege via
-        // defender → TITLE_REALM_DATA → title_realm::LIEGE_PTR. This mirrors
+        // defender → TITLE_REALM_DATA → its realm record. This mirrors
         // EXACTLY the landed-claimant liege resolution above (≈lines 1383-1387,
-        // same safe_read helpers, same TITLE_REALM_DATA + LIEGE_PTR offsets).
-        // A non-null, mapped liege ⇒ defender is NOT independent ⇒ reject.
+        // same safe_read helpers, same offsets).
+        // A liege ⇒ reject, unless he is a fellow vassal of the attacker's or a liege of his (claim_rule.h).
         //
         // SCOPING: applied for claim_cb ONLY (resolved_cb_name match). Other
         // title CBs (faction/independence/liege-revocation style) legitimately
@@ -1567,18 +1605,22 @@ bool execute_war_create_core_intent(Intent* intent) {
                     return reject(reason_buf);
                 }
                 try {
-                    // Use the AUTHORITATIVE get_liege_id_from_addr (the same read
-                    // query_character uses) instead of the raw title_realm+0x448 LIEGE_PTR.
-                    // For an INDEPENDENT ruler the 0x448 pointer is non-null but points to a
-                    // sentinel whose char-id reads 0xFFFFFFFF, so get_liege_id_from_addr returns
-                    // the 0xFFFFFF "no liege" sentinel. The OLD raw-pointer check (non-null +
-                    // mapped => "has liege") therefore FALSE-rejected independent targets
-                    // (live: King of Burgundy 50420, liege_id 16777215 = 0xFFFFFF), blocking
-                    // perfectly legal claim wars. A REAL liege id (not the 0xFFFFFF sentinel,
-                    // not 0 = landless/no-realm) => the target is a vassal => reject.
+                    // His liege (get_liege_id_from_addr, the same read query_character uses): 0 when he has
+                    // none or holds no land. A liege makes the target a vassal: reject.
                     uint32_t dl = get_liege_id_from_addr(reinterpret_cast<uintptr_t>(defender)) & 0xFFFFFF;
                     if (dl != 0xFFFFFF && dl != 0) {
-                        def_independent = false;  // genuine liege => not independent
+                        // a genuine liege: open only to a fellow vassal of the same liege, or to his own vassal below him
+                        uint32_t direct = 0;
+                        std::set<uint32_t> above;
+                        uintptr_t cur = reinterpret_cast<uintptr_t>(attacker);
+                        for (int d = 0; d < 30 && cur; ++d) {
+                            const uint32_t l = get_liege_id_from_addr(cur) & 0xFFFFFF;
+                            if (l == 0 || l == 0xFFFFFF || l == atk_id || !above.insert(l).second) break;
+                            if (d == 0) direct = l;
+                            void* up = lookup_character(l);
+                            cur = (!up || is_sentinel(up)) ? 0 : reinterpret_cast<uintptr_t>(up);
+                        }
+                        def_independent = claim_rule::target_in_reach_of_hierarchy(def_id, dl, direct, above);
                     }
                 } catch (...) {
                     g_in_protected_region = false; watchdog_disarm();
@@ -1587,7 +1629,7 @@ bool execute_war_create_core_intent(Intent* intent) {
                 g_in_protected_region = false; watchdog_disarm();
             }
             if (!def_independent) {
-                IQLOG("WAR_CREATE_CORE_DIRECT step=2c.1 REJECT target_not_independent: def=%u has a liege (claim_cb requires independent target)\n",
+                IQLOG("WAR_CREATE_CORE_DIRECT step=2c.1 REJECT target_not_independent: def=%u has a liege (claim_cb: neither independent, nor a fellow vassal, nor a liege of the attacker)\n",
                       def_id);
                 return reject("target_not_independent");
             }
@@ -1598,37 +1640,24 @@ bool execute_war_create_core_intent(Intent* intent) {
         //
         // ROOT CAUSE this guards: the engine culls a war against an allied or
         // truced target (in_alliance / in_truce). Reuse the validated bilateral
-        // probe from the CB-query path (ai_eval_hook.cpp, ≈lines 3042-3098):
-        // GetAllianceList(actor) / GetTruceList(actor) → CDynArray of 8-byte
-        // char-ptrs, SIMD_FIND_LONG(begin,end,defender). PURE READS plus those
-        // three engine LIST-getters (no mutation, no CB evaluator — the hung
+        // read the casus-belli queries use: the pair's record in the attacker's
+        // relations. Pure reads (no mutation, no CB evaluator: the hung
         // allowed_for_character path stays out of scope).
         //
         // SCOPING: applied for title-targeted CBs (title_id > 0, this block) to
         // mirror the engine's title-relation alliance/truce gate; non-title CBs
         // (subjugation, etc.) are out of this block entirely. On any probe
-        // failure (helpers unmapped / list unmapped / crash) we fail OPEN — let
+        // failure (list unmapped / crash) we fail OPEN — let
         // the WCC call proceed — exactly as the CB-query path degrades.
         {
             // Alliance is checked via the AUTHORITATIVE relation array
             // (core_data+0x20 → CDiplomaticRelation; allied == REASON_COUNT@+0x94 != 0
-            // && BROKEN_FLAG@+0x189 == 0), mirroring engine IsAlliedTo. The previous
-            // MAYBE_GET_ALLIANCE_LIST (+0x578) search matched the attacker's WAR
-            // PARTICIPANTS, FALSE-rejecting legal wars on non-allied neighbors (the
-            // exact symptom that boxed the Britannia agent in). TRUCE: the
-            // attacker's slot in the same relation (truce_slot_active), not GET_TRUCE_LIST.
-            auto get_truce_list = reinterpret_cast<uintptr_t(*)(void*)>(
-                bridge::game_fn(ck3::funcs::GET_TRUCE_LIST));
-            auto simd_find = reinterpret_cast<uintptr_t(*)(uintptr_t, uintptr_t, void*)>(
-                bridge::game_fn(ck3::funcs::SIMD_FIND_LONG));
-
-            const bool at_funcs_mapped =
-                is_mapped(reinterpret_cast<uintptr_t>(get_truce_list))    &&
-                is_mapped(reinterpret_cast<uintptr_t>(simd_find));
-
+            // && BROKEN_FLAG@+0x189 == 0), mirroring engine IsAlliedTo. TRUCE: the
+            // attacker's slot in the same relation (truce_slot_active). The two arrays of
+            // the diplomatic record (+0x578, +0x6A0) are his neighbouring realms.
             uint8_t in_alliance = 0;
             uint8_t in_truce    = 0;
-            if (at_funcs_mapped) {
+            {
                 watchdog_arm(2);
                 g_in_protected_region = true;
                 int sig = sigsetjmp(g_recovery_point, 1);
@@ -1668,8 +1697,6 @@ bool execute_war_create_core_intent(Intent* intent) {
                     }
                     g_in_protected_region = false; watchdog_disarm();
                 }
-            } else {
-                IQLOG("WAR_CREATE_CORE_DIRECT step=2c.2 alliance/truce helpers not mapped — failing open\n");
             }
 
             if (in_alliance) {
@@ -1758,7 +1785,7 @@ bool execute_war_create_core_intent(Intent* intent) {
             strstr(resolved_cb_name, "conquest")    != nullptr   ||
             strstr(resolved_cb_name, "vassalization") != nullptr ||
             strstr(resolved_cb_name, "tributary")   != nullptr   ||
-            // FIXPLAN A2: route holy wars through the same engine CB_VALIDITY_CHECK
+            // Route holy wars through the same engine CB_VALIDITY_CHECK
             // machinery as conquest/de_jure. The substr "religious_war" covers
             // religious_war / minor_religious_war / major_religious_war in one
             // test. Before this, holy-war declares were built fail-open and
@@ -1771,7 +1798,7 @@ bool execute_war_create_core_intent(Intent* intent) {
             strcmp(resolved_cb_name, "invasion_war") == 0;
 
         if (gate_this_cb) {
-            auto cb_validity_check = reinterpret_cast<bool(*)(void*, void*, void*, void*, int)>(
+            auto cb_validity_check = reinterpret_cast<bridge::CbValidityCheck>(
                 bridge::game_fn(ck3::funcs::CB_VALIDITY_CHECK));
 
             if (!is_mapped(reinterpret_cast<uintptr_t>(cb_validity_check))) {
@@ -1822,30 +1849,17 @@ bool execute_war_create_core_intent(Intent* intent) {
                           (sig == 1) ? "sigsegv" : (sig == 2) ? "timeout" : "unknown");
                 } else {
                     try {
-                        // CDynArray output, identical layout to the CB_QUERY loop
-                        // (ai_eval_hook.cpp:3500-3512): pre-size 32 entries so the
-                        // engine's title/claim-mode append path never reallocs.
+                        // The game's option list, here on the stack; past 32 entries it grows
+                        // through the list's own allocator (cb_option_list.h).
                         alignas(16) uint8_t cb_entry_storage[32 * pdx_array::CB_OPTION_ENTRY_STRIDE] = {};
-                        void* alloc_vtable = reinterpret_cast<void*>(
-                            g_base_addr + pdx_array::CB_OPTION_ALLOCATOR_VTABLE);
-                        struct {
-                            void*    data;
-                            uint32_t capacity;
-                            uint32_t count;
-                            void**   allocator;
-                        } cb_output_list;
-                        void* alloc_obj = alloc_vtable;
-                        cb_output_list.data      = cb_entry_storage;
-                        cb_output_list.capacity  = 32;
-                        cb_output_list.count     = 0;
-                        cb_output_list.allocator = &alloc_obj;
+                        bridge::cb_options::List cb_output_list(cb_entry_storage, 32);
 
                         valid = cb_validity_check(
                             reinterpret_cast<void*>(cb_type_ptr),
                             &cb_output_list,
                             attacker,
                             defender,
-                            0);        // skip_against = 0 (check all gates)
+                            bridge::kCbAskEveryTrigger, 0);     // check all gates
                         ran = true;
                     } catch (...) {
                         // FAIL OPEN: exception → proceed (do not reject).
@@ -1884,7 +1898,10 @@ bool execute_war_create_core_intent(Intent* intent) {
     alignas(4)  uint32_t title_data[1]    = {};
     uint32_t title_count = 0;
     if (title_id > 0) {
-        title_data[0] = static_cast<uint32_t>(title_id) & 0xFFFFFF;
+        // the whole id, as for the people below: a title made in play can stand in a slot used before
+        const uintptr_t named = lookup_title_obj(static_cast<uint32_t>(title_id));
+        title_data[0] = engine_id::full_or(static_cast<uint32_t>(title_id),
+                                           named ? safe_read<uint32_t>(named + ck3::title_obj::TITLE_ID) : 0u);
         title_count = 1;
         *reinterpret_cast<uint64_t*>(cb_params_buf + 0x00) = reinterpret_cast<uint64_t>(title_data);
         *reinterpret_cast<uint32_t*>(cb_params_buf + pdx_array::CAPACITY) = title_count;
@@ -1921,8 +1938,8 @@ bool execute_war_create_core_intent(Intent* intent) {
     // Emit immediately after the bare safe_read+is_mapped pair so a
     // wedge on the engine call is distinguishable from a wedge on the bare
     // reads (which use process_vm_readv and shouldn't hang, but proving it).
-    IQLOG("WAR_CREATE_CORE_DIRECT step=4 root_slot read: root_slot=0x%lx\n",
-          (unsigned long)root_slot);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=4 root_slot read: root_slot=0x%" PRIxPTR "\n",
+          (uintptr_t)root_slot);
     if (!root_slot || !is_mapped(root_slot)) return reject("game_state_root_unmapped");
 
     using GsResolveFn = uintptr_t (*)(uintptr_t);
@@ -1943,16 +1960,16 @@ bool execute_war_create_core_intent(Intent* intent) {
         // was entered and the recovery point is armed. A wedge between this
         // checkpoint and the next ("gs_resolve done") localizes the hang to
         // the engine call itself (and the watchdog timeout should follow).
-        IQLOG("WAR_CREATE_CORE_DIRECT step=4 gs_resolve calling engine: fn=0x%lx root_slot=0x%lx\n",
-              (unsigned long)bridge::game_fn(ck3::funcs::GAME_STATE_FROM_ROOT),
-              (unsigned long)root_slot);
+        IQLOG("WAR_CREATE_CORE_DIRECT step=4 gs_resolve calling engine: fn=0x%" PRIxPTR " root_slot=0x%" PRIxPTR "\n",
+              (uintptr_t)bridge::game_fn(ck3::funcs::GAME_STATE_FROM_ROOT),
+              (uintptr_t)root_slot);
         try { game_state = gs_resolve(root_slot); }
         catch (...) { g_in_protected_region = false; watchdog_disarm(); return reject("game_state_resolve_exception"); }
         g_in_protected_region = false; watchdog_disarm();
     }
     if (!game_state || !is_mapped(game_state)) return reject("game_state_invalid");
-    IQLOG("WAR_CREATE_CORE_DIRECT step=4 gs_resolve done: game_state=0x%lx\n",
-          (unsigned long)game_state);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=4 gs_resolve done: game_state=0x%" PRIxPTR "\n",
+          (uintptr_t)game_state);
 
     uintptr_t current_date_ptr = root_slot + 8;
 
@@ -1962,8 +1979,8 @@ bool execute_war_create_core_intent(Intent* intent) {
     uintptr_t war_db = safe_read<uintptr_t>(g_base_addr + ck3::globals::WAR_DB);
     // Emit immediately after the bare safe_read so a wedge here is
     // distinguishable from a wedge inside the hash-map walk below.
-    IQLOG("WAR_CREATE_CORE_DIRECT step=5 war_db read: war_db=0x%lx\n",
-          (unsigned long)war_db);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=5 war_db read: war_db=0x%" PRIxPTR "\n",
+          (uintptr_t)war_db);
     if (war_db && is_mapped(war_db)) {
         watchdog_arm(2);
         g_in_protected_region = true;
@@ -2027,8 +2044,8 @@ bool execute_war_create_core_intent(Intent* intent) {
     const uint32_t atk_full = char_get_id(attacker);
     const uint32_t def_full = char_get_id(defender);
     const uint32_t claimant_full = engine_char_id(claimant);
-    IQLOG("WAR_CREATE_CORE_DIRECT step=7 calling WAR_CREATE_CORE: gs=0x%lx atk=0x%x def=0x%x claimant=0x%x cb=0x%lx\n",
-          (unsigned long)game_state, atk_full, def_full, claimant_full, (unsigned long)cb_type_ptr);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=7 calling WAR_CREATE_CORE: gs=0x%" PRIxPTR " atk=0x%x def=0x%x claimant=0x%x cb=0x%" PRIxPTR "\n",
+          (uintptr_t)game_state, atk_full, def_full, claimant_full, (uintptr_t)cb_type_ptr);
     using WarCreateFn = uintptr_t (*)(uintptr_t game_state,
                                        uint32_t atk, uint32_t def,
                                        uint32_t claimant,
@@ -2080,8 +2097,8 @@ bool execute_war_create_core_intent(Intent* intent) {
     volatile uint64_t saved_rng_scope = saved_rng_local;
     volatile bool rng_scope_set = rng_armed_now;
     volatile bool rng_scope_null_only = rng_null_only;
-    IQLOG("WAR_CREATE_CORE_DIRECT step=7 random-scope armed (CAS): saved=0x%lx null_only=%d fake=%p\n",
-          (unsigned long)saved_rng_scope, rng_null_only ? 1 : 0, (void*)g_fake_scope);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=7 random-scope armed (CAS): saved=0x%" PRIxPTR " null_only=%d fake=%p\n",
+          (uintptr_t)saved_rng_scope, rng_null_only ? 1 : 0, (void*)g_fake_scope);
 
     // Tighten watchdog from 8s → 4s so the engine call surfaces
     // its result within the IPC handler's 5s poll window (do_call_war_create_core
@@ -2103,12 +2120,12 @@ bool execute_war_create_core_intent(Intent* intent) {
             // engine call returns. A wedge between this line and step=7 returned
             // means the engine call itself is the wedge point, and the watchdog
             // must convert it into a timeout reject within 4s.
-            IQLOG("WAR_CREATE_CORE_DIRECT step=7 PRE_WCC_CALL: fn=0x%lx gs=0x%lx atk=0x%x def=0x%x clmt=0x%x cb=0x%lx params=%p date=0x%lx opt_titles=%p\n",
-                  (unsigned long)(bridge::game_fn(ck3::funcs::WAR_CREATE_CORE)),
-                  (unsigned long)game_state, atk_full, def_full, claimant_full,
-                  (unsigned long)cb_type_ptr,
+            IQLOG("WAR_CREATE_CORE_DIRECT step=7 PRE_WCC_CALL: fn=0x%" PRIxPTR " gs=0x%" PRIxPTR " atk=0x%x def=0x%x clmt=0x%x cb=0x%" PRIxPTR " params=%p date=0x%" PRIxPTR " opt_titles=%p\n",
+                  (uintptr_t)(bridge::game_fn(ck3::funcs::WAR_CREATE_CORE)),
+                  (uintptr_t)game_state, atk_full, def_full, claimant_full,
+                  (uintptr_t)cb_type_ptr,
                   (void*)cb_params_buf,
-                  (unsigned long)current_date_ptr,
+                  (uintptr_t)current_date_ptr,
                   opt_titles_arg);
             try {
                 // param_8 = opt_titles_vec (non-NULL): supplies the title list
@@ -2147,8 +2164,8 @@ bool execute_war_create_core_intent(Intent* intent) {
             } else {
                 try { name_gen(returned_war, game_state); } catch (...) {}
                 g_in_protected_region = false; watchdog_disarm();
-                IQLOG("WAR_CREATE_CORE_DIRECT step=7b name-gen done (war=0x%lx)\n",
-                      (unsigned long)returned_war);
+                IQLOG("WAR_CREATE_CORE_DIRECT step=7b name-gen done (war=0x%" PRIxPTR ")\n",
+                      (uintptr_t)returned_war);
             }
         }
     }
@@ -2158,8 +2175,8 @@ bool execute_war_create_core_intent(Intent* intent) {
         if (rng_scope_null_only) wcc_restore_latched_from_null();
         else                     restore_fake_random_scope(saved_rng_scope);
     }
-    IQLOG("WAR_CREATE_CORE_DIRECT step=7 returned: crashed=%d war_ptr=0x%lx\n",
-          crashed ? 1 : 0, (unsigned long)returned_war);
+    IQLOG("WAR_CREATE_CORE_DIRECT step=7 returned: crashed=%d war_ptr=0x%" PRIxPTR "\n",
+          crashed ? 1 : 0, (uintptr_t)returned_war);
 
     if (crashed) {
         intent->rejected = true;
@@ -2286,21 +2303,22 @@ bool execute_war_create_core_intent(Intent* intent) {
 // Returns the matching scheme's packed id (or 0). Fault-tolerant via safe_read*.
 // want_id != 0: match only the scheme with that id (the readback
 // must confirm the scheme the call RETURNED, not any scheme of the same shape).
+constexpr uint32_t kNoScheme = 0xFFFFFFFFu;   // not 0: the first scheme of a world has the number 0
 static uint32_t confirm_owned_scheme(void* owner, uintptr_t type_ptr,
                                      uint32_t target_id, uint32_t want_id) {
     uintptr_t core = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(owner)
                                           + ck3::character::REALM_DATA);
-    if (!core || !is_mapped(core)) return 0;
+    if (!core || !is_mapped(core)) return kNoScheme;
     uintptr_t ref_array = safe_read<uintptr_t>(core + ck3::core_data::SCHEME_REF_PTR);
     int32_t ref_count = safe_read<int32_t>(core + ck3::core_data::SCHEME_REF_COUNT);
     if (ref_count < 0) ref_count = 0;
     if (ref_count > 200) ref_count = 200;
     if (ref_array && !is_mapped(ref_array)) ref_array = 0;
     uintptr_t refDB = safe_read<uintptr_t>(g_base_addr + ck3::globals::SCHEME_REFDB);
-    if (!refDB || !is_mapped(refDB)) return 0;
+    if (!refDB || !is_mapped(refDB)) return kNoScheme;
     uintptr_t table = safe_read<uintptr_t>(refDB + ck3::hash_map::TABLE_PTR);
     uint32_t max_idx = safe_read<uint32_t>(refDB + ck3::hash_map::CAPACITY);
-    if (!table || !is_mapped(table)) return 0;
+    if (!table || !is_mapped(table)) return kNoScheme;
     for (int i = 0; i < ref_count && ref_array; ++i) {
         uint32_t ref = safe_read<uint32_t>(ref_array + static_cast<uintptr_t>(i) * 4);
         uint32_t idx = ref & 0xFFFFFF;
@@ -2313,10 +2331,10 @@ static uint32_t confirm_owned_scheme(void* owner, uintptr_t type_ptr,
         if (safe_read<uintptr_t>(sp + ck3::active_scheme::SCHEME_TYPE_PTR) != type_ptr) continue;
         uint32_t tref = safe_read<uint32_t>(sp + ck3::active_scheme::TARGET_REF) & 0xFFFFFF;
         if (tref != (target_id & 0xFFFFFF)) continue;
-        if (want_id && idx != (want_id & 0xFFFFFF)) continue;
+        if (want_id != kNoScheme && idx != (want_id & 0xFFFFFF)) continue;
         return ref & 0xFFFFFF;
     }
-    return 0;
+    return kNoScheme;
 }
 
 // #scheme_cancel: resolve a CActiveScheme* from a scheme_id via SCHEME_REFDB (same walk
@@ -2361,7 +2379,7 @@ bool execute_scheme_cancel_intent(Intent* intent) {
     void* owner = lookup_character(actor_id);
     if (!owner) return reject("owner_not_found");
 
-    if (scheme_idx == 0) return reject("scheme_id_required");
+    if (intent->title_id < 0) return reject("scheme_id_required");   // 0 is a scheme: the first of a world
     uintptr_t scheme_ptr = resolve_scheme_by_id(scheme_idx);
     if (!scheme_ptr) return reject("scheme_not_found");
 
@@ -2611,13 +2629,13 @@ bool execute_scheme_intent(Intent* intent) {
 
     // Handler-side readback: the owner must now own THE RETURNED scheme (same
     // walk as query_schemes), not merely some scheme of this type and target.
-    uint32_t confirmed = is_null ? 0 : confirm_owned_scheme(owner, type_ptr, target_id,
+    uint32_t confirmed = is_null ? kNoScheme : confirm_owned_scheme(owner, type_ptr, target_id,
                                                             scheme_id);
     // On a refusal, say whether the owner already runs this scheme on this
     // target (the commonest engine refusal is HasSchemeOnTarget).
-    uint32_t existing = is_null ? confirm_owned_scheme(owner, type_ptr, target_id, 0) : 0;
+    uint32_t existing = is_null ? confirm_owned_scheme(owner, type_ptr, target_id, kNoScheme) : kNoScheme;
 
-    bool ok = !is_null && confirmed != 0 && confirmed == scheme_id;
+    bool ok = !is_null && confirmed == scheme_id;
     intent->executed = ok;
     intent->rejected = !ok;
     intent->consumed = true;
@@ -2626,11 +2644,11 @@ bool execute_scheme_intent(Intent* intent) {
         snprintf(buf, sizeof(buf),
                  "{\"scheme\":\"%.48s\",\"owner_id\":%u,\"target_id\":%u,"
                  "\"created\":%s,\"scheme_id\":%u,\"confirmed_owned\":%s,"
-                 "\"existing_scheme_id\":%u}",
+                 "\"existing_scheme_id\":%s}",
                  scheme_key.c_str(), actor_id, target_id,
                  is_null ? "false" : "true",
                  is_null ? 0u : scheme_id,
-                 ok ? "true" : "false", existing);
+                 ok ? "true" : "false", existing == kNoScheme ? "null" : std::to_string(existing).c_str());
         intent->console_output = buf;
     }
     if (!ok && intent->rejection_reason[0] == '\0') {
@@ -2638,38 +2656,21 @@ bool execute_scheme_intent(Intent* intent) {
                  is_null ? "engine_refused_scheme_null_sentinel"
                          : "scheme_not_owned_after_call");
     }
-    IQLOG("scheme intent result: ok=%d null=%d scheme_id=%u confirmed=%u existing=%u "
-          "ret=0x%lx null_obj=0x%lx\n", ok ? 1 : 0, is_null ? 1 : 0, scheme_id, confirmed,
-          existing, (unsigned long)sp, (unsigned long)null_scheme);
+    IQLOG("scheme intent result: ok=%d null=%d scheme_id=%u confirmed=%d existing=%d "
+          "ret=0x%" PRIxPTR " null_obj=0x%" PRIxPTR "\n", ok ? 1 : 0, is_null ? 1 : 0, scheme_id, static_cast<int>(confirmed),
+          static_cast<int>(existing), (uintptr_t)sp, (uintptr_t)null_scheme);
     return ok;
 }
 
 // =============================================================================
-// De-jure-control integrity gate for create_title
+// The de jure land of create_title
 // =============================================================================
 // The engine's own vt[7] CanExecute gate (FUN_067cacf0 -> FUN_0621a500 ->
-// FUN_06218550) faithfully runs CK3's scripted `can_create` trigger. For the
-// HIGH/EMPIRE formables (e_scandinavia, e_britannia, e_hispania-class) that
-// trigger is `rule_title_creation_imperial_power_projection_title_creation_trigger`
-// which, under the DEFAULT game rule (`..._none`), falls through every
-// `trigger_if`/`trigger_else_if` to a terminal `trigger_else = { always = yes }`
-// — i.e. vanilla itself lets ANY ruler form these empires with ZERO de-jure
-// control (military "power projection" formation, not de-jure formation).
-//
-// PROVEN LIVE (actor 47270, realm-5): e_britannia (107) is its PRIMARY title yet
-// it holds only 1 of 93 de-jure counties (1.08%); e_scandinavia (2415) minted at
-// 0/112 (0%). This is engine-legal but is NOT the territorial-conquest legitimacy
-// this project requires of the agent. (It is NOT a bypass cheat: DAT_0bfd75d0+0x10
-// "bypass" flag is 0 in our observer game, and the player-list bypass list is
-// empty — both verified live.)
-//
-// For KINGDOM/EMPIRE-tier
-// (tier >= 4) creates, after the engine gate PASSES, independently compute the
-// realm-inclusive de-jure-control fraction (de-jure counties whose holder's
-// top-liege chain reaches the acting ruler) and REFUSE below a real majority
-// threshold. Duchy/county-tier creates (the agent's legitimate negotiate_the_
-// danelaw 2nd-duchy use) are unaffected — those are honest de-jure completions
-// where the ruler fully holds the de-jure counties (directly or via vassals).
+// FUN_06218550) counts the ruler's de jure counties against the share the game asks
+// of him (re_create_title_action.md, "The land rule, exactly"), unless its
+// title-creation bypass is on. The count below is the bridge's own reading of the
+// same counties: for the `land` a reply shows, and for the base bar of a kingdom or an
+// empire where the engine's count is not certain (dejure_bar.h).
 // Recursively collect tier-2 (county) de-jure descendants of `title_id`.
 // SHARED helper (external linkage): also used by do_query_dejure_progress in
 // query_handlers.cpp so the read-only de-jure meter reuses the exact same
@@ -2742,9 +2743,8 @@ DejureShare dejure_share(uint32_t title_id, uint32_t ruler, std::vector<DejureCo
 
 namespace {
 
-// The de-jure gate's share is the game's own rule by tier (dejure_bar.h: a kingdom at
-// least half, an empire more than 80%; a tier with no game text 51%). It was 51% from a kingdom
-// up. Built and ctest-run; not proven live.
+// The base share by tier (dejure_bar.h: a kingdom more than half, an empire more than 80%), for a
+// creation whose land IsValid may not have counted.
 using bridge::dejure_bar::CREATE_TITLE_DEJURE_MIN_TIER;
 
 // title tier via *(title + TITLE_TYPE_PTR) + TITLE_TYPE_TIER (2=county..5=empire)
@@ -2820,6 +2820,40 @@ CreateTitlePrice create_title_price(void* ruler, uintptr_t title_obj) {
     return p;
 }
 
+bool create_title_land_judged() {
+    const uintptr_t bypass = g_base_addr + ck3::funcs::TITLE_CREATION_BYPASS_OBJ
+                             + ck3::funcs::TITLE_CREATION_BYPASS_FLAG;
+    return is_mapped(bypass) && safe_read<uint8_t>(bypass) == 0;
+}
+
+CreateTitleLand create_title_land(void* ruler, uint32_t ruler_handle, uintptr_t title_obj, uint32_t title_id) {
+    CreateTitleLand l;
+    l.tier = title_tier(title_obj);
+    const DejureShare sh = dejure_share(title_id, ruler_handle, nullptr);
+    l.held = sh.held;
+    l.total = sh.total;
+    if (l.tier < 3) { l.why = "tier_has_no_land_rule"; return l; }
+    if (l.total <= 0) { l.why = "no_de_jure_counties"; return l; }
+    if (!create_title_land_judged()) { l.why = "land_check_not_certain"; return l; }
+    const uintptr_t share_fn = bridge::game_fn(ck3::funcs::DEJURE_CREATE_THRESHOLD_FN);
+    const uintptr_t gov_data = bridge::game_fn(ck3::funcs::GET_HEIR_TITLE_FOR_CHAR);
+    const uintptr_t has_flag = bridge::game_fn(ck3::funcs::GOV_DATA_HAS_FLAG);
+    if (!ruler || !is_mapped(share_fn) || !is_mapped(gov_data) || !is_mapped(has_flag)) {
+        l.why = "share_fn_unmapped";
+        return l;
+    }
+    // The two ids and the flag as CREATE_TITLE_DEJURE_CORE passes them (objdump 0x61185f3, 0x61186a4)
+    l.share = reinterpret_cast<int64_t (*)(uint32_t, uint32_t)>(share_fn)(
+        safe_read<uint32_t>(title_obj + ck3::title_obj::TITLE_ID), ruler_handle);
+    if (!bridge::dejure_bar::share_readable(l.share)) { l.why = "share_unreadable"; return l; }
+    void* gd = reinterpret_cast<void* (*)(void*)>(gov_data)(ruler);
+    l.tributaries = gd && reinterpret_cast<bridge::EngineBoolFn<void*, uint64_t>>(has_flag)(
+        gd, ck3::funcs::GOV_FLAG_COUNTS_TRIBUTARIES);
+    l.need = bridge::dejure_bar::need_of(l.share, l.total);
+    l.known = true;
+    return l;
+}
+
 void fill_create_title_cmd(uint8_t* cmd, uint32_t ruler_handle, uint32_t title_id) {
     auto base_ctor = reinterpret_cast<void (*)(void*, unsigned char)>(
         bridge::game_fn(ck3::funcs::CJOMINI_COMMAND_BASE_CTOR));
@@ -2837,8 +2871,8 @@ void fill_create_title_cmd(uint8_t* cmd, uint32_t ruler_handle, uint32_t title_i
 // LEGITIMATE de-jure create-title for a CHOSEN AI ruler. Builds a
 // CCreateTitleCommand (the command the "Create Title" UI button builds), asks its
 // IsValid (the engine's CanCreateTitle: de-jure control, not extant, the price) and
-// the price (create_title_price), applies the de-jure-majority bar for
-// kingdoms and empires, and only then runs the command's Execute synchronously
+// the price (create_title_price), applies the base land bar to kingdoms and empires where the
+// game may not have counted the land (dejure_bar.h), and only then runs the command's Execute synchronously
 // under a PLAYER_CHAR_ID swap (the deferred player-command queue is never
 // drained in observer mode). Execute applies the cost and creates the title.
 //
@@ -2974,13 +3008,12 @@ bool execute_create_title_intent(Intent* intent) {
             return false;
         }
 
-        // ── INTEGRITY GATE: stricter-than-vanilla de-jure control ───────────
-        // The engine gate above can PASS a kingdom/empire with ZERO de-jure control
-        // (vanilla power-projection formation falls through to `always = yes` under
-        // the default game rule). For tier >= 4 we additionally require the ruler's
-        // realm to hold a MAJORITY of the title's de-jure counties — a genuine
-        // territorial claim — and refuse otherwise. Bounded reads; runs inside the
-        // sigsetjmp-protected region so a stray fault unwinds cleanly.
+        // ── THE LAND ─────────────────────────────────────────────────────
+        // IsValid's yes covers the de jure land: CanCreateTitle ands CREATE_TITLE_DEJURE_CORE (held >= the
+        // counties the game asks of THIS ruler, fewer at a high legitimacy level) into its verdict on every
+        // path but the game's title-creation bypass. So where the bypass reads off, the game's yes stands; where
+        // that is not certain, a kingdom or an empire needs the base share (dejure_bar.h). Bounded reads; runs
+        // inside the sigsetjmp-protected region so a stray fault unwinds cleanly.
         //
         // A `total == 0 → refuse` arm would hard-block
         // titular kingdoms with a CONFUSING `..._0_of_0_counties` territorial string.
@@ -3012,7 +3045,8 @@ bool execute_create_title_intent(Intent* intent) {
                 double frac = dejure_control_fraction(title_id, ruler_handle, &held, &total);
                 bool titular = (total == 0);
                 (void)frac;
-                const bool share_short = bridge::dejure_bar::short_of(tgt_tier, held, total);
+                const bool game_judged = create_title_land_judged();
+                const bool share_short = bridge::dejure_bar::refuses(game_judged, tgt_tier, held, total);
                 bool refuse = titular || share_short;
                 if (refuse) {
                     eligible = false;
@@ -3033,9 +3067,9 @@ bool execute_create_title_intent(Intent* intent) {
                         snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
                                  "create_title_refused_titular_use_decision");
                     } else {
-                        IQLOG("create_title: REFUSED by the de-jure-majority gate — tier=%d held=%d/%d "
-                              "(%.1f%%) < required %.0f%% (engine gate passed but ruler lacks "
-                              "territorial de-jure control)\n",
+                        IQLOG("create_title: REFUSED by the base land bar — tier=%d held=%d/%d "
+                              "(%.1f%%), needs more than %.0f%% (whether the game counted the land is "
+                              "not certain here)\n",
                               tgt_tier, held, total,
                               100.0 * (double)held / (double)total,
                               bridge::dejure_bar::required_pct(tgt_tier));
@@ -3047,10 +3081,9 @@ bool execute_create_title_intent(Intent* intent) {
                     return false;
                 }
                 if (total > 0) {
-                    IQLOG("create_title: de-jure-majority gate PASS — tier=%d held=%d/%d (%.1f%%) "
-                          ">= required %.0f%%\n", tgt_tier, held, total,
+                    IQLOG("create_title: land PASS — tier=%d held=%d/%d (%.1f%%), by %s\n", tgt_tier, held, total,
                           100.0 * (double)held / (double)total,
-                          bridge::dejure_bar::required_pct(tgt_tier));
+                          game_judged ? "the game's own check" : "the base share");
                 }
             }
         }

@@ -58,7 +58,9 @@ shown that seat's ruler. Set `CK3_AGENT_CHARACTER_ID` to name yours. Turn it off
    [choose the ruler](getting-started.md#4-choose-the-ruler-claude-plays).
 3. Ask for what you want: "brief me", "play until 1080 and keep the realm
    intact", "we are at war with Norway, what are my options?".
-   For several rulers, say "also take <name>" for each: Claude adds them with
+   For several rulers, start the server with `CK3_CAMPAIGN_MULTI_REALM=1`
+   (without it a second ruler is refused), then say "also take <name>" for
+   each: Claude adds them with
    `session(action="add", character_id=...)`, gives each its own posture, and
    lets time pass once per cycle for all of them (one game clock). See
    "Several rulers" in the play directory's `CLAUDE.md`.

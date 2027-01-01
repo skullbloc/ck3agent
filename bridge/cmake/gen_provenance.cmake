@@ -58,6 +58,13 @@ if(GIT_EXE)
   endif()
 endif()
 
+# A tree without .git (an export): whoever builds it may say which commit it was made from. Git's own answer wins, and the
+# dirty field then says "declared", because nobody here looked at that tree.
+if(GIT_SHA STREQUAL "unknown" AND "$ENV{CK3_SOURCE_COMMIT}" MATCHES "^[0-9a-f]+$")
+  set(GIT_SHA "$ENV{CK3_SOURCE_COMMIT}")
+  set(GIT_DIRTY "declared")
+endif()
+
 # Hash the offset header — the single most important input. If two builds
 # disagree on this, they disagree on every address.
 set(OFFSETS_MD5 "unknown")

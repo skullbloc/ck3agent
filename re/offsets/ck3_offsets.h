@@ -91,7 +91,7 @@
 // Vassal contract update: CSubjectContract full struct (0xD8 bytes), obligation types/levels,
 //                         CSubjectContractType key names, 8 contract classes mapped,
 //                         serializer/deserializer verified, misnamed functions corrected
-// R-partition-2 update: scoring weights confirmed (own=6, other=1), 5 helper functions decoded
+// R-partition-2 update: scoring weights own=2, other=1 (the first record, own=6, was read at the Ghidra address), 5 helper functions decoded
 //                       (FindQualifyingDeJureLiege, PrunePartitionCandidate, AddCandidateToList,
 //                       IsInDomain, CheckDynastyPartitionPermission), fair share algorithm traced,
 //                       BuildSuccessionForRuler title grouping logic, CLandedTitle flag semantics
@@ -118,10 +118,10 @@ namespace ck3 {
 // =============================================================================
 namespace globals {
     // AI system
-    constexpr uintptr_t AI_ENABLED_FLAG     = 0x0beacf71;  // CONFIRMED: byte, checked in tick loop
-    constexpr uintptr_t AI_GLOBAL_TOGGLE    = 0x0beacf72;  // byte: set by AI.Enable/Disable
-    constexpr uintptr_t AI_RNG_COUNTER      = 0x0bea2018;  // uint32: global AI random counter
-    constexpr uintptr_t AI_WAR_SUPPRESS     = 0x0beafb48;  // byte: suppresses war eval
+    constexpr uintptr_t AI_ENABLED_FLAG     = 0x0beacf71;  // MEDIUM (cited, not read again): byte, checked in tick loop
+    constexpr uintptr_t AI_GLOBAL_TOGGLE    = 0x0beacf72;  // MEDIUM (cited, not read again): byte: set by AI.Enable/Disable
+    constexpr uintptr_t AI_RNG_COUNTER      = 0x0bea2018;  // LOW: uint32: global AI random counter; a sentence only; it is needed for nothing but the note of a run's chance
+    constexpr uintptr_t AI_WAR_SUPPRESS     = 0x0beafb48;  // LOW: byte: suppresses war eval; a sentence only
     constexpr uintptr_t AI_EVENT_EVAL_FLAG  = 0x0c5ce5f0;  // HIGH: byte, AI event evaluation enabled
 
     // Database singletons
@@ -133,11 +133,11 @@ namespace globals {
     // Constructed at load, not lazily on first war: non-null with all 7 slots
     // distinct+mapped in the 867.01.01 dump (the 867 dump, no war) as well as the
     // 1097 dump (re_query_war_stance.md §10).
-    constexpr uintptr_t STANCE_DB_GLOBAL    = 0x0c09e380;  // HIGH
+    constexpr uintptr_t STANCE_DB_GLOBAL    = 0x0c09e380;  // MEDIUM (cited, not read again)
     constexpr uintptr_t CHARACTER_DB        = 0x0becf088;  // CONFIRMED: character hash map (verified)
-    constexpr uintptr_t INTERACTION_DB      = 0x0bed7748;  // ptr: interaction database singleton
+    constexpr uintptr_t INTERACTION_DB      = 0x0bed7748;  // HIGH: ptr: interaction database singleton; the program fills this place in the constructor of CCharacterInteractionDatabase
     constexpr uintptr_t TRAIT_DB            = 0x0bee3d60;  // HIGH: CTraitDatabase singleton, hash table at +0x1b0
-    constexpr uintptr_t BUILDING_TYPE_DB    = 0x0bedf588;  // MEDIUM: building type database
+    constexpr uintptr_t BUILDING_TYPE_DB    = 0x0bedf588;  // HIGH: building type database; the program fills this place in the constructor of CBuildingDatabase
     constexpr uintptr_t CULTURE_DB          = 0x0bf29938;  // CONFIRMED: culture database
     constexpr uintptr_t FAITH_DB            = 0x0bedad78;  // HIGH: faith database (ID-indexed array)
     constexpr uintptr_t NULL_FAITH_SENTINEL = 0x0bedad80;  // HIGH: default null faith
@@ -156,22 +156,25 @@ namespace globals {
     constexpr uintptr_t FAITH_DOCTRINE_DB_BAD = 0x0bfdaf88;  // WRONG: Ghidra VA not debiased (+0x100000 off) — live read = 0/unmapped
     constexpr uintptr_t FAITH_DOCTRINE_DB  = 0x0bedaf88;  // HIGH (CORRECTED, read in a live process): CFaithDoctrineDatabase singleton (game_db layout: entries@0x88, count@0x90, name@db_object::NAME_KEY); 243 entries live
     constexpr uintptr_t FAITH_DOCTRINE_GROUP_DB = 0x0bedaf88; // MEDIUM: CFaithDoctrineGroupDatabase (corrected with FAITH_DOCTRINE_DB)
-    constexpr uintptr_t NULL_FAITH_DOCTRINE = 0x0c0950c0;  // MEDIUM: TPdxNullObject<CFaithDoctrine> (null sentinel)
+    // CORRECTED: the three null objects below were recorded as 0x0c0950c0 / 0x0c0950c8, Ghidra addresses that nothing in the
+    // program refers to at that base. Each is now proved by the RTTI name of the object its slot points to in the 867 dump.
+    // The doctrine one was never at the innovation one's address, with or without the 0x100000.
+    constexpr uintptr_t NULL_FAITH_DOCTRINE = 0x0bedaf90;  // HIGH: ptr to TPdxNullObject<CFaithDoctrine>
     constexpr uintptr_t INNOVATION_TYPE_DB   = 0x0bee09e8;  // HIGH: CCultureInnovationTypeDatabase hash-table DB
-    constexpr uintptr_t NULL_INNOVATION_TYPE = 0x0c0950c0;  // MEDIUM: TPdxNullObject<CCultureInnovationType> (null sentinel)
+    constexpr uintptr_t NULL_INNOVATION_TYPE = 0x0bf950c0;  // HIGH: ptr to TPdxNullObject<CCultureInnovationType> (RTTI; 56 references)
     // Research speed globals (BSS — populated at runtime, not in static binary)
-    constexpr uintptr_t SPREAD_SPEED_MULT     = 0x0c2acac8;  // MEDIUM: int64, spread speed multiplier
-    constexpr uintptr_t FASCINATION_SPEED_MULT = 0x0c2acae0; // MEDIUM: int64, fascination speed multiplier
+    constexpr uintptr_t SPREAD_SPEED_MULT     = 0x0c2acac8;  // HIGH: int64, spread speed multiplier; the game's define object INNOVATION_REGIONAL_PERCENTAGE writes it
+    constexpr uintptr_t FASCINATION_SPEED_MULT = 0x0c2acae0;  // HIGH: int64, fascination speed multiplier; the game's define object INNOVATION_CULTURE_PERCENTAGE_IN_REGION writes it
     constexpr uintptr_t ERA_TYPE_DB          = 0x0bee09e8;  // HIGH: CCultureEraTypeDatabase hash-table DB
-    constexpr uintptr_t NULL_ERA_TYPE        = 0x0c0950c8;  // MEDIUM: TPdxNullObject<CCultureEraType> (null sentinel)
+    constexpr uintptr_t NULL_ERA_TYPE        = 0x0bf950c8;  // HIGH: ptr to TPdxNullObject<CCultureEraType> (RTTI; 41 references)
 
     // Pause system — CJominiIdler singleton (HIGH, 6-way cross-validated)
-    constexpr uintptr_t IDLER_SINGLETON     = 0x0c5b53e8;  // CONFIRMED: CJominiIdler* singleton
+    constexpr uintptr_t IDLER_SINGLETON     = 0x0c5b53e8;  // MEDIUM (cited, not read again): CJominiIdler* singleton
 
     // AI toggle flags (one byte each, 38 subsystems contiguous)
     // These control which AI subsystems are active per-tick
     // GROUND TRUTH: derived from console command registration analysis
-    constexpr uintptr_t AI_TOGGLE_BASE      = 0x0bea5c78;
+    constexpr uintptr_t AI_TOGGLE_BASE      = 0x0bea5c78;  // LOW (a sentence only)
     // Individual subsystem toggle offsets (relative to AI_TOGGLE_BASE)
     // +0x00 DAT_0bfa5c78 = Decisions           (AI.ToggleDecisions)
     // +0x01 DAT_0bfa5c79 = GrantRevokeTitles   (AI.ToggleGrantRevokeTitles)
@@ -218,7 +221,7 @@ namespace globals {
     constexpr uintptr_t THREAD_FLAG_INTERACT = 0x0bea5e2c;
 
     // Character DB sentinel (null character pointer)
-    constexpr uintptr_t CHAR_DB_SENTINEL     = 0x0becf090;
+    constexpr uintptr_t CHAR_DB_SENTINEL     = 0x0becf090;  // HIGH (a start-up routine puts the empty object of the class here; 7272 places in the program compare with it)
 
     // Game state
     constexpr uintptr_t GAME_IS_LOADED       = 0x05f94f20;
@@ -231,17 +234,17 @@ namespace globals {
     // Both FUN_062642d0 and FUN_062642e0 read from this address.
     // Previously mislabeled as "CACHED_GAME_DATE" -- it is NOT a game date.
     // The actual game date is at *(*(GAME_STATE_ROOT) + game_state::GAME_DATE).
-    constexpr uintptr_t PLAYER_CHAR_ID       = 0x0bead8c0;  // int32: player character ID
+    constexpr uintptr_t PLAYER_CHAR_ID       = 0x0bead8c0;  // HIGH: int32: player character ID; five short getters and setters are its only users; the setter stores character +0x18 here
     constexpr uintptr_t CACHED_GAME_DATE     = 0x0bead8c0;  // DEPRECATED alias — this is PLAYER_CHAR_ID, not game date
 
     // Decision database singleton
-    constexpr uintptr_t DECISION_DB          = 0x0bf087f8;  // decision type hash table at +0x1b0
+    constexpr uintptr_t DECISION_DB          = 0x0bf087f8;  // HIGH: decision type hash table at +0x1b0; the program fills this place in the constructor of CGameDatabase<CDecisionTypeDatabase, CDecisionType>
 
     // Max game speed global
-    constexpr uintptr_t MAX_GAME_SPEED       = 0x0c2a821c;  // CONFIRMED: int32
+    constexpr uintptr_t MAX_GAME_SPEED       = 0x0c2a821c;  // MEDIUM (cited, not read again): int32
 
     // Event manager singleton (also used for pause_on functionality)
-    constexpr uintptr_t EVENT_MANAGER        = 0x0bf542c0;  // MEDIUM: CEventManager singleton ptr
+    constexpr uintptr_t EVENT_MANAGER        = 0x0bf542c0;  // HIGH: CEventManager singleton ptr; the program fills this place in the constructor of CEventManager
     constexpr uintptr_t EVENT_QUEUE_MUTEX    = 0x0c28e628;  // MEDIUM: event queue mutex/lock
 
     // Succession
@@ -265,14 +268,14 @@ namespace globals {
     // Dynasty legacy perk cost globals (from FUN_05eaab70 decompilation). A second read raised both to HIGH: the decompile
     // (cost = PER x dyn+0x174 + BASE), the game check FUN_06e00780 compares RENOWN_CURRENT with that x 100000, and the
     // the 867 dump reads 250 / 500 = 00_defines.txt PERK_COST_BASE / PERK_COST_MULTIPLIER.
-    constexpr uintptr_t DYNASTY_PERK_COST_PER   = 0x0c2ac5f8;  // HIGH: int32, renown cost multiplier per unlocked perk (500)
+    constexpr uintptr_t DYNASTY_PERK_COST_PER   = 0x0c2ac5f8;  // MEDIUM (cited, not read again): int32, renown cost multiplier per unlocked perk (500)
     constexpr uintptr_t DYNASTY_PERK_COST_BASE  = 0x0c2ac5e0;  // HIGH: int32, base renown cost for first perk (250)
 
     // Null name sentinel
     constexpr uintptr_t NULL_NAME_SENTINEL   = 0x0c3d6870;  // HIGH: fallback name for null core_data
 
     // Landed title database (+0x20=array, +0x2c=count)
-    constexpr uintptr_t LANDED_TITLE_DB      = 0x0bed2700;
+    constexpr uintptr_t LANDED_TITLE_DB      = 0x0bed2700;  // HIGH (the program stores a new TPdxRefDatabase<CLandedTitle> here (constructor at 0x60e4730))
     constexpr uintptr_t TITLE_DB             = LANDED_TITLE_DB;  // ALIAS: same as LANDED_TITLE_DB
     constexpr uintptr_t TITLE_DB_NULL        = 0x0bed2708;  // HIGH: null title sentinel
 
@@ -281,9 +284,9 @@ namespace globals {
     constexpr uintptr_t OPINION_MIN_FLOOR    = 0x0c2a9b98;  // HIGH: int32, opinion min (-100)
 
     // Faction system (confirmed)
-    constexpr uintptr_t FACTION_DB           = 0x0bf087c8;  // TPdxRefDatabase<CFaction, 8>  (DAT_0c0087c8 - 0x100000)
+    constexpr uintptr_t FACTION_DB           = 0x0bf087c8;  // HIGH: TPdxRefDatabase<CFaction, 8>  (DAT_0c0087c8 - 0x100000); the program stores a new TPdxRefDatabase<CFaction> here (constructor at 0x5e9a850)
     constexpr uintptr_t FACTION_TYPE_DB      = 0x0bee39f8;  // DEPRECATED: mislabeled earlier; this IS CCasusBelliTypeDatabase (= CASUS_BELLI_DB). Use FACTION_TYPE_DB_V2 for factions.
-    constexpr uintptr_t FACTION_DISCONTENT_THRESHOLD = 0x0c2ac9d8; // int64 fp/100k, demand threshold (DAT_0c3ac9d8 - 0x100000)
+    constexpr uintptr_t FACTION_DISCONTENT_THRESHOLD = 0x0c2ac9d8;  // MEDIUM (cited, not read again): int64 fp/100k, demand threshold (DAT_0c3ac9d8 - 0x100000)
 
     // Casus belli database (confirmed: CGameDatabase<CCasusBelliTypeDatabase, CCasusBelliType>)
     constexpr uintptr_t CASUS_BELLI_DB       = 0x0bee39f8;  // HIGH: CCasusBelliTypeDatabase singleton (+0x88=array, +0x94=count)
@@ -337,29 +340,28 @@ namespace globals {
     //   pos_obj        = *(pdb_arr + 8 + (pid & 0xffffff) * 0x10)
     // Position-object layout (CCouncilPosition):
     //   +0x10 key (pid; lo 24 bits = bucket idx)   +0x18 current task obj
-    //   +0x30 holder char id (u32; 0xFFFFFF = vacant)
+    //   +0x38 holder char id (u32; 0xFFFFFF = vacant); +0x30 whom the ruler appointed last, NOT the holder
     // Current task name: std::string @ (current_task_obj + 0x10) = CTT_NAME.
-    constexpr uintptr_t CHAR_COUNCIL_INSTANCE     = 0x1b8;   // char -> council instance ptr
-    constexpr uintptr_t COUNCIL_POS_ID_ARRAY      = 0x230;   // council -> u32[] position ids
-    constexpr uintptr_t COUNCIL_POS_ID_COUNT      = 0x23c;   // council -> u32 count
-    constexpr uintptr_t COUNCIL_POS_KEY           = 0x10;    // pos_obj -> u32 key (pid)
-    constexpr uintptr_t COUNCIL_POS_CURRENT_TASK  = 0x18;    // pos_obj -> current task obj
-    constexpr uintptr_t COUNCIL_POS_HOLDER_ID     = 0x30;    // pos_obj -> u32 DISPLAY holder char id
-                                                             //   UNRELIABLE: 0xFFFFFF even for FILLED seats
-                                                             //   (always blank for chaplain/consort; for some
-                                                             //   AI realms blank on EVERY seat). NOT authoritative.
+    constexpr uintptr_t CHAR_COUNCIL_INSTANCE     = 0x1b8;   // HIGH: = character::TITLE_REALM_DATA, one object under two names: the council
+                                                             //   fields lie in the ruler's realm data (0x066e2ba0; a dump: 4,593 rulers,
+                                                             //   10,277 position ids there, all in the position database)
+    constexpr uintptr_t COUNCIL_POS_ID_ARRAY      = 0x230;  // HIGH: council -> u32[] position ids; the game's own script reads it: HasCouncil, HasFreeCouncilSlot, the list Councillor
+    constexpr uintptr_t COUNCIL_POS_ID_COUNT      = 0x23c;  // HIGH: council -> u32 count; the game's own script reads it: HasCouncil, HasFreeCouncilSlot, the list Councillor
+    constexpr uintptr_t COUNCIL_POS_KEY           = 0x10;  // MEDIUM: pos_obj -> u32 key (pid); read on 45 seats of 8 rulers in one running game, with the councillor beside it; the count of tasks that fitted is not on record
+    constexpr uintptr_t COUNCIL_POS_CURRENT_TASK  = 0x18;  // MEDIUM: pos_obj -> current task obj; read on 45 seats of 8 rulers in one running game, with the councillor beside it; the count of tasks that fitted is not on record
+    // +0x30 was named COUNCIL_POS_HOLDER_ID here, a "display holder": it is active_council_task::LAST_APPOINTED_COUNCILLOR.
     constexpr uintptr_t COUNCIL_POS_COUNCILLOR_ID = 0x38;    // pos_obj -> u32 AUTHORITATIVE seated councillor id
                                                              //   (= do_set_council_task ctx_a; +0x3c = ruler id).
                                                              //   HIGH (live-probed, 8 rulers/45 seats):
-                                                             //   real seated councillor; query_council uses this as
-                                                             //   the holder, falling back from +0x30. 0xFFFFFF=vacant.
+                                                             //   real seated councillor; 0xFFFFFF=vacant. Laid beside the
+                                                             //   save's `owner` of 1098.10.10: 2,752 seats.
     constexpr uintptr_t COUNCIL_POS_CTX_RULER     = 0x3c;    // pos_obj -> u32 ruler id (= ctx_b). HIGH (live-probed).
-    constexpr uintptr_t COUNCIL_POS_TASK_TARGET_TAG = 0x40;  // pos_obj -> u16 task target-scope tag; 8 = PROVINCE target,
+    constexpr uintptr_t COUNCIL_POS_TASK_TARGET_TAG = 0x40;  // MEDIUM (cited, not read again): pos_obj -> u16 task target-scope tag; 8 = PROVINCE target,
                                                              //   4 = character target (court tasks), 0 = taskless.
                                                              //   HIGH (FUN_05c84350 scope-prep writes it; the save
                                                              //   reader FUN_05ccaec0 turns the legacy token
                                                              //   `province` into tag 8 via FUN_05f63e40).
-    constexpr uintptr_t COUNCIL_POS_TASK_TARGET_ID  = 0x48;  // pos_obj -> u32 target PROVINCE id when TAG==8 (NOT a title id).
+    constexpr uintptr_t COUNCIL_POS_TASK_TARGET_ID  = 0x48;  // MEDIUM (cited, not read again): pos_obj -> u32 target PROVINCE id when TAG==8 (NOT a title id).
                                                              //   CORRECTED (re_fabricate_claim.md §2): was
                                                              //   "title id, HIGH (6694->c_irbil, 2167->c_cosenza)"; those
                                                              //   two reads were a title DB lookup of a province number.
@@ -375,7 +377,7 @@ namespace globals {
     // Scheme system sentinels
     constexpr uintptr_t NULL_SCHEME_TYPE     = 0x0bedaf70;  // HIGH: null scheme type sentinel (= SCHEME_TYPE_DB_SENTINEL)
     constexpr uintptr_t SCHEME_TYPE_DB_REAL  = 0x0bedaf68;  // HIGH: actual CSchemeTypeDatabase ptr (Jomini pattern: DB at N, sentinel at N+8)
-    constexpr uintptr_t SCHEME_EVENT_DISPATCH = 0x0becd550; // HIGH: scheme event dispatch table
+    constexpr uintptr_t SCHEME_EVENT_DISPATCH = 0x0becd550;  // MEDIUM (cited, not read again): scheme event dispatch table
     // The same object is the engine's RandomScopeManager: +0x20 is the active random-scope slot the
     // engine pushes with `xchg` (bridge/include/scope_slot_policy.h). intent_dispatch.cpp's own literal
     // (0xbecd550) is this value; it is named here so the Windows build follows the mapped
@@ -427,11 +429,11 @@ namespace globals {
     constexpr uintptr_t OPINION_UI_ACCESSOR  = 0x017b85e0;  // "GetOpinionOf" handler
 
     // Command dispatch manager
-    constexpr uintptr_t COMMAND_DISPATCH_MGR = 0x0c59dd68;  // HIGH: command dispatch singleton (DAT_0c69dd68 - 0x100000)
-    constexpr uintptr_t COMMAND_DISPATCH_GATE = 0x0c59dfb8; // Dispatch gate flags (DAT_0c69dfb8 - 0x100000). Check (gate & 0xfd)==0 before dispatch.
+    constexpr uintptr_t COMMAND_DISPATCH_MGR = 0x0c59dd68;  // MEDIUM (cited, not read again): command dispatch singleton (DAT_0c69dd68 - 0x100000)
+    constexpr uintptr_t COMMAND_DISPATCH_GATE = 0x0c59dfb8;  // MEDIUM (cited, not read again): Dispatch gate flags (DAT_0c69dfb8 - 0x100000). Check (gate & 0xfd)==0 before dispatch.
     // COMMAND_DISPATCH_MGR is jomini's CSession
     // (session.cpp); COMMAND_DISPATCH_GATE above is its +0x250 session-mode byte.
-    constexpr uintptr_t SESSION_THREAD_FN_SLOT = 0x0c59dde0; // HIGH: COMMAND_DISPATCH_MGR+0x78, RW .bss fn ptr re-read by pdx_thread_run_loop every pass (`call [rbx]`); holds funcs::SESSION_THREAD_LOOP (dump: img 0x0765ffb0). THE step-2 hook slot.
+    constexpr uintptr_t SESSION_THREAD_FN_SLOT = 0x0c59dde0;  // MEDIUM (cited, not read again): COMMAND_DISPATCH_MGR+0x78, RW .bss fn ptr re-read by pdx_thread_run_loop every pass (`call [rbx]`); holds funcs::SESSION_THREAD_LOOP (dump: img 0x0765ffb0). THE step-2 hook slot.
     constexpr uintptr_t SESSION_EXEC_MUTEX     = 0x0c59dfc8; // HIGH: COMMAND_DISPATCH_MGR+0x260 pthread mutex held around ProcessCommandQueue (session thread trylock; main thread OnActivate/load/hot-join lock) — decompile x4 + dump (free while paused)
     constexpr uintptr_t JOB_MANAGER            = 0x0c7644a8; // HIGH: DAT_0c8644a8 job/task manager* (PdxParallelFor target); +0xCC = worker count (dump: 7)
     constexpr uintptr_t APP_SINGLETON          = 0x0c5cc1d8; // HIGH: DAT_0c6cc1d8 CInterfaceApplication* (FUN_07829420 returns it); == *(IDLER_SINGLETON)+0x18 in the dump
@@ -445,7 +447,7 @@ namespace globals {
     // the dump resolves 1=actor 3=recipient 4=target 0x1b=secondary_actor
     // 0x1c=secondary_recipient 0x1d=matrilineal 0x31=hook, matching the globals the scope
     // setup reads (DAT_0bfcd6c8=1, DAT_0bfcd6e8=3, DAT_0bfcd6f8=4, DAT_0bfcd868=0x1b, DAT_0bfcd878=0x1c).
-    constexpr uintptr_t SCOPE_NAME_REGISTRY = 0x0c763558; // HIGH: image 0xc863558
+    constexpr uintptr_t SCOPE_NAME_REGISTRY = 0x0c763558;  // MEDIUM (cited, not read again): image 0xc863558
 
     // Culture/faith indexed DBs
     constexpr uintptr_t CULTURE_INDEXED_DB   = 0x0beda7a8;  // HIGH: culture ID -> obj indexed DB
@@ -476,7 +478,7 @@ namespace globals {
     // The array is full there, so the dump agrees with the rule but cannot tell the
     // capacity from the count: MEDIUM. (Was MAA_TYPE_DB_CNT_OFF 0x90 "type count".)
     constexpr size_t    MAA_TYPE_DB_CAP_OFF  = 0x90;  // MEDIUM: u32, the array's capacity (109 in the dump; no reader counts with it)
-    constexpr size_t    MAA_TYPE_DB_LIVE_CNT_OFF = 0x94;  // MEDIUM: u32, live MaA types (109 in the dump; game_db::LIVE_COUNT rule)
+    constexpr size_t    MAA_TYPE_DB_LIVE_CNT_OFF = 0x94;  // HIGH: u32, live MaA types (109 in the dump; game_db::LIVE_COUNT rule); the triggers walk 30 of the game's type databases through the array at +0x88 up to the number at +0x94; one class template makes them all; on 25 databases of a dump +0x90 is the capacity
 
     // Secret type database
     constexpr uintptr_t SECRET_TYPE_DB       = 0x0bee4e50;  // HIGH: secret type hash-table DB
@@ -490,7 +492,7 @@ namespace globals {
     constexpr uintptr_t COMBAT_DB            = 0x0bed7768;  // HIGH: TPdxRefDatabase<CCombat, 8> (RTTI neighbour table, re_siege_mechanics.md); FUN_05bc2dd0 looks army_obj::COMBAT_REF_ID up in it, key at +0x08
     constexpr uintptr_t ARMY_THIRD_DB        = 0x0bed7778;  // HIGH: third army DB (disband validation)
     constexpr uintptr_t ARMY_THIRD_NULL      = 0x0bed7780;  // HIGH: null sentinel for above
-    constexpr uintptr_t ARMY_ENUM_ENTRY      = 0x0c2b40f0;  // HIGH: army enumeration entry point (= GAME_STATE_ROOT)
+    constexpr uintptr_t ARMY_ENUM_ENTRY      = 0x0c2b40f0;  // MEDIUM (cited, not read again): army enumeration entry point (= GAME_STATE_ROOT)
 
     // Vassal contract database (track1 confirmed)
     constexpr uintptr_t VASSAL_CONTRACT_DB   = 0x0bed7700;  // HIGH: vassal contract DB singleton
@@ -500,8 +502,8 @@ namespace globals {
     constexpr uintptr_t COUNCIL_MEMBER_DB    = 0x0becef08;  // HIGH: council member database
     constexpr uintptr_t COUNCIL_MEMBER_NULL  = 0x0becef10;  // HIGH: null council member sentinel
 
-    // Council type database (DAT_0bfcef08 — hash table for council_type_id lookup)
-    constexpr uintptr_t COUNCIL_TYPE_DB      = 0x0becef08;  // HIGH: council type DB (DAT_0bfcef08 - 0x100000)
+    // 0x0becef08 was named here a second time as a database of council types. In three dumps its objects are CActivity by
+    // their type name, and council_type_obj below describes such an object. No council is read through either.
 
     // Localization system (track2 confirmed)
     constexpr uintptr_t LOCALIZATION_DB      = 0x0c6f5948;  // HIGH: localization database singleton
@@ -513,7 +515,7 @@ namespace globals {
     // Databases
     constexpr uintptr_t RELATION_TYPE_DB     = 0x0bed8878;
     constexpr uintptr_t RELATION_TYPE_NULL   = 0x0bed8880;
-    constexpr uintptr_t LIFESTYLE_PERK_DB    = 0x0bee2900;
+    constexpr uintptr_t LIFESTYLE_PERK_DB    = 0x0bee2900;  // HIGH (the program fills this place in the constructor of CGameDatabase<CLifestylePerkDatabase, CLifestylePerk>)
     constexpr uintptr_t LIFESTYLE_PERK_NULL  = 0x0bf1cb80;
     constexpr uintptr_t LIFESTYLE_DB         = 0x0bee2fc8;
     constexpr uintptr_t LIFESTYLE_NULL       = 0x0bf1cb70;
@@ -546,8 +548,8 @@ namespace globals {
     constexpr uintptr_t TOKEN_TABLE_PTR      = 0x0c766660;  // HIGH: slot -> token table (image 0x0c866660)
 
     // War database (canonical war lookup)
-    constexpr uintptr_t WAR_DB               = 0x0bed8888;
-    constexpr uintptr_t WAR_DB_SENTINEL      = 0x0bed8890;
+    constexpr uintptr_t WAR_DB               = 0x0bed8888;  // HIGH (the program stores a new TPdxRefDatabase<CWar> here (constructor at 0x65c6930))
+    constexpr uintptr_t WAR_DB_SENTINEL      = 0x0bed8890;  // HIGH (a start-up routine puts the empty object of the class here; 333 places in the program compare with it)
 
     // CCasusBelli / CCasusBelliType vtables (validated via 867 + 1097 dumps).
     // CCASUSBELLI is the embedded vtable at war+0x98; CCASUSBELLITYPE is the type
@@ -592,11 +594,10 @@ namespace globals {
     constexpr uintptr_t SECRET_EXPOSER_SCOPE   = 0x0becd998; // MEDIUM: "secret_exposer" scope string singleton
     constexpr uintptr_t USE_HOOK_STRONG_STR    = 0x0c0fb0a8; // MEDIUM: "use_hook_strong" global string registration
 
-    // Holy order / mercenary databases (military 8-category breakdown)
-    constexpr uintptr_t HOLY_ORDER_DB          = 0x0bf087e8;  // HIGH: TPdxRefDatabase holy order DB
-    constexpr uintptr_t HOLY_ORDER_DB_NULL     = 0x0bf087f0;  // HIGH: null/sentinel holy order
-    constexpr uintptr_t MERCENARY_DB           = 0x0bf087d8;  // HIGH: TPdxRefDatabase mercenary DB
-    constexpr uintptr_t MERCENARY_DB_NULL      = 0x0bf087e0;  // HIGH: null/sentinel mercenary
+    // Holy orders. (The four labels here were swapped with the mercenary companies'; MERC_COMPANY_DB below is theirs.)
+    constexpr uintptr_t HOLY_ORDER_DB          = 0x0bf087d8;  // HIGH: hash_map of the holy orders, id at entry+0x10; dump 1097: its entries' titles, regiments and hirers resolve (namespace holy_order), empty in the 867 and 1066 dumps, whose saves have no order
+    constexpr uintptr_t HOLY_ORDER_DB_NULL     = 0x0bf087e0;  // MEDIUM: null/sentinel holy order (named by its place behind the DB)
+    constexpr uintptr_t MERCENARY_DB_NULL      = 0x0bf087f0;  // MEDIUM: null/sentinel mercenary company (named by its place behind the DB)
 
     // ── LABEL CORRECTION (re_hire_mercenary_command_pinned.md) ──
     // The CHireMercenaryCompanyCommand Execute (0x610a460) AND CanExecute
@@ -609,8 +610,6 @@ namespace globals {
     // Evidence: decompile (Execute+CanExecute RIP-rel) + RTTI entry-vtable name
     // + runtime DB walk (3 independent sources) → HIGH.
     constexpr uintptr_t MERC_COMPANY_DB        = 0x0bf087e8;  // HIGH: real CMercenaryCompany DB (hire path); id@entry+0x10, stride 0x70 def-nodes
-    // (HOLY_ORDER_DB at the same 0x0bf087e8 is the stale/mis-swapped label —
-    //  do not rely on it for holy-order enumeration until re-verified.)
 
     // ── CHireMercenaryCompanyCommand (re_hire_mercenary_command_pinned.md) ──
     // Dual-vtable game command (CGameCommand pattern), struct size 0x30:
@@ -635,7 +634,8 @@ namespace globals {
     // AND the stores of each class's ctor (FUN_066890a0 / FUN_066882f0), its clone (FUN_0669c820 /
     // FUN_0669c640) and the move dtor (FUN_0669c580): three decompiles agree. HIGH.
     // cmd+0x00 carries the CGameCommandHelper<T> vtable (slot 1 = deleting dtor, slot 7 = CanExecute,
-    // slot 9 = clone); cmd+0x18 the secondary one (slot 1 = Execute, this = cmd+0x18).
+    // slot 8 = to GAME_STATE_CMD_RUN, slot 9 = clone, slot 19 = Execute, this = cmd); cmd+0x18 the
+    // secondary one (slot 1 = Execute, this = cmd+0x18: the one the queue calls, the same body).
     constexpr uintptr_t DISBAND_ARMY_CMD_VTABLE      = 0x0bc4aae0; // HIGH: cmd+0x00 (IMAGE 0x0bd4aae0)
     constexpr uintptr_t DISBAND_ARMY_CMD_VTABLE_EXEC = 0x0bc4ab90; // HIGH: cmd+0x18 (IMAGE 0x0bd4ab90)
     constexpr uintptr_t MOVE_UNIT_CMD_VTABLE         = 0x0bc4a9f8; // HIGH: cmd+0x00 (IMAGE 0x0bd4a9f8); the hold hook's class test
@@ -688,7 +688,7 @@ namespace game_state {
     // 1066.09.15 → 1084.02.20 logged exactly 18 start_date_year_changed
     // reload lines — one per New Year crossed.
     constexpr size_t CURRENT_YEAR           = 0x0E;   // CONFIRMED: uint16, the YEAR of GAME_DATE — advances every 1 Jan, never a campaign start
-    constexpr size_t GAME_SPEED             = 0x70;   // CONFIRMED: int32, 0-indexed
+    constexpr size_t GAME_SPEED             = 0x70;  // MEDIUM (cited, not read again): int32, 0-indexed
     constexpr size_t DAY_COUNTER            = 0x9C;   // MEDIUM: uint32, scheduling
     // ── THE CAMPAIGN-START PAIR (0xC8/0xCE) ────────────────────────────────
     // These two were labelled END_DATE_RAW / END_DATE_YEAR, both CONFIRMED.
@@ -737,16 +737,16 @@ namespace game_state {
     // (the 867 start dump) CANNOT settle it: GAME_STATE_ROOT is
     // unmapped in that core.
     constexpr size_t START_DATE_RAW         = 0xC8;   // HIGH: int32, raw ticks — the campaign's START date (1066.09.15 on both 1066 dumps)
-    constexpr size_t START_DATE_YEAR        = 0xCE;   // HIGH: uint16 — the YEAR of START_DATE_RAW, not an independent field
+    constexpr size_t START_DATE_YEAR        = 0xCE;  // MEDIUM (cited, not read again): uint16 — the YEAR of START_DATE_RAW, not an independent field
     constexpr size_t DATE_PAUSE_CAP         = 0xE0;   // CONFIRMED: int32, date-pause list capacity
-    constexpr size_t DATE_PAUSE_COUNT       = 0xE4;   // CONFIRMED: int32, date-pause list count
+    constexpr size_t DATE_PAUSE_COUNT       = 0xE4;  // LOW: int32, date-pause list count; a sentence only: no function, dump or window is named; the two are counts of an array and the array rule fits the place
     constexpr size_t EVENT_PAUSE_CAP        = 0xF8;   // CONFIRMED: int32, event-pause list capacity
-    constexpr size_t EVENT_PAUSE_COUNT      = 0xFC;   // CONFIRMED: int32, event-pause list count
+    constexpr size_t EVENT_PAUSE_COUNT      = 0xFC;  // LOW: int32, event-pause list count; a sentence only: no function, dump or window is named; the two are counts of an array and the array rule fits the place
 
     // Date conversion: (game_date - DATE_EPOCH) / 24 = days since year 0, Jan 1
     // Raw unit is 1/24th of a day (confirmed via Ghidra: / 0x18 and / 6 >> 2 patterns)
     // Epoch = 5000 * 365 * 24 = 43,800,000
-    constexpr int32_t DATE_EPOCH            = 43800000;
+    constexpr int32_t DATE_EPOCH            = 43800000;  // MEDIUM (cited, not read again)
 
     // ── THE CALENDAR ─────────────────────────────────
     // CK3 uses a FIXED 365-day year with REAL month lengths and NO leap years:
@@ -763,7 +763,7 @@ namespace game_state {
     //   (4) DATE_EPOCH is exactly 5000*365*24, and every date literal in
     //       game/history/ respects the table above.
     // The bridge renders ONLY via bridge/include/game_date.h (ck3::game_date).
-    constexpr int32_t DAYS_PER_YEAR         = 365;   // HIGH: never 366
+    constexpr int32_t DAYS_PER_YEAR         = 365;  // MEDIUM (cited, not read again): never 366
     constexpr int32_t TICKS_PER_DAY         = 24;    // HIGH: sub-day tick granularity
     // Days elapsed before the 1st of month N (1-based N indexes [N-1]); [12]=365.
     inline constexpr int32_t MONTH_CUM_DAYS[13] = {
@@ -789,8 +789,8 @@ namespace game_state {
 // CJominiIdler Struct Offsets (pause system, CONFIRMED)
 // =============================================================================
 namespace idler {
-    constexpr size_t PAUSE_FLAG             = 0x20;   // CONFIRMED: byte, 0=unpaused 1=paused
-    constexpr size_t PLAYER_ID              = 0x24;   // CONFIRMED: uint32
+    constexpr size_t PAUSE_FLAG             = 0x20;  // MEDIUM (cited, not read again): byte, 0=unpaused 1=paused
+    constexpr size_t PLAYER_ID              = 0x24;  // MEDIUM (cited, not read again): uint32
     constexpr size_t TIMESTAMP              = 0x28;   // CONFIRMED: int64
     // CJominiIdler members; decompile of CJominiIdler_Update /
     // _Activate / dtor (FUN_076fcfd0 / 076fd5a0 / 076fcc20) + core dump (idler 0x561b8b675a20).
@@ -839,7 +839,7 @@ namespace hash_map {
     constexpr size_t TABLE_PTR         = 0x20;  // HIGH: pointer to first bucket
     constexpr size_t CAPACITY          = 0x2C;  // HIGH: uint32 bucket count
     constexpr size_t ENTRY_HEADER_SIZE = 8;     // HIGH: bytes to skip at table start
-    constexpr size_t ENTRY_STRIDE      = 0x10;  // HIGH: sizeof(bucket_entry)
+    constexpr size_t ENTRY_STRIDE      = 0x10;  // MEDIUM (cited, not read again): sizeof(bucket_entry)
     constexpr size_t ENTRY_KEY_REF     = 0x10;  // HIGH: uint32 key ref at entry+0x10
                                                 //       (lo 24 bits = bucket idx)
 }
@@ -859,17 +859,17 @@ namespace funcs {
     // Ghidra VA 0x0b9870f0 (first function slot, after offset_to_top and typeinfo at 0x0b9870e0)
     // Adjusted -0x100000 = 0x0b8870f0
     // MainTick thunk at slot [2] (raw index from function pointer start)
-    constexpr uintptr_t CAIMAN_INTERNAL_VTABLE     = 0x0b8870f0;  // Internal vtable function pointer start
+    constexpr uintptr_t CAIMAN_INTERNAL_VTABLE     = 0x0b8870f0;  // HIGH: Internal vtable function pointer start; the program's own type name at this table of functions is CAIManager
 
     // CAIManager vtable functions (slot indices verified from binary vtable scan)
-    constexpr uintptr_t AI_MANAGER_MAIN_TICK       = 0x04ceb5e0;  // vtable[10], 3221B
-    constexpr uintptr_t AI_MANAGER_MAIN_TICK_THUNK = 0x04cec870;  // internal vtable[2], 9B thunk: this-=8, tail-call MainTick
-    constexpr uintptr_t AI_MANAGER_POST_EXECUTE    = 0x04cedfd0;  // vtable[12], 1972B
+    constexpr uintptr_t AI_MANAGER_MAIN_TICK       = 0x04ceb5e0;  // HIGH: vtable[10], 3221B; it is slot 10 of the table of functions of CAIManager
+    constexpr uintptr_t AI_MANAGER_MAIN_TICK_THUNK = 0x04cec870;  // HIGH: internal vtable[2], 9B thunk: this-=8, tail-call MainTick; it is slot 2 of the table of functions of CAIManager
+    constexpr uintptr_t AI_MANAGER_POST_EXECUTE    = 0x04cedfd0;  // HIGH: vtable[12], 1972B; it is slot 12 of the table of functions of CAIManager
     constexpr uintptr_t AI_MANAGER_DESTRUCTOR      = 0x04ce72e0;  // vtable[0]
 
     // Per-character AI control
-    constexpr uintptr_t AI_CHAR_TOGGLE             = 0x04d1f190;  // 5 bytes! *(p+0x28) = v
-    constexpr uintptr_t AI_CHAR_EVAL               = 0x04d1f6b0;  // per-char tick category update
+    constexpr uintptr_t AI_CHAR_TOGGLE             = 0x04d1f190;  // MEDIUM (cited, not read again): 5 bytes! *(p+0x28) = v
+    constexpr uintptr_t AI_CHAR_EVAL               = 0x04d1f6b0;  // MEDIUM (cited, not read again): per-char tick category update
     // THIS COMMENT IS WRONG AND THE VALUE IS UNVERIFIED. 0x04d22cb0 is
     // is_entry=false — it lands inside FUN_04d22c80 (291 bytes) — and it is NOT
     // the ai_ctrl per-tick setup, which is FUN_04e22cb0 -> FUN_04e52690 (see the
@@ -945,7 +945,7 @@ namespace funcs {
 
     // War score update — called per war during war update cycle.
     // void FUN_066b6020(void* war_ptr, ...) — hooked to cache computed scores.
-    constexpr uintptr_t WAR_SCORE_UPDATE           = 0x065b6020;  // FUN_066b6020 - 0x100000 image base
+    constexpr uintptr_t WAR_SCORE_UPDATE           = 0x065b6020;  // MEDIUM (cited, not read again): FUN_066b6020 - 0x100000 image base
 
     // War score computation — int FUN_066ba0d0(void* war_ptr, void* tooltip_ctx) -> int in [-100,+100]
     // NOT safe to call from arbitrary context, but safe from within the war update hook
@@ -957,27 +957,27 @@ namespace funcs {
     //
     // Per-side (3-param): int fn(void* war_ptr, int side_index, void* tooltip_ctx)
     //   side: 0=attacker, 1=defender.  tooltip: nullptr for no tooltip.
-    constexpr uintptr_t WAR_SCORE_IMPRISONMENT     = 0x065d8530;  // HIGH: FUN_066d8530 - 3-param per-side
-    constexpr uintptr_t WAR_SCORE_OCCUPATION       = 0x065d95a0;  // HIGH: FUN_066d95a0 - 3-param per-side
+    constexpr uintptr_t WAR_SCORE_IMPRISONMENT     = 0x065d8530;  // MEDIUM (cited, not read again): FUN_066d8530 - 3-param per-side
+    constexpr uintptr_t WAR_SCORE_OCCUPATION       = 0x065d95a0;  // MEDIUM (cited, not read again): FUN_066d95a0 - 3-param per-side
     //
     // Net-score (2-param): int fn(void* war_ptr, void* tooltip_ctx)
     //   No side param — computes both sides internally, returns net score.
     //   WARNING: Do NOT pass side_index — misinterpreted as tooltip ptr, SIGSEGV on side=1.
-    constexpr uintptr_t WAR_SCORE_BATTLE           = 0x065d8ca0;  // HIGH: FUN_066d8ca0 - 2-param net score
+    constexpr uintptr_t WAR_SCORE_BATTLE           = 0x065d8ca0;  // MEDIUM (cited, not read again): FUN_066d8ca0 - 2-param net score
     constexpr uintptr_t WAR_SCORE_TICKING          = 0x065da7b0;  // HIGH: FUN_066da7b0 - 2-param net score
-    constexpr uintptr_t WAR_SCORE_LANDLESS_THUNK   = 0x065d9440;  // HIGH: FUN_066d9440 - 2-param net (attacker only)
+    constexpr uintptr_t WAR_SCORE_LANDLESS_THUNK   = 0x065d9440;  // MEDIUM (cited, not read again): FUN_066d9440 - 2-param net (attacker only)
     constexpr uintptr_t WAR_SCORE_LANDLESS_IMPL    = 0x065d9080;  // HIGH: FUN_066d9080 - impl called by thunk
 
     // Core decision functions
-    constexpr uintptr_t AI_INTERACTION_DECISION    = 0x04cc4b90;  // char, interaction, rng (confirmed: FUN_04dc4b90 - 0x100000 image base)
-    constexpr uintptr_t AI_INTERACTION_CORE        = 0x04cc4540;  // FUN_04dc4540 - 0x100000: inner loop of AI_INTERACTION_DECISION, calls GetAiWillDoScore
+    constexpr uintptr_t AI_INTERACTION_DECISION    = 0x04cc4b90;  // MEDIUM (cited, not read again): char, interaction, rng (confirmed: FUN_04dc4b90 - 0x100000 image base)
+    constexpr uintptr_t AI_INTERACTION_CORE        = 0x04cc4540;  // MEDIUM (cited, not read again): FUN_04dc4540 - 0x100000: inner loop of AI_INTERACTION_DECISION, calls GetAiWillDoScore
     constexpr uintptr_t AI_MARRIAGE_EVAL           = 0x04cc3a50;  // FUN_04dc3a50 - 0x100000: evaluates candidates for interaction array — HIGH
     constexpr uintptr_t AI_ADDITIONAL_VALIDATION   = 0x04cc38f0;  // FUN_04dc38f0 - 0x100000: AI-specific post-validation checks — MEDIUM
-    constexpr uintptr_t AI_WAR_TARGET_EVAL         = 0x04d22820;
-    constexpr uintptr_t AI_WAR_DECLARE_EXEC        = 0x04d50660;
-    constexpr uintptr_t AI_WAR_POST_DECL           = 0x04d55c10;  // 3095B
+    constexpr uintptr_t AI_WAR_TARGET_EVAL         = 0x04d22820;  // MEDIUM (cited, not read again)
+    constexpr uintptr_t AI_WAR_DECLARE_EXEC        = 0x04d50660;  // MEDIUM (cited, not read again)
+    constexpr uintptr_t AI_WAR_POST_DECL           = 0x04d55c10;  // MEDIUM (cited, not read again): 3095B
     constexpr uintptr_t AI_WAR_ELIGIBILITY_CHECK   = 0x04d19160;  // HIGH: rank>1 + AI-controlled gate
-    constexpr uintptr_t AI_CB_SELECTOR             = 0x04d980d0;  // HIGH: picks best CB via weighted random (0x908-byte entries, score at +0xB0)
+    constexpr uintptr_t AI_CB_SELECTOR             = 0x04d980d0;  // MEDIUM (cited, not read again): picks best CB via weighted random (0x908-byte entries, score at +0xB0)
     constexpr uintptr_t AI_CB_EVALUATE_ALL         = 0x04d99190;  // HIGH: scores all valid CBs for target — called by AI_CB_SELECTOR
 
     // AI_CB_SELECTOR result-struct offsets (stack-allocated by caller; ~0xC0 bytes).
@@ -993,12 +993,12 @@ namespace funcs {
     // corruption on the first call. Read these offsets only from a FIRST-CALL
     // capture (entry/exit hook), never from a synthetic second invocation. See
     // re/findings/re_ai_cb_selector_probe.md post-mortem.
-    constexpr uint64_t CB_RESULT_CB_REF       = 0x00;  // HIGH: CB type/data ref (0 if no CB)
-    constexpr uint64_t CB_RESULT_CB_TITLES    = 0x08;  // HIGH: misnamed — gate-probes a CHARACTER-like obj (vtable[2]); NOT a titles list. Target CCharacter* satisfies it.
-    constexpr uint64_t CB_RESULT_TARGET_REF   = 0x10;  // HIGH: target character ref
-    constexpr uint64_t CB_RESULT_SENTINEL_U32 = 0x18;  // HIGH: MISNAMED — this is the CLAIMANT char handle (u32; 0xFFFFFFFF=none), NOT a sentinel. WarCmd_SetTitleList copies it to war-goal+0x28 → WAR_CREATE_CORE claimant arg. NOT read by the G1 gate. — re_claimant_is_cb_result_0x18_20260611
-    constexpr uint64_t CB_RESULT_SCORE        = 0xb0;  // HIGH: int32 score (score > 0 required to dispatch)
-    constexpr uint64_t CB_RESULT_EXTRA_ROLL   = 0xb4;  // HIGH: u8 "requires additional roll" flag
+    constexpr uint64_t CB_RESULT_CB_REF       = 0x00;  // MEDIUM (cited, not read again): CB type/data ref (0 if no CB)
+    constexpr uint64_t CB_RESULT_CB_TITLES    = 0x08;  // MEDIUM (cited, not read again): misnamed — gate-probes a CHARACTER-like obj (vtable[2]); NOT a titles list. Target CCharacter* satisfies it.
+    constexpr uint64_t CB_RESULT_TARGET_REF   = 0x10;  // MEDIUM (cited, not read again): target character ref
+    constexpr uint64_t CB_RESULT_SENTINEL_U32 = 0x18;  // MEDIUM (cited, not read again): MISNAMED — this is the CLAIMANT char handle (u32; 0xFFFFFFFF=none), NOT a sentinel. WarCmd_SetTitleList copies it to war-goal+0x28 → WAR_CREATE_CORE claimant arg. NOT read by the G1 gate. — re_claimant_is_cb_result_0x18_20260611
+    constexpr uint64_t CB_RESULT_SCORE        = 0xb0;  // MEDIUM (cited, not read again): int32 score (score > 0 required to dispatch)
+    constexpr uint64_t CB_RESULT_EXTRA_ROLL   = 0xb4;  // MEDIUM (cited, not read again): u8 "requires additional roll" flag
 
     // CB result struct sub-CDynArray header at +0x20 (titles list payload).
     // AI_WAR_POST_DECL → WarCmd_SetTitleList (0x066dbcc0) reads data ptr at +0x20
@@ -1006,16 +1006,16 @@ namespace funcs {
     // material that flows into the dispatched war command. Path B' override
     // does NOT touch these fields; engine NO_VIABLE_PAIR init zeroes
     // them at LAB_04e98358 (XORPS [R13+0x20]). See re_ai_cb_selector_consumer.md.
-    constexpr uint64_t CB_RESULT_TITLES_DATA  = 0x20;  // HIGH: u32* — title-handle array data ptr
-    constexpr uint64_t CB_RESULT_TITLES_CAP   = 0x28;  // HIGH: int32 capacity
-    constexpr uint64_t CB_RESULT_TITLES_COUNT = 0x2c;  // HIGH: int32 count — WarCmd_SetTitleList reads param_2[5]
+    constexpr uint64_t CB_RESULT_TITLES_DATA  = 0x20;  // MEDIUM (cited, not read again): u32* — title-handle array data ptr
+    constexpr uint64_t CB_RESULT_TITLES_CAP   = 0x28;  // MEDIUM (cited, not read again): int32 capacity
+    constexpr uint64_t CB_RESULT_TITLES_COUNT = 0x2c;  // MEDIUM (cited, not read again): int32 count — WarCmd_SetTitleList reads param_2[5]
     // Allocator-holder for the +0x20 titles CDynArray. AI_WAR_POST_DECL's epilog
     // (raw 0x4d567f1) frees the +0x20 data via (*(result+0x30))->vtable[0x18]
     // (holder, data, 4) — but ONLY when +0x20 data != null. A Path B' override
     // that writes a non-null +0x20 data MUST also point +0x30 at an allocator
     // whose vtable[0x18] free is safe for the override's buffer (the bridge uses
     // a fake no-op-free allocator). See re_path_b_prime_titles_array_20260610.md.
-    constexpr uint64_t CB_RESULT_TITLES_ALLOC = 0x30;  // HIGH: allocator-holder ptr (epilog free site)
+    constexpr uint64_t CB_RESULT_TITLES_ALLOC = 0x30;  // MEDIUM (cited, not read again): allocator-holder ptr (epilog free site)
 
     // War cmd builders (called by AI_WAR_POST_DECL inside the S1 dispatch block)
     constexpr uintptr_t WAR_CMD_SET_CB             = 0x066dbcb0;  // HIGH: WarCmd_SetCB(cmd, cb_ref) → *(cmd+8) = cb_ref
@@ -1078,10 +1078,10 @@ namespace funcs {
     // bridge-vouched target's canonical handle (read from char struct +0x18)
     // before calling AI_WAR_POST_DECL.
     constexpr uint64_t AI_CTRL_WAR_DATA_PTR     = 0x20;  // HIGH: ai_ctrl→war_data ptr
-    constexpr uint64_t WAR_DATA_FRONT_BUF       = 0x98;  // HIGH: candidate buffer header (see fields below)
-    constexpr uint64_t FRONT_BUF_BEGIN          = 0x00;  // HIGH: uint32* to entries (relative to wd+0x98)
-    constexpr uint64_t FRONT_BUF_COUNT          = 0x0C;  // HIGH: int32 entry count (uint32s; entry stride = 1)
-    constexpr uint64_t CHAR_CANONICAL_HANDLE    = 0x18;  // HIGH: uint32 canonical handle (CB-eval ID match key)
+    constexpr uint64_t WAR_DATA_FRONT_BUF       = 0x98;  // MEDIUM (cited, not read again): candidate buffer header (see fields below)
+    constexpr uint64_t FRONT_BUF_BEGIN          = 0x00;  // MEDIUM (cited, not read again): uint32* to entries (relative to wd+0x98)
+    constexpr uint64_t FRONT_BUF_COUNT          = 0x0C;  // MEDIUM (cited, not read again): int32 entry count (uint32s; entry stride = 1)
+    constexpr uint64_t CHAR_CANONICAL_HANDLE    = 0x18;  // MEDIUM (cited, not read again): uint32 canonical handle (CB-eval ID match key)
 
     // Console command handlers (can be called directly)
     constexpr uintptr_t CMD_AI_ENABLE              = 0x04100770;
@@ -1097,15 +1097,15 @@ namespace funcs {
     constexpr uintptr_t CMD_PRINT_AI_TIMINGS       = 0x04d03b80;
 
     // Character utilities
-    constexpr uintptr_t CHAR_IS_ALIVE              = 0x0664b2c0;  // 12 bytes
+    constexpr uintptr_t CHAR_IS_ALIVE              = 0x0664b2c0;  // MEDIUM (cited, not read again): 12 bytes
     constexpr uintptr_t CHAR_IS_RULER              = 0x0574f390;  // 12B, *(char+0x1b8)!=0 (Ghidra 0x0674f390)
     constexpr uintptr_t GET_FACTION_LIST           = 0x06689a10;  // 29B, *(*(char+0x1b8)+0x120)
-    constexpr uintptr_t CHAR_GET_AI_CONTROLLER     = 0x06680040;  // 32 bytes
+    constexpr uintptr_t CHAR_GET_AI_CONTROLLER     = 0x06680040;  // MEDIUM (cited, not read again): 32 bytes
     constexpr uintptr_t CHAR_ITERATOR_START        = 0x05f5a1f0;  // 13 bytes
     constexpr uintptr_t CHAR_ITERATOR_NEXT         = 0x06708010;  // 5 bytes (ret p+0x20)
 
     // Hash function used for interaction lookup
-    constexpr uintptr_t STRING_HASH                = 0x08113140;  // MurmurHash variant
+    constexpr uintptr_t STRING_HASH                = 0x08113140;  // MEDIUM (cited, not read again): MurmurHash variant
 
     // Strategy/goal processing
     constexpr uintptr_t STRATEGY_GOAL_PROCESS      = 0x04d64160;  // 1126B, computes geographic bounds
@@ -1148,10 +1148,10 @@ namespace funcs {
     constexpr uintptr_t AI_PERSONALITY_PARAMETRIC  = 0x06688310;
 
     // AI decision core functions
-    constexpr uintptr_t AI_TRY_DECISION_CORE       = 0x04cd2190;  // (result, char, decision_obj, rng)
+    constexpr uintptr_t AI_TRY_DECISION_CORE       = 0x04cd2190;  // MEDIUM (cited, not read again): (std::string* result, CCharacter*, CDecisionType*), no 4th argument: rcx is written before any read. The message is built by 0x080f8f90: ptr +0, length +8, capacity +0x10, operator new
 
     // Game command dispatch
-    constexpr uintptr_t GAME_COMMAND_DISPATCH      = 0x07560390;  // FUN_07660390 - 0x100000 image base
+    constexpr uintptr_t GAME_COMMAND_DISPATCH      = 0x07560390;  // MEDIUM (cited, not read again): FUN_07660390 - 0x100000 image base
 
     // Character scope resolver (from console commands)
     constexpr uintptr_t RESOLVE_CHAR_SCOPE         = 0x05b7e6d0;  // (param_list, index) -> char*
@@ -1161,15 +1161,15 @@ namespace funcs {
     constexpr uintptr_t AIWATCH_TYPEINFO           = 0x0b758190;  // CAIWatchWindow typeinfo
     constexpr uintptr_t CMD_AIWATCH                = 0x040fd440;  // "aiwatch" console handler (488B)
     constexpr uintptr_t AIWATCH_TOGGLE_FLAG        = 0x0bed75d4;  // byte: toggled by aiwatch cmd
-    constexpr uintptr_t DEBUG_FLAGS_BASE           = 0x0bed75d0;  // byte array: +0=yesmen, +1=nomen, +2=instant, +3=ai_watch_sub, +4=aiwatch, +5=warwatch, +8=instabuild(int32), +0x10=bypass(byte)
-    constexpr size_t    DEBUG_BYPASS_OFFSET        = 0x10;        // bypass flag: skips interaction/scheme/decision preconditions
+    constexpr uintptr_t DEBUG_FLAGS_BASE           = 0x0bed75d0;  // HIGH: byte array: +0=yesmen, +1=nomen, +2=instant, +3=ai_watch_sub, +4=aiwatch, +5=warwatch, +8=instabuild(int32), +0x10=bypass(byte); IsYesMenCheatEnabled and IsNoMenCheatEnabled read the bytes here
+    constexpr size_t    DEBUG_BYPASS_OFFSET        = 0x10;  // LOW: bypass flag: skips interaction/scheme/decision preconditions; a sentence only: checks before an order test the byte, but that it is a bypass is our word
 
     // --- CONFIRMED accessor functions ---
 
     // Resource accessors (return int64 fixed-point, divide by 100,000 for float)
     // Gold: fn(char, resource_type) — 0=gold, 3=treasury, 4=barter
-    constexpr uintptr_t GOLD_GET                   = 0x06655990;  // CONFIRMED: reads *(*(char+0x1a8)+0x100)
-    constexpr uintptr_t PIETY_GET                  = 0x0664b8c0;  // CONFIRMED: reads *(*(char+0x1a8)+0x110)
+    constexpr uintptr_t GOLD_GET           = 0x06655990;  // HIGH: fn(char, currency): 0 = gold (core +0x100), 3 = the primary title's treasury (+0x470), 4 = barter goods (title_realm +0x490)
+    constexpr uintptr_t PIETY_GET                  = 0x0664b8c0;  // MEDIUM (cited, not read again): reads *(*(char+0x1a8)+0x110)
     constexpr uintptr_t PRESTIGE_GET               = 0x0664b8e0;  // CONFIRMED: reads *(*(char+0x1a8)+0x130)
 
     // Skill accessors (CONFIRMED: int32, skill_index 0-5 = dip/mar/stew/int/learn/prowess)
@@ -1182,13 +1182,13 @@ namespace funcs {
     constexpr uintptr_t MIL_MAX                    = 0x0664bed0;  // CONFIRMED: reads *(*(char+0x1b8)+0x2F4), int32
 
     // Pause system functions (CONFIRMED, 6-way cross-validated)
-    constexpr uintptr_t PAUSE_SET                  = 0x075fd240;  // CONFIRMED: fn(idler, pause_val, player_id)
+    constexpr uintptr_t PAUSE_SET                  = 0x075fd240;  // MEDIUM (cited, not read again): fn(idler, pause_val, player_id)
     constexpr uintptr_t PAUSE_TOGGLE               = 0x075fd2d0;  // CONFIRMED: debounced toggle
     constexpr uintptr_t IS_MANUALLY_PAUSED         = 0x03883f10;  // CONFIRMED: reads *(DAT_0c6b53e8 + 0x20)
 
     // --- Frame / session-thread / daily-tick chain (re/findings/re_frame_update_hook.md) ---
     // Session thread (jomini CSession, session.cpp): runs EVERY engine command, paused or not.
-    constexpr uintptr_t SESSION_THREAD_LOOP        = 0x0755ffb0;  // HIGH: FUN_0765ffb0 CSession_ThreadLoop(session): 12Hz net update; trylock(+0x260) → PROCESS_COMMAND_QUEUE(session,1) → unlock; 5ms nanosleep when 0 processed; returns 1. Live in dump (LWP 3271228). Value of globals::SESSION_THREAD_FN_SLOT.
+    constexpr uintptr_t SESSION_THREAD_LOOP        = 0x0755ffb0;  // MEDIUM (cited, not read again): FUN_0765ffb0 CSession_ThreadLoop(session): 12Hz net update; trylock(+0x260) → PROCESS_COMMAND_QUEUE(session,1) → unlock; 5ms nanosleep when 0 processed; returns 1. Live in dump (LWP 3271228). Value of globals::SESSION_THREAD_FN_SLOT.
     constexpr uintptr_t SESSION_INIT               = 0x0755f9c0;  // HIGH: FUN_0765f9c0 CSession_Init ("Init session"): starts the thread once (+0x408 latch)
     constexpr uintptr_t PDX_THREAD_START           = 0x0814d970;  // HIGH: FUN_0824d970(slot{fn,arg,stop,thread*}, fn, arg) → std::thread(PDX_THREAD_RUN_LOOP)
     constexpr uintptr_t PDX_THREAD_RUN_LOOP        = 0x0814d9a0;  // HIGH: FUN_0824d9a0: while(!stop && (r=(*slot.fn)(slot.arg))&1); re-reads slot.fn each pass (disasm 0x824d9c1)
@@ -1209,7 +1209,7 @@ namespace funcs {
     // Daily tick (executed by PCQ on the session thread).
     constexpr uintptr_t DAILY_TICK_PRE_EXECUTE     = 0x05fa8c80;  // HIGH: FUN_060a8c80 CDailyTickCommand::InternalPreExecute — PdxParallelForOverArray over all legacy managers (RTTI lambda names); CAIManager MainTick runs as one job
     constexpr uintptr_t DAILY_TICK_EXECUTE         = 0x05fa87a0;  // MEDIUM: FUN_060a87a0 maybe_CDailyTickCommand_InternalExecute (serial, after PreExecute)
-    constexpr uintptr_t GAME_STATE_CMD_RUN         = 0x05edde90;  // MEDIUM: FUN_05fdde90 secondary vt[2] PreExecute → vt[1] Execute → vt[3] Post
+    constexpr uintptr_t GAME_STATE_CMD_RUN         = 0x05edde90;  // HIGH (disassembly): fn(cmd+0x18, u32 type id), reached from the queue by primary vt[8]. Secondary vt[2] (pre), vt[4], then 0x05eddf90: the game-state write lock, the random scope, vt[1] Execute, 0x05f60270 (the lists put off), the UI notices; vt[3] (post)
     constexpr uintptr_t LEGACY_MGR_DAILY_JOB       = 0x061263a0;  // MEDIUM: FUN_062263a0(mgr,seed) → mgr->vt[3] (the parallel-for job body)
     constexpr uintptr_t LEGACY_MGR_DAILY_DEFAULT   = 0x04cf0b90;  // MEDIUM: FUN_04df0b90 CLegacyGameManagerInterface vt[3] default → vt[2] (CAIManager: MainTick thunk); in 20 vtables
     // Vtables (address points).
@@ -1264,7 +1264,7 @@ namespace funcs {
     constexpr uintptr_t ADD_OPINION_CMD            = 0x04ec3860;  // add_opinion console cmd handler
     constexpr uintptr_t OPINION_TRIGGER            = 0x05eb6df0;  // opinion_of_ trigger (NOT for direct use)
     // confirmed: simple int(char_a, char_b), 84 bytes, decompilation-verified
-    constexpr uintptr_t GET_OPINION_OF             = 0x06678ab0;  // HIGH: clamped opinion score
+    constexpr uintptr_t GET_OPINION_OF             = 0x06678ab0;  // MEDIUM (cited, not read again): clamped opinion score
     constexpr uintptr_t OPINION_BASE_CALC          = 0x061ca540;  // int(char_a, char_b, flags)
     constexpr uintptr_t OPINION_REALM_MOD          = 0x067e3700;  // int(realm_data, char_a, char_b, flags)
 
@@ -1283,7 +1283,7 @@ namespace funcs {
 
     // Title chain
     constexpr uintptr_t TITLE_GET_COUNTY            = 0x060c3310;  // county*(barony_title)
-    constexpr uintptr_t TITLE_GET_TIER              = 0x060c58f0;  // int(title) → tier value
+    constexpr uintptr_t TITLE_GET_TIER              = 0x060c58f0;  // MEDIUM (cited, not read again): int(title) → tier value
     constexpr uintptr_t TITLE_GET_HOLDER            = 0x060c3ed0;  // char*(title) via char DB
 
     // Event system (CONFIRMED)
@@ -1304,8 +1304,8 @@ namespace funcs {
     constexpr uintptr_t DYNASTY_GET_HOUSES_LIST    = 0x05daacc0;  // MEDIUM: dynasty_obj → ptr to houses array
 
     // Culture/faith setters
-    constexpr uintptr_t SET_CULTURE                = 0x0666ada0;  // HIGH: SetCultureOnCharacter(CCharacter*, CCulture* culture_obj, char flag) — decompile-verified, 1852B. WIRED as set_character_culture action (convert-own-culture lever). Takes a culture OBJECT pointer (NOT an id); writes char+0xB0 (CULTURE_ID_DIRECT) from culture_obj+0x10, guards char+0x19c (dead), fires culture recalc. Console handler CMD_SET_CULTURE calls it with flag=0. No scope_ctx needed.
-    constexpr uintptr_t SET_FAITH                  = 0x0666bc40;  // HIGH: SetFaithOnCharacter(char, faith_id, fire_onaction=1, hof_cleanup=1) — decompile-verified, WIRED as set_character_faith action (convert-own-faith lever). Takes faith_id INT (no scope_ctx); writes char+0xB4, fires on_faith_conversion (on_action 0x33) + recalc.
+    constexpr uintptr_t SET_CULTURE                = 0x0666ada0;  // MEDIUM (cited, not read again): SetCultureOnCharacter(CCharacter*, CCulture* culture_obj, char flag) — decompile-verified, 1852B. WIRED as set_character_culture action (convert-own-culture lever). Takes a culture OBJECT pointer (NOT an id); writes char+0xB0 (CULTURE_ID_DIRECT) from culture_obj+0x10, guards char+0x19c (dead), fires culture recalc. Console handler CMD_SET_CULTURE calls it with flag=0. No scope_ctx needed.
+    constexpr uintptr_t SET_FAITH                  = 0x0666bc40;  // MEDIUM (cited, not read again): SetFaithOnCharacter(char, faith_id, fire_onaction=1, hof_cleanup=1) — decompile-verified, WIRED as set_character_faith action (convert-own-faith lever). Takes faith_id INT (no scope_ctx); writes char+0xB4, fires on_faith_conversion (on_action 0x33) + recalc.
     constexpr uintptr_t WAR_PARTICIPATION_SET      = 0x06678dd0;  // HIGH: fn(char, side), 25B, sets atk/def counter
 
     // War system
@@ -1338,7 +1338,7 @@ namespace funcs {
     // the deferred-removal case only (war_db+0x48 set while the DB is being
     // iterated), not a way to observe an ended war. Outcome and end date are
     // observable ONLY by hooking here — bridge/src/war_history_hook.cpp.
-    constexpr uintptr_t WAR_END_CORE               = 0x065c8480;  // HIGH: ends AND destroys a war (decompile-verified)
+    constexpr uintptr_t WAR_END_CORE               = 0x065c8480;  // MEDIUM (cited, not read again): ends AND destroys a war (decompile-verified)
 
     // Console handlers
     constexpr uintptr_t CMD_SET_CULTURE            = 0x04124030;  // HIGH: set_culture console handler, 1086B
@@ -1346,7 +1346,7 @@ namespace funcs {
     constexpr uintptr_t CMD_FACTION_SPAWN          = 0x0410f110;  // HIGH: faction_spawn handler, 729B
 
     // Realm law management (extended by law-change investigation)
-    constexpr uintptr_t ADD_REALM_LAW              = 0x06672bf0;  // HIGH: AddLawToCharacter(char, law, mode:u8, extra), 201B.
+    constexpr uintptr_t ADD_REALM_LAW              = 0x06672bf0;  // MEDIUM (cited, not read again): AddLawToCharacter(char, law, mode:u8, extra), 201B.
     // CORRECTION (re_write_action_legitimacy_audit.md §4): AddLawToCharacter
     // is the RAW law-vector mutator — it does NOT deduct prestige/piety, does NOT
     // set the ~10yr cooldown, and does NOT run the powerful-vassals vote regardless
@@ -1401,8 +1401,8 @@ namespace funcs {
     // and the setting at +0x28; vtable[-1] is the typeinfo 0xbd9abe8, name "27CSetCourtTypeSettingCommand"; the AI's
     // court pass FUN_04dc0770 dispatches it with flags 7; live: query_ai_veto unclassified_commands vtable_rva
     // 0xbc99f08 for 12015 on 0867.03.23 in three games
-    constexpr uintptr_t SET_COURT_TYPE_CMD_VTABLE = 0x0bc99f08;
-    constexpr size_t SET_COURT_TYPE_CMD_SETTING = 0x28;           // HIGH: CCourtTypeSetting* (the ctor's third argument)
+    constexpr uintptr_t SET_COURT_TYPE_CMD_VTABLE = 0x0bc99f08;  // HIGH (the program's own type name at this table of functions is CSetCourtTypeSettingCommand)
+    constexpr size_t SET_COURT_TYPE_CMD_SETTING = 0x28;  // MEDIUM (cited, not read again): CCourtTypeSetting* (the ctor's third argument)
     // CAddDynastyPerkCommand, a dynasty legacy perk bought with renown. HIGH,
     // mechanical + decompile: the typeinfo name "22CAddDynastyPerkCommand" (file 0x08b172ec), its typeinfo object at
     // header 0x0bc9a9c0 (image 0xbd9a9c0), found at vtable-8 with offset_to_top 0 before it; a rip-relative scan of the
@@ -1415,12 +1415,12 @@ namespace funcs {
     // weighted random pick among the allowed perks), called by FUN_04d89110 under DAT_0bfa5c7c (an AI toggle byte,
     // MEDIUM); the player's legacy window FUN_046515f0 posts it with 0xe (call bytes read: test_perkveto.py).
     constexpr uintptr_t ADD_DYNASTY_PERK_CMD_VTABLE = 0x0bc98498; // HIGH: primary @cmd+0x00 (image 0xbd98498; +0x18: 0x0bc98550)
-    constexpr size_t ADD_DYNASTY_PERK_CMD_PERK = 0x28;            // HIGH: CDynastyLegacyPerk* (the ctor's third argument; serialized as tag 0x2965)
+    constexpr size_t ADD_DYNASTY_PERK_CMD_PERK = 0x28;  // MEDIUM (cited, not read again): CDynastyLegacyPerk* (the ctor's third argument; serialized as tag 0x2965)
     constexpr uintptr_t ADD_MAA_TO_REGIMENT_CMD_VTABLE = 0x0bc4b3f0; // HIGH: CAddMAAToRegimentCommand primary vtable @cmd+0x00 (secondary @+0x18 0x0bc4b4a0)
     constexpr size_t EXECUTE_DECISION_CMD_DECISION = 0x28;        // HIGH: CDecisionType* in CExecuteDecisionCommand (FUN_067cc8c0: param_1[5] = decision)
     constexpr uintptr_t ADD_CONSTRUCTION_CMD_VTABLE = 0x0bb62898; // HIGH: CAddConstructionCommand primary vtable @cmd+0x00 (image 0xbc62898; typeinfo 0xbc62e58 "23CAddConstructionCommand"); stored by ADD_CONSTRUCTION_CTOR; posted with flags 7 by the AI Development pass FUN_04dd3ad0 and CAIGoalConstructHolding::Execute FUN_04de2400
-    constexpr uintptr_t LAW_PASS_COST_EVAL         = 0x06d317b0;  // HIGH: FUN_06e317b0(out[10 x i64], law+LAW_PASS_COST, u32 char full id) -> out: the law's pass price for that ruler, out[0] gold, out[1] prestige, out[2] piety, out[7] the gold addend when the ruler does not pay from a treasury (FUN_06b8f850 compares slot 0 (+7) with GetGold, 1 with GetPrestige, 2 with GetPiety); all zero when the cost block is empty (FUN_06b8f650). Called by the law gate FUN_06e2fd40 (ADD_LAW_COMMAND_CANEXEC's cost leg). Two decompiles; not yet run live by the bridge
-    constexpr size_t LAW_PASS_COST                 = 0xB70;       // HIGH: CLaw+0xB70, the pass-cost script block FUN_06e2fd40 hands LAW_PASS_COST_EVAL
+    constexpr uintptr_t LAW_PASS_COST_EVAL         = 0x06d317b0;  // MEDIUM (cited, not read again): FUN_06e317b0(out[10 x i64], law+LAW_PASS_COST, u32 char full id) -> out: the law's pass price for that ruler, out[0] gold, out[1] prestige, out[2] piety, out[7] the gold addend when the ruler does not pay from a treasury (FUN_06b8f850 compares slot 0 (+7) with GetGold, 1 with GetPrestige, 2 with GetPiety); all zero when the cost block is empty (FUN_06b8f650). Called by the law gate FUN_06e2fd40 (ADD_LAW_COMMAND_CANEXEC's cost leg). Two decompiles; not yet run live by the bridge
+    constexpr size_t LAW_PASS_COST                 = 0xB70;  // MEDIUM (cited, not read again): CLaw+0xB70, the pass-cost script block FUN_06e2fd40 hands LAW_PASS_COST_EVAL
     // mode=7 (full effects: cost+cooldown+event) is what `add_realm_law`
     // console + all script-effect / RTTI wrappers pass; mode=4 skips pass
     // effects (only `*_skip_effects` callers). No other values observed.
@@ -1429,7 +1429,7 @@ namespace funcs {
     constexpr uintptr_t REPLACE_IN_CONTAINER       = 0x06664040;  // HIGH: array swap old→new + succession rule check, 782B
     constexpr uintptr_t FINALIZE_LAW_CHANGE        = 0x06664350;  // HIGH: sort array, fire event 0x328A, recalculate, 402B
     constexpr uintptr_t CHARACTER_HAS_LAW          = 0x06883920;  // WARNING: WRONG as a header offset — resolves into FUN_069836e0 (image 0x6983920), not a function entry. Kept for back-compat; do NOT call. Use CHARACTER_HAS_LAW_ENTRY below.
-    constexpr uintptr_t CHARACTER_HAS_LAW_ENTRY    = 0x067839a0;  // HIGH: char(char,law) — CharacterHasLaw entry (Ghidra-named, is_entry:true, image 0x68839a0 → header 0x67839a0). Called by CAddLawCommand CanExecute (FUN_06e30000) to detect an already-active law. Verified: header+0x100000 == Ghidra entry.
+    constexpr uintptr_t CHARACTER_HAS_LAW_ENTRY    = 0x067839a0;  // MEDIUM (cited, not read again): char(char,law) — CharacterHasLaw entry (Ghidra-named, is_entry:true, image 0x68839a0 → header 0x67839a0). Called by CAddLawCommand CanExecute (FUN_06e30000) to detect an already-active law. Verified: header+0x100000 == Ghidra entry.
     constexpr uintptr_t PARSE_ADD_REALM_LAW        = 0x04123aa0;  // HIGH: parse law name, DB lookup, validate ruler
 
     // ── CCreateTitleCommand — LEGITIMATE de-jure create-title player command ──
@@ -1457,18 +1457,17 @@ namespace funcs {
     constexpr uintptr_t CREATE_TITLE_CMD_EXECUTE   = 0x066cabf0;  // HIGH: Execute(cmd) FUN_067cabf0 — reached by the command pipeline; resolves ruler+title, calls CREATE_TITLE_APPLY_CORE. (We never call directly; the engine runs it on the command-queue tick.)
     constexpr uintptr_t CREATE_TITLE_GATE          = 0x0611a500;  // HIGH: CanCreateTitle(ruler,title,flag=1,reasons_out) FUN_0621a500 (image 0x621a500 − 0x100000) — THE gate (de-jure control + not-extant + cost); shared by 5 AI scorers. Legitimate verdict. (Documentation-only; not called directly — reached via the vt[7] IsValid wrapper above.)
     // Per re_create_title_dejure_integrity_131.md: the engine gate above
-    // FAITHFULLY runs CK3's scripted `can_create`. For ~60 power-projection empires
-    // (e_scandinavia, e_britannia, e_hre, …) that trigger falls through to
-    // `trigger_else = { always = yes }` under the DEFAULT game rule, so it PASSES a
-    // ZERO-de-jure ruler (vanilla "power projection" formation). NOT a cheat/bypass:
-    // the IsBypassActive flag (DAT_0bfd75d0+0x10, header 0x0bed75d0) is 0 in our observer
-    // game and the player-list bypass set is empty (both live-verified). The bridge adds a
-    // stricter-than-vanilla de-jure-MAJORITY gate (tier>=4) in execute_create_title_intent.
-    constexpr uintptr_t CREATE_TITLE_DEJURE_CORE   = 0x06118550;  // HIGH: can_create_title_dejure_core FUN_06218550(title,ruler,conds,mode,reasons) — enumerates tier-2 de-jure counties (via DEJURE_COUNTY_COLLECTOR), counts realm-held, FAILs held<ceil(threshold*count). (image 0x6218550 − 0x100000)
+    // FAITHFULLY runs CK3's scripted `can_create` AND the land rule (CREATE_TITLE_DEJURE_CORE): a
+    // passing `can_create` does not stand in for the land. An earlier reading, that it passes a
+    // ruler with no land, came from reading its bool from all of RAX. The IsBypassActive flag
+    // (DAT_0bfd75d0+0x10, header 0x0bed75d0) skips the whole gate; it reads 0. The bridge lets the
+    // verdict stand where that flag reads 0 and asks the base share elsewhere (dejure_bar.h).
+    constexpr uintptr_t CREATE_TITLE_DEJURE_CORE   = 0x06118550;  // HIGH: can_create_title_dejure_core FUN_06218550(title,ruler,conds,mode,reasons) — enumerates tier-2 de-jure counties (via DEJURE_COUNTY_COLLECTOR), counts realm-held, FAILs held < floor(threshold*count) + 1 ((share*count + 100000)/100000, objdump 0x6118603..0x611864d; it is not a ceil: 7 of 14 fails). No county at all: CREATE_TITLE_NO_DEJURE_COUNTIES. CREATE_TITLE_GATE ands its result into the verdict on every path (objdump 0x611a830..0x611a9b1). (image 0x6218550 − 0x100000)
     constexpr uintptr_t DEJURE_COUNTY_COLLECTOR    = 0x06122620;  // HIGH: dejure_county_collector FUN_06222620(title, target_tier, &out_list) — recursive de-jure descendant collector (image 0x6222620 − 0x100000)
-    constexpr uintptr_t DEJURE_CREATE_THRESHOLD_FN = 0x061181e0;  // HIGH: dejure_creation_threshold FUN_062181e0(title.0x10, ruler.0x18) → scripted fraction (FUN_03e29d80 0x4a); ×county_count = required held (image 0x62181e0 − 0x100000)
+    constexpr uintptr_t DEJURE_CREATE_THRESHOLD_FN = 0x061181e0;  // MEDIUM (cited, not read again): dejure_creation_threshold FUN_062181e0(title.0x10, ruler.0x18) → int64 fp/100k, the script value create_title_counties_percentage (FUN_03e29d80 0x4a: two dumps name the value) with root = the ruler, scope:title = the title: 50000 or 80000, less by his legitimacy level. Only CREATE_TITLE_DEJURE_CORE calls it (image 0x62181e0 − 0x100000)
     constexpr uintptr_t TITLE_CREATION_BYPASS_CHK  = 0x05c298b0;  // HIGH: IsBypassActive FUN_05c398b0(&g_title_creation_bypass, ruler): (*(this+0x10)?player_list_member(ruler):0). Flag 0 in observer ⇒ real gate always runs (image 0x5c398b0 − 0x100000)
-    constexpr uintptr_t TITLE_CREATION_BYPASS_OBJ  = 0x0bed75d0;  // HIGH: g_title_creation_bypass singleton (DAT_0bfd75d0, header = image−0x100000). +0x10 byte = bypass flag (0=off). +0x2c float 0x3f666666 confirms this is the real singleton.
+    constexpr uintptr_t TITLE_CREATION_BYPASS_OBJ  = 0x0bed75d0;  // MEDIUM (cited, not read again): g_title_creation_bypass singleton (DAT_0bfd75d0, header = image−0x100000). +0x10 byte = bypass flag (0=off). +0x2c float 0x3f666666 confirms this is the real singleton.
+    constexpr size_t    TITLE_CREATION_BYPASS_FLAG = 0x10;  // MEDIUM (cited, not read again): byte of the singleton above, 0 = the gate runs. Sources: objdump 0x5b398b0 (cmp byte [rdi+0x10], 0), the live read, the April dump (0)
     constexpr uintptr_t CREATE_TITLE_APPLY_CORE    = 0x0611b800;  // HIGH: create-title application core FUN_0621b800(ruler,title) (image 0x621b800 − 0x100000) — allocates realm-queue item + grant primitive. Do NOT call directly (bypasses the gate).
     constexpr uintptr_t CREATE_TITLE_CMD_CTOR      = 0x066cabb0;  // HIGH: real CCreateTitleCommand ctor FUN_067cabb0(cmd,ruler_id,title_id) (image 0x67cabb0 − 0x100000) — CJominiCommandBase_ctor(cmd,0)+stamp both vtables+ruler@+0x20+title@+0x24. Bridge builds the POD inline (byte-identical), but this is the canonical ctor. The canonical dispatcher is FUN_04de1ac0 (the UI "Create Title" handler): ctor → vt[7] IsValid(cmd,NULL) → vt[9] prepare → GAME_COMMAND_DISPATCH(mgr,&out,7,0).
     // The price of creating a
@@ -1480,11 +1479,12 @@ namespace funcs {
     // CCurrencyCompareCondition<EBasicCurrencyType N> (op 0x3cb: have >= cost) on GOLD_GET.
     // The gate skips the cost leg for one case (FUN_066682e0 && FUN_06673ff0(r,0)>0 &&
     // FUN_066632a0(r)==2 && tier==3); the apply charges regardless.
-    constexpr uintptr_t CREATE_TITLE_GOLD_COST     = 0x06119aa0;  // HIGH: FUN_06219aa0(ruler, tier, currency, explain=NULL) → int64 fixed-point. max((CREATE_TITLE_GOLD_COST[tier] + modifier 0xb9) × (1 + modifier 0xba), CREATE_TITLE_GOLD_COST[tier] × CREATE_TITLE_MIN_COST_FACTOR). Sources: decompile; xrefs from can_create_title (objdump 0x611ad36, the CCurrencyCompare value) and CreateTitle_Apply (the amount FUN_0675df60 charges); the 867 dump: the table at DAT_0c3ab650 = {0,0,0,250,500,1000,2000} and DAT_0c3ab6b8 = 0.2, = game/common/defines/00_defines.txt:839-840. (image 0x6219aa0 − 0x100000)
-    constexpr uintptr_t CREATE_TITLE_PIETY_COST    = 0x0611a210;  // HIGH: FUN_0621a210(ruler, tier, explain=NULL) → int64 fixed-point piety. Sources: decompile; xrefs from can_create_title (objdump 0x611ac45, the CPietyCompareCondition value) and CreateTitle_Apply (FUN_0675eab0(ruler, −cost), the piety charge). (image 0x621a210 − 0x100000)
-    constexpr uintptr_t CREATE_TITLE_PAYS_TREASURY = 0x0676eb80;  // HIGH: FUN_0686eb80(ruler) → bool: government flag 0x100000000 && FUN_0688d3b0(ruler). Sources: decompile; xrefs from can_create_title (picks CCurrencyCompare<3> over <0>) and CreateTitle_Apply (currency = 3 × this). (image 0x686eb80 − 0x100000)
-    constexpr uintptr_t GOV_DATA_HAS_FLAG          = 0x05fb8a10;  // HIGH: FUN_060b8a10(gov_data, mask) → bool ((*(gov_data+0x30) & mask) == mask). Sources: decompile; xrefs from can_create_title and CreateTitle_Apply with GET_HEIR_TITLE_FOR_CHAR's result and GOV_FLAG_TITLE_COST_IN_PIETY. (image 0x60b8a10 − 0x100000)
-    constexpr uint64_t  GOV_FLAG_TITLE_COST_IN_PIETY = 0x4000000000ull;  // HIGH: the mask both create-title functions pass to GOV_DATA_HAS_FLAG before choosing the piety cost (objdump 0x611ab27 / 0x611ac24; apply's else branch).
+    constexpr uintptr_t CREATE_TITLE_GOLD_COST     = 0x06119aa0;  // MEDIUM (cited, not read again): FUN_06219aa0(ruler, tier, currency, explain=NULL) → int64 fixed-point. max((CREATE_TITLE_GOLD_COST[tier] + modifier 0xb9) × (1 + modifier 0xba), CREATE_TITLE_GOLD_COST[tier] × CREATE_TITLE_MIN_COST_FACTOR). Sources: decompile; xrefs from can_create_title (objdump 0x611ad36, the CCurrencyCompare value) and CreateTitle_Apply (the amount FUN_0675df60 charges); the 867 dump: the table at DAT_0c3ab650 = {0,0,0,250,500,1000,2000} and DAT_0c3ab6b8 = 0.2, = game/common/defines/00_defines.txt:839-840. (image 0x6219aa0 − 0x100000)
+    constexpr uintptr_t CREATE_TITLE_PIETY_COST    = 0x0611a210;  // MEDIUM (cited, not read again): FUN_0621a210(ruler, tier, explain=NULL) → int64 fixed-point piety. Sources: decompile; xrefs from can_create_title (objdump 0x611ac45, the CPietyCompareCondition value) and CreateTitle_Apply (FUN_0675eab0(ruler, −cost), the piety charge). (image 0x621a210 − 0x100000)
+    constexpr uintptr_t CREATE_TITLE_PAYS_TREASURY = 0x0676eb80;  // MEDIUM (cited, not read again): FUN_0686eb80(ruler) → bool: government flag 0x100000000 && FUN_0688d3b0(ruler). Sources: decompile; xrefs from can_create_title (picks CCurrencyCompare<3> over <0>) and CreateTitle_Apply (currency = 3 × this). (image 0x686eb80 − 0x100000)
+    constexpr uintptr_t GOV_DATA_HAS_FLAG          = 0x05fb8a10;  // MEDIUM (cited, not read again): FUN_060b8a10(gov_data, mask) → bool ((*(gov_data+0x30) & mask) == mask). Sources: decompile; xrefs from can_create_title and CreateTitle_Apply with GET_HEIR_TITLE_FOR_CHAR's result and GOV_FLAG_TITLE_COST_IN_PIETY. (image 0x60b8a10 − 0x100000)
+    constexpr uint64_t  GOV_FLAG_COUNTS_TRIBUTARIES = 0x100000000000ull;  // MEDIUM (cited, not read again): count_tributaries_for_title_requirements: CREATE_TITLE_DEJURE_CORE then counts the counties of the ruler's tributaries too, for a title above a county. Sources: objdump 0x61186ae; _governments.info; the April dump: set on mandala_government only (90 of 5,076 rulers), the one type whose file sets it
+    constexpr uint64_t  GOV_FLAG_TITLE_COST_IN_PIETY = 0x4000000000ull;  // MEDIUM (cited, not read again): the mask both create-title functions pass to GOV_DATA_HAS_FLAG before choosing the piety cost (objdump 0x611ab27 / 0x611ac24; apply's else branch).
 
     // Title-level succession laws (TITLE-scoped, NOT realm/char-scoped) — re_title_succession_law_elective.md
     // The `title_succession_laws` group (feudal_elective_succession_law, princely_/saxon_/
@@ -1505,30 +1505,30 @@ namespace funcs {
     constexpr uintptr_t INTERACTION_LOOKUP_BY_IDX  = 0x06a3ca50;  // confirmed: FUN_06b3ca50 - 0x100000 (db, byte_index) -> interaction*, 27B
 
     // Interaction context helpers
-    constexpr uintptr_t INTERACTION_CTX_INIT       = 0x06a45300;  // confirmed: FUN_06b45300 - 0x100000 init context
-    constexpr uintptr_t INTERACTION_CTX_RESET      = 0x06a40000;  // FUN_06b40000 - 0x100000 reset context state
-    constexpr uintptr_t INTERACTION_CTX_SET_TARGET  = 0x06a3f140;  // confirmed: FUN_06b3f140 - 0x100000 set target
-    constexpr uintptr_t INTERACTION_CTX_SET_SECONDARY_ACTOR     = 0x06a3f1b0;  // FUN_06b3f1b0 - 0x100000: writes char ref to ctx+0x2E0
-    constexpr uintptr_t INTERACTION_CTX_SET_SECONDARY_RECIPIENT = 0x06a3f1e0;  // FUN_06b3f1e0 - 0x100000: writes char ref to ctx+0x2E4
+    constexpr uintptr_t INTERACTION_CTX_INIT       = 0x06a45300;  // MEDIUM (cited, not read again): confirmed: FUN_06b45300 - 0x100000 init context
+    constexpr uintptr_t INTERACTION_CTX_RESET      = 0x06a40000;  // MEDIUM (cited, not read again): FUN_06b40000 - 0x100000 reset context state
+    constexpr uintptr_t INTERACTION_CTX_SET_TARGET  = 0x06a3f140;  // MEDIUM (cited, not read again): confirmed: FUN_06b3f140 - 0x100000 set target
+    constexpr uintptr_t INTERACTION_CTX_SET_SECONDARY_ACTOR     = 0x06a3f1b0;  // MEDIUM (cited, not read again): FUN_06b3f1b0 - 0x100000: writes char ref to ctx+0x2E0
+    constexpr uintptr_t INTERACTION_CTX_SET_SECONDARY_RECIPIENT = 0x06a3f1e0;  // MEDIUM (cited, not read again): FUN_06b3f1e0 - 0x100000: writes char ref to ctx+0x2E4
     constexpr uintptr_t INTERACTION_CTX_SET_TARGET_AND_SEC_RECIP = 0x06a3f210; // FUN_06b3f210 - 0x100000: sets target+0x2DC AND secondary_recipient+0x2E4
     constexpr uintptr_t INTERACTION_CTX_SET_TERTIARY            = 0x06a3f240;  // FUN_06b3f240 - 0x100000: writes char ref to ctx+0x2E8
     constexpr uintptr_t INTERACTION_CTX_SET_RNG     = 0x06a3f500;  // confirmed: FUN_06b3f500 - 0x100000 set RNG seed
-    constexpr uintptr_t INTERACTION_CTX_VALIDATE    = 0x06a41880;  // confirmed: FUN_06b41880 - 0x100000 validate
+    constexpr uintptr_t INTERACTION_CTX_VALIDATE    = 0x06a41880;  // MEDIUM (cited, not read again): confirmed: FUN_06b41880 - 0x100000 validate
     // The same check with the engine's failure text (re/findings/re_interactions.md §7):
     // FUN_06b419f0(ctx, std::string* out) wraps out in a tooltip builder and runs
     // FUN_06b41a50 (no duplicate pending, VALIDATE_HARDCODED, is_shown,
     // is_valid_showing_failures_only @def+0xD80, is_valid @def+0xE60), the call the
     // interaction menu's tooltip (FUN_067f00c0) makes. Returns the verdict; out holds
     // the failing lines in the engine's tooltip markup. HIGH (decompile of both + caller).
-    constexpr uintptr_t INTERACTION_CTX_VALIDATE_WITH_TEXT = 0x06a419f0;
+    constexpr uintptr_t INTERACTION_CTX_VALIDATE_WITH_TEXT = 0x06a419f0;  // MEDIUM (cited, not read again)
     // InteractionCtxValidate sub-functions (5-layer validation pipeline):
-    constexpr uintptr_t VALIDATE_HARDCODED         = 0x06a41e70;  // FUN_06b41e70 - 0x100000: hardcoded eligibility checks — HIGH. Signature uint64(ctx*, text_collector* or nullptr), the result in AL. Order (decompile): VALIDATE_BASIC_ALIVE(ctx,0), [target valid:] VALIDATE_RELATIONSHIP_BLOCK, VALIDATE_HOSTILE_GUARD (with text), ctx+0x330 special data vt+0x60, then ScriptTriggerEvaluator(def+0xBC0 is_shown, ctx+8) LAST and with NO text: a wordless CTX_VALIDATE refusal is one of these. Called by the bridge's validity_failed_stage (ai_eval_hook.cpp) with nullptr. Mirror: re/findings/re_marriage_send.md §
+    constexpr uintptr_t VALIDATE_HARDCODED         = 0x06a41e70;  // MEDIUM (cited, not read again): FUN_06b41e70 - 0x100000: hardcoded eligibility checks — HIGH. Signature uint64(ctx*, text_collector* or nullptr), the result in AL. Order (decompile): VALIDATE_BASIC_ALIVE(ctx,0), [target valid:] VALIDATE_RELATIONSHIP_BLOCK, VALIDATE_HOSTILE_GUARD (with text), ctx+0x330 special data vt+0x60, then ScriptTriggerEvaluator(def+0xBC0 is_shown, ctx+8) LAST and with NO text: a wordless CTX_VALIDATE refusal is one of these. Called by the bridge's validity_failed_stage (ai_eval_hook.cpp) with nullptr. Mirror: re/findings/re_marriage_send.md §
     // FUN_06b42310 = full CanSend validation (whitelist→precond→can_interact→triggers→custom)
     // Ghidra: InteractionTrySend_Cascade — canonical entry for the 7-slot trigger pipeline;
     // also used by pending_interaction consumer for CanSend re-validation (former
     // event_weight::CONSUMER_CANSEND; deduped).
-    constexpr uintptr_t INTERACTION_TRY_SEND_CASCADE = 0x06a42310;  // HIGH: FUN_06b42310 - 0x100000: full 7-slot trigger pipeline (renamed from VALIDATE_CAN_SEND_FULL, deduped with CONSUMER_CANSEND)
-    constexpr uintptr_t VALIDATE_BASIC_ALIVE       = 0x06a41640;  // FUN_06b41640 - 0x100000: actor+target alive check (char+0x1c8==0) — HIGH
+    constexpr uintptr_t INTERACTION_TRY_SEND_CASCADE = 0x06a42310;  // MEDIUM (cited, not read again): FUN_06b42310 - 0x100000: full 7-slot trigger pipeline (renamed from VALIDATE_CAN_SEND_FULL, deduped with CONSUMER_CANSEND)
+    constexpr uintptr_t VALIDATE_BASIC_ALIVE       = 0x06a41640;  // MEDIUM (cited, not read again): FUN_06b41640 - 0x100000: actor+target alive check (char+0x1c8==0) — HIGH
     // Was 0x057f0e40, 0x1000000 off its own comment (FUN_067f0e40 - 0x100000 =
     // 0x066f0e40). Resident Ghidra func_at: 0x067f0e40 is_entry true (568 B; VALIDATE_HARDCODED's decompile calls
     // it as FUN_067f0e40(def, actor_char, target_char, text)), 0x057f0e40 is NOT an entry (inside FUN_057f0dc0).
@@ -1549,25 +1549,25 @@ namespace funcs {
     // `target` scope; then INTERACTION_POPULATE_OPTIONS(ctx) (defined below, same function
     // FUN_06b3e070) re-evaluates the interaction. Both are called again after the bridge
     // writes a war into the target scope (call_ally / join_war).
-    constexpr uintptr_t INTERACTION_CTX_SCOPE_SETUP = 0x06a3f5a0;  // HIGH: FUN_06b3f5a0 (INTERACTION_FLAG_RESET_AND_SCOPE_SETUP) - 0x100000; decompile + its 3 callers (SET_TARGET, CTX_RESET, VALIDATE_SCOPES)
+    constexpr uintptr_t INTERACTION_CTX_SCOPE_SETUP = 0x06a3f5a0;  // MEDIUM (cited, not read again): FUN_06b3f5a0 (INTERACTION_FLAG_RESET_AND_SCOPE_SETUP) - 0x100000; decompile + its 3 callers (SET_TARGET, CTX_RESET, VALIDATE_SCOPES)
     constexpr uintptr_t INTERACTION_FINALIZE        = 0x04cc5ea0;  // confirmed: FUN_04dc5ea0 - 0x100000 finalize before wrap
     // Ghidra rename maybe_cb_pre_send_dispatch (MEDIUM). NOT a destructor — it's a
     // pre-send dispatcher reading flags at *(ctx)+0x253c, +0x2a32, +0x2a36 to pick one of three
     // readiness routines (FUN_06b43e70 / FUN_04dc5990 / FUN_04dc5a90). 6 callers.
-    constexpr uintptr_t INTERACTION_TRY_SEND        = 0x06a43eb0;  // confirmed: FUN_06b43eb0 - 0x100000 attempt send
-    constexpr uintptr_t INTERACTION_TLS_CONSTRUCT   = 0x06a3e970;  // FUN_06b3e970 - 0x100000: construct TLS interaction context
-    constexpr uintptr_t INTERACTION_TLS_DESTRUCTOR  = 0x06a3ec30;  // FUN_06b3ec30 - 0x100000: TLS context destructor (for __cxa_thread_atexit)
+    constexpr uintptr_t INTERACTION_TRY_SEND        = 0x06a43eb0;  // MEDIUM (cited, not read again): confirmed: FUN_06b43eb0 - 0x100000 attempt send
+    constexpr uintptr_t INTERACTION_TLS_CONSTRUCT   = 0x06a3e970;  // MEDIUM (cited, not read again): FUN_06b3e970 - 0x100000: construct TLS interaction context
+    constexpr uintptr_t INTERACTION_TLS_DESTRUCTOR  = 0x06a3ec30;  // MEDIUM (cited, not read again): FUN_06b3ec30 - 0x100000: TLS context destructor (for __cxa_thread_atexit)
     // Ghidra rename InteractionCmd_Destroy. 158 callers — generic CInteractionEvalContext
     // destructor. Tears down: smart-ptr +0x330, dyn-buffer +0x300/+0x308/+0x30c (allocator
     // +0x310), and FUN_038df310 sub-dtors at +0x170 and +0x8. Idempotent in the empty case
     // (null-checks +0x300 and +0x330 before freeing) — safe to call on a freshly-built ctx
     // that hasn't yet been populated by CB_SCOPE_BUILDER.
-    constexpr uintptr_t GET_AI_WILL_DO_SCORE       = 0x06a441c0;  // Ghidra-verified FUN_06b441c0 - 0x100000: GetAiWillDoScore(tls_ctx)->int64, 96B. Bytes: 41 56 53 48 81 ec...
+    constexpr uintptr_t GET_AI_WILL_DO_SCORE       = 0x06a441c0;  // MEDIUM (cited, not read again): Ghidra-verified FUN_06b441c0 - 0x100000: GetAiWillDoScore(tls_ctx)->int64, 96B. Bytes: 41 56 53 48 81 ec...
     // Marriage/Alliance scoring functions
     constexpr uintptr_t GET_AI_ACCEPT_SCORE        = 0x06a43be0;  // HIGH: FUN_06b43be0, evaluates ai_accept CModValue at itype+0x1B30; int64 fixed point /100000. It scopes ctx+0x2E8 (the SECONDARY recipient), 10000000 (100.0) when that is -1 or the actor (decompile; a live test run: 100.0 for every imprison target, several declined) - so it is not the recipient's answer
-    constexpr uintptr_t GET_AI_ACCEPT_NEGOT_SCORE  = 0x06a43c70;  // HIGH: FUN_06b43c70, evaluates the CModValue at itype+0x1B90 in the scope of the RECIPIENT (ctx+0x2DC; 10000000 when the recipient is the actor): the recipient's ai_accept, fixed point /100000, the score ACCEPTANCE_DECISION mode 1 decides on (InteractionTrySend_V2's recipient path). Decompile (re_imprisonment.md); read by query_interaction_check
-    constexpr uintptr_t ACCEPTANCE_DECISION        = 0x06a43820;  // HIGH: FUN_06b43820, score->accept/decline decision (ctx, mode, std::string* text). Mode 1 (the recipient, GET_AI_ACCEPT_NEGOT_SCORE): score in [1, 0x98967f] (above 0, below 100.0) with flag itype+0x2a40 -> 1 "maybe", the score being the chance in percent; else flag +0x2a3d set -> 1 "maybe" whatever the score; else the same thresholds (below 1 -> 2 "no", else 0 "yes"). imprison_interaction has +0x2a40 set and +0x2a3d clear: two live test runs answered "yes" at 237.61 and 153.5, "maybe" at 71.0 and 50.0 (a "no" is a score at or below 0, by the decompile). Mode 0 (secondary recipient, GET_AI_ACCEPT_SCORE): score in [1, 0x98967f] with the type's flag at itype+0x2a3f (MEDIUM: ai_maybe) -> 1 "maybe" (pre_answer_maybe_key, itype+0x2210); score < 1 -> 2 "no" (+0x21f0); else 0 "yes" (+0x21d0). The text is the pre-answer sentence (decompile, re_imprisonment.md); read by query_interaction_check
-    constexpr uintptr_t INTERACTION_TRY_SEND_V2    = 0x06a43d00;  // HIGH: FUN_06b43d00, full acceptance pipeline — Ghidra: InteractionTrySend_V2 (renamed from ACCEPTANCE_EVALUATION)
+    constexpr uintptr_t GET_AI_ACCEPT_NEGOT_SCORE  = 0x06a43c70;  // MEDIUM (cited, not read again): FUN_06b43c70, evaluates the CModValue at itype+0x1B90 in the scope of the RECIPIENT (ctx+0x2DC; 10000000 when the recipient is the actor): the recipient's ai_accept, fixed point /100000, the score ACCEPTANCE_DECISION mode 1 decides on (InteractionTrySend_V2's recipient path). Decompile (re_imprisonment.md); read by query_interaction_check
+    constexpr uintptr_t ACCEPTANCE_DECISION        = 0x06a43820;  // MEDIUM (cited, not read again): FUN_06b43820, score->accept/decline decision (ctx, mode, std::string* text). Mode 1 (the recipient, GET_AI_ACCEPT_NEGOT_SCORE): score in [1, 0x98967f] (above 0, below 100.0) with flag itype+0x2a40 -> 1 "maybe", the score being the chance in percent; else flag +0x2a3d set -> 1 "maybe" whatever the score; else the same thresholds (below 1 -> 2 "no", else 0 "yes"). imprison_interaction has +0x2a40 set and +0x2a3d clear: two live test runs answered "yes" at 237.61 and 153.5, "maybe" at 71.0 and 50.0 (a "no" is a score at or below 0, by the decompile). Mode 0 (secondary recipient, GET_AI_ACCEPT_SCORE): score in [1, 0x98967f] with the type's flag at itype+0x2a3f (MEDIUM: ai_maybe) -> 1 "maybe" (pre_answer_maybe_key, itype+0x2210); score < 1 -> 2 "no" (+0x21f0); else 0 "yes" (+0x21d0). The text is the pre-answer sentence (decompile, re_imprisonment.md); read by query_interaction_check
+    constexpr uintptr_t INTERACTION_TRY_SEND_V2    = 0x06a43d00;  // MEDIUM (cited, not read again): FUN_06b43d00, full acceptance pipeline — Ghidra: InteractionTrySend_V2 (renamed from ACCEPTANCE_EVALUATION)
     constexpr uintptr_t CMODVALUE_EVALUATE         = 0x064713b0;  // HIGH: FUN_075713b0, evaluate CModValue (base + modifier chain)
     constexpr uintptr_t CMODVALUE_EVAL_INNER       = 0x06571640;  // HIGH: FUN_07571640, inner CModValue loop (accumulator + modifiers)
     constexpr uintptr_t CSCRIPTEDVALUE_EVALUATE    = 0x02812c80;  // HIGH: FUN_03912c80, evaluate CScriptedValue (factor/add sub-values)
@@ -1582,12 +1582,12 @@ namespace funcs {
     // (an index into globals::SCOPE_NAME_REGISTRY, not a hash; re_interactions.md)
     // Selection state: cmd+0x300=byte_array_ptr, cmd+0x30C=count (1 byte per option, 0/1)
     // interaction_def+0x2A36: 0=multi-select (send_options), non-0=single-select (CB options)
-    constexpr uintptr_t INTERACTION_SELECT_OPTION   = 0x06a40160;  // FUN_06b40160 - 0x100000: sets option_data[index]=1, calls ValidateScopes
+    constexpr uintptr_t INTERACTION_SELECT_OPTION   = 0x06a40160;  // MEDIUM (cited, not read again): FUN_06b40160 - 0x100000: sets option_data[index]=1, calls ValidateScopes
     constexpr uintptr_t INTERACTION_DESELECT_OPTION = 0x06a40350;  // FUN_06b40350 - 0x100000: sets option_data[index]=0, calls ValidateScopes
     constexpr uintptr_t INTERACTION_SET_SELECTED    = 0x06a40320;  // FUN_06b40320 - 0x100000: toggles option (select if 0, deselect if 1)
     constexpr uintptr_t INTERACTION_IS_OPTION_VALID = 0x06a406e0;  // FUN_06b406e0 - 0x100000: checks is_valid/is_shown/starts_enabled triggers
     constexpr uintptr_t INTERACTION_TRY_SELECT      = 0x06a400d0;  // FUN_06b400d0 - 0x100000: evaluates option trigger at +0xE0, returns bool
-    constexpr uintptr_t INTERACTION_POPULATE_OPTIONS = 0x06a3e070; // HIGH: FUN_06b3e070 - 0x100000: evaluates the interaction (auto-populates options via trigger evaluation); INTERACTION_CTX_SET_TARGET's tail call (decompile of FUN_06b3f140, re_war.md §2); Windows INTERACTION_EVALUATE
+    constexpr uintptr_t INTERACTION_POPULATE_OPTIONS = 0x06a3e070;  // MEDIUM (cited, not read again): FUN_06b3e070 - 0x100000: evaluates the interaction (auto-populates options via trigger evaluation); INTERACTION_CTX_SET_TARGET's tail call (decompile of FUN_06b3f140, re_war.md §2); Windows INTERACTION_EVALUATE
     constexpr uintptr_t INTERACTION_CHECK_POPULATE  = 0x06a3def0;  // FUN_06b3def0 - 0x100000: validates war_target/claimant before populate
     // SetTargetObject(ctx, const SScopeValue* v, char eval)
     // copies the 16-byte scope value into ctx+0x2F0 (interaction_ctx::TARGET_OBJECT) and, when
@@ -1595,9 +1595,9 @@ namespace funcs {
     // publish it as scope:target. The title-picking windows (FUN_0484ac80) call it with a
     // title scope value (type 5). HIGH: decompile of FUN_06b3b720 + its caller + the scope
     // setup that reads ctx+0x2F0 into scope key 4 ("target", registry-verified in the dump).
-    constexpr uintptr_t INTERACTION_CTX_SET_TARGET_OBJECT = 0x06a3b720; // HIGH: FUN_06b3b720 - 0x100000, 39 B
+    constexpr uintptr_t INTERACTION_CTX_SET_TARGET_OBJECT = 0x06a3b720;  // MEDIUM (cited, not read again): FUN_06b3b720 - 0x100000, 39 B
     // InteractionTrySend_Cost: cost-gate invoked during cascade
-    constexpr uintptr_t INTERACTION_TRY_SEND_COST  = 0x06a8f740;  // HIGH: FUN_06b8f740 - 0x100000: CanSend cost gate (gold/prestige/piety/etc.)
+    constexpr uintptr_t INTERACTION_TRY_SEND_COST  = 0x06a8f740;  // MEDIUM (cited, not read again): FUN_06b8f740 - 0x100000: CanSend cost gate (gold/prestige/piety/etc.)
     // The cost gate's two halves. TRY_SEND_COST(itype+0x30,
     // ctx+8, CCharacter* actor, std::string* text) zeroes an int64[10], fills it with COST_COMPUTE and
     // compares it with COST_CHECK. Slots (the RESOURCE_MISSING_* strings COST_CHECK prints per slot):
@@ -1605,7 +1605,7 @@ namespace funcs {
     // (the actor must be the dynast; compared with dynasty_obj::RENOWN_CURRENT +0x150, NOT the accumulated
     // +0x158), 4 influence, 5 herd, 6 treasury, 8 merit, 9 barter goods. A slot passes when the cost is 0
     // or not above what is held.
-    constexpr uintptr_t INTERACTION_COST_COMPUTE   = 0x06a91a10;  // HIGH: FUN_06b91a10 - 0x100000: (itype+0x30, scopes ctx+8, int64 out[10]) adds the ten CModValues at itype+0x30+0x30+0x108*i (decompile; its only caller here TRY_SEND_COST)
+    constexpr uintptr_t INTERACTION_COST_COMPUTE   = 0x06a91a10;  // MEDIUM (cited, not read again): FUN_06b91a10 - 0x100000: (itype+0x30, scopes ctx+8, int64 out[10]) adds the ten CModValues at itype+0x30+0x30+0x108*i (decompile; its only caller here TRY_SEND_COST)
     constexpr uintptr_t INTERACTION_COST_CHECK     = 0x06a8f850;  // HIGH: FUN_06b8f850 - 0x100000: (int64 cost[10], CCharacter*, text) -> bool, per-slot compare with GetGold/GetPrestige/GetPiety/dynasty+0x150/... (decompile)
 
     // War pipeline details
@@ -1642,6 +1642,7 @@ namespace funcs {
     // leaf lacked → why the bare leaf hung/crashed), THEN calls the create-leaf with a DB-resolved this.
     // Drive ctor→Execute→base_dtor on the GAME thread under arm_fake_random_scope+watchdog+sigsetjmp.
     constexpr uintptr_t CREATE_MAA_CMD_CTOR        = 0x0658fce0;  // HIGH: 6-arg ctor(cmd,actor_id,char_id,maa_type_obj,origin,flag) — alias of CREATE_MAA_REGIMENT
+    constexpr uintptr_t CREATE_MAA_CMD_CANEXEC     = 0x06590870;  // HIGH: vt[7] of 0x0bc4b138, bool(cmd, std::string* reason_or_0) -> 0x0658ff40: alive, landed, COMMAND_SOURCE_GATE, the type open to him, its price, CANT_CREATE_MAA_AT_CAP, CANT_CREATE_MAA_MAX_REGIMENTS (objdump, loc keys)
     constexpr uintptr_t CREATE_MAA_CMD_EXECUTE     = 0x0658fdc0;  // HIGH: Execute body (PRIMARY this) — applies (calls create-leaf 0x062645c0 → gold 0x06f07fa0)
     constexpr uintptr_t CREATE_MAA_CMD_EXEC_THUNK  = 0x0658ff30;  // HIGH: helper->primary adjustor Execute(this-0x18)
     constexpr uintptr_t CREATE_MAA_CMD_BASE_DTOR   = 0x0755b650;  // HIGH: PRIMARY[0] base dtor (same as HIRE base_dtor)
@@ -1675,11 +1676,12 @@ namespace funcs {
     //   void(void* cmd /*rdi*/, u32 regiment_id /*esi*/)  — writes only cmd+0x20=regiment_id.
     // Primary-vtable slots (resolved live): [1]=dtor, [7]=CanExecute/Validate, [9]=prepare/Clone.
     //   Set CanExecute @0x6598dd0 (reads cmd+0x20, masks &0xffffff, looks up regiment DB @0xbed76e0).
-    constexpr uintptr_t SET_MAA_ORIGIN_PROVINCE    = 0x065981a0;  // HIGH: CSetMAAOriginProvince ctor (station)
+    constexpr uintptr_t SET_MAA_ORIGIN_PROVINCE    = 0x065981a0;  // MEDIUM (cited, not read again): CSetMAAOriginProvince ctor (station)
     constexpr uintptr_t SET_MAA_ORIGIN_VTABLE1     = 0x0bc4c270;  // HIGH: CSetMAAOriginProvince primary vtable (cmd+0x00)
     constexpr uintptr_t SET_MAA_ORIGIN_HELPER_VT   = 0x0bc4c320;  // HIGH: CSetMAAOriginProvince CGameCommandHelper vtable (cmd+0x18)
-    constexpr uintptr_t SET_MAA_ORIGIN_CANEXEC     = 0x06598dd0;  // HIGH: Set primary vtable[7] CanExecute/Validate
-    constexpr uintptr_t REMOVE_MAA_ORIGIN_PROVINCE = 0x06599020;  // HIGH: CRemoveMAAOriginProvince ctor (un-station)
+    constexpr uintptr_t SET_MAA_ORIGIN_CANEXEC     = 0x06598dd0;  // MEDIUM (cited, not read again): Set primary vtable[7] CanExecute/Validate
+    constexpr uintptr_t REMOVE_MAA_ORIGIN_PROVINCE = 0x06599020;  // MEDIUM (cited, not read again): CRemoveMAAOriginProvince ctor (un-station)
+    constexpr uintptr_t REMOVE_MAA_ORIGIN_CANEXEC  = 0x065990f0;  // MEDIUM (cited, not read again): vt[7] of 0x0bc4c358 (RTTI, objdump), bool(cmd): the regiment is one, and it is stationed somewhere
     constexpr uintptr_t REMOVE_MAA_ORIGIN_VTABLE1  = 0x0bc4c358;  // HIGH: CRemoveMAAOriginProvince primary vtable (cmd+0x00)
     constexpr uintptr_t REMOVE_MAA_ORIGIN_HELPER_VT = 0x0bc4c408; // HIGH: CRemoveMAAOriginProvince CGameCommandHelper vtable (cmd+0x18)
 
@@ -1691,8 +1693,8 @@ namespace funcs {
     constexpr uintptr_t COUNCIL_PROVINCE_TASK      = 0x05b86ef0;  // HIGH: enumerate valid provinces for task, 3105B
 
     // Council config/instance accessors
-    constexpr uintptr_t GET_COUNCIL_CONFIG         = 0x0667baf0;  // HIGH: FUN_0677baf0 - 0x100000. fn(char_ptr) -> ruler_data+0x4F0, 372B
-    constexpr uintptr_t GET_COUNCIL_INSTANCE       = 0x0667bdf0;  // HIGH: FUN_0677bdf0 - 0x100000. fn(char_ptr) -> *(ruler_data+0x4E8), 314B
+    constexpr uintptr_t GET_COUNCIL_CONFIG         = 0x0667baf0;  // MEDIUM (cited, not read again): FUN_0677baf0 - 0x100000. fn(char_ptr) -> ruler_data+0x4F0, 372B
+    constexpr uintptr_t GET_COUNCIL_INSTANCE       = 0x0667bdf0;  // MEDIUM (cited, not read again): FUN_0677bdf0 - 0x100000. fn(char_ptr) -> *(ruler_data+0x4E8), 314B
     constexpr uintptr_t IS_COUNCILLOR              = 0x04bb5450;  // CONFIRMED: fn(char_id, char_ptr) -> bool. Binary search on GetCouncilConfig+0x40/0x4C
     constexpr uintptr_t GET_HELD_TITLES_ARRAY      = 0x0574f840;  // CONFIRMED: fn(char_ptr) -> landed_data+0x1E0 container. 20 callers. Held title ID array (NOT council!)
     // NOTE: Previously mislabeled as GET_COUNCIL_POSITION_REFS. RE shows this is GetTitleArray.
@@ -1798,7 +1800,7 @@ namespace funcs {
     // Signature: std::string* fn(std::string* output, CCharacter* char_ptr)
     // Handles override check (char+0x48) AND loc key resolution via localization DB
     // Safe to call from game thread (read-only)
-    constexpr uintptr_t CHAR_FIRST_NAME_RESOLVED   = 0x0665b4c0;  // HIGH: FUN_0675b4c0 - 0x100000. 258B, resolves loc keys to display names
+    constexpr uintptr_t CHAR_FIRST_NAME_RESOLVED   = 0x0665b4c0;  // MEDIUM (cited, not read again): FUN_0675b4c0 - 0x100000. 258B, resolves loc keys to display names
     constexpr uintptr_t LOC_KEY_CHECK              = 0x07ed3810;  // HIGH: FUN_07fd3810 - 0x100000. bool fn(string)
     constexpr uintptr_t LOC_RESOLVE                = 0x07ebc5e0;  // HIGH: FUN_07fbc5e0 - 0x100000. fn(key) -> display string
 
@@ -1808,7 +1810,7 @@ namespace funcs {
     //   + deep_copy(FUN_06b3d770) + hash writes to [0x358],[0x360].
     // Called by FUN_04dc4540 (AI interaction core), FUN_04e55c10 (war exec), 25 callers total.
     // NOTE: 0x0619b410 - 0x100000 = 0x0609b410 (NOT 0x0519b410 — that was an arithmetic error).
-    constexpr uintptr_t BUILD_SEND_CMD_FROM_BUF    = 0x0609b410;  // FUN_0619b410 - 0x100000
+    constexpr uintptr_t BUILD_SEND_CMD_FROM_BUF    = 0x0609b410;  // HIGH: FUN_0619b410 - 0x100000; it writes the table of functions of CSendCharacterInteractionCommand into the object
 
     // Army system functions. ARMY_RAISE_ALL / _INNER / _ALL_WRAPPER were
     // deleted with raise_armies: RaiseAllArmiesCore is the
@@ -1836,11 +1838,11 @@ namespace funcs {
     // ELF relocation reader), and its int argument is the raise kind (+0x44). It is the raise
     // buttons' sender; the per-army raid toggle is TOGGLE_RAIDING_CMD_* below.
     constexpr uintptr_t ARMY_TOGGLE_RAIDING_DISPATCH = 0x03de36d0; // HIGH address; MISNOMER (above): builds CRaiseTroopsCommand(player, holdings, kind), validator-gated
-    constexpr uintptr_t ARMY_IS_RETREATING         = 0x05abe070;  // HIGH: bool(army) — return *(army+0x16c)!=0, 11B
-    constexpr uintptr_t ARMY_IN_COMBAT             = 0x05ac2dd0;  // HIGH: InCombat check, 67B
+    constexpr uintptr_t ARMY_IS_RETREATING         = 0x05abd8d0;  // HIGH: bool(army): the army's unit (+0xEC) has army_owner_link::RETREAT_STATE > 0. The refusal TOGGLE_RAID_RETREATING follows its call in FUN_06341bc0. It was 0x05abe070, which says the army still GATHERS (army_obj::GATHERING_COUNT != 0): 8 of 8 armies it marked had the save's gathering_groups, and none was retreating
+    constexpr uintptr_t ARMY_IN_COMBAT             = 0x05ac2dd0;  // MEDIUM (cited, not read again): InCombat check, 67B
     constexpr uintptr_t ARMY_GET_OWNER_CHAR_ID     = 0x05ac2e20;  // HIGH: GetOwnerCharID, 68B
     constexpr uintptr_t ARMY_GET_COMMANDER         = 0x05ac4cc0;  // MISNOMER: returns the army's LOCATION province (see ARMY_GET_LOCATION), not a commander. 66B
-    constexpr uintptr_t ARMY_ENUM_SUB              = 0x05f61870;  // HIGH: fn(GAME_STATE_ROOT) → sub-object with army ID array
+    constexpr uintptr_t ARMY_ENUM_SUB              = 0x05f61870;  // MEDIUM (cited, not read again): fn(GAME_STATE_ROOT) → sub-object with army ID array
     constexpr uintptr_t ARMY_CHECK_ENEMIES_NEARBY  = 0x065d55a0;  // HIGH: check enemies nearby, 317B
     // RE (this session): FUN_0634e600 is NOT a mobilizer — it is a read-only
     // UI-availability boolean predicate (raise-button enable). Args:
@@ -1864,21 +1866,21 @@ namespace funcs {
     // GameCommandDispatch (AI flags 7, UI 0xe), base dtor.
     constexpr uintptr_t DISBAND_ARMY_CMD_CTOR      = 0x065890a0;  // HIGH: ctor(cmd, u32 src, u32 army_id FULL 32-bit), 52B (4 callers decompiled)
     constexpr uintptr_t DISBAND_ARMY_CMD_CANEXEC   = 0x065891a0;  // HIGH: helper vt[7] bool(cmd, std::string* reason_or_0) = ArmyDisbandCore(+0x20, +0x24, reason); the AI passes a std::string (FUN_04e53060)
-    constexpr uintptr_t DISBAND_ARMY_CMD_EXECUTE   = 0x06589140;  // HIGH: secondary vt[1] void(cmd+0x18): ArmyDB[+0xc] -> FUN_05bce080(FUN_0605a5b0(GSR), army); no checks of its own
+    constexpr uintptr_t DISBAND_ARMY_CMD_EXECUTE   = 0x06589140;  // HIGH: secondary vt[1] void(cmd+0x18): ArmyDB[+0xc] -> FUN_05bce080(FUN_0605a5b0(GSR), army); no checks of its own. Primary vt[19] 0x065890e0(cmd) is the same body
     // CDestroyMAARegimentCommand (typeinfo name 26CDestroyMAARegimentCommand; vtables 0x0bc4b308 /
     // +0x18 0x0bc4b3b8, from the ctor's two lea stores, objdump of the binary md5 09ba163b...). The game's AI builds it
     // with src 2 like the army disband (image 0x04dfa625: ctor(cmd, 2, regiment+0x10), CanExecute(cmd, 0)). Built,
     // not proven live: re/findings/re_maa_disband.md.
     constexpr uintptr_t DESTROY_MAA_CMD_CTOR       = 0x06591740;  // HIGH: ctor(cmd, u32 src, u32 regiment FULL id): +0x20 src, +0x24 regiment (decompile + the AI call site)
     constexpr uintptr_t DESTROY_MAA_CMD_CANEXEC    = 0x06591830;  // HIGH: primary vt[7] bool(cmd, std::string* reason_or_0): regiment in REGIMENT_DB, its owner valid for src, not in combat (MAA_TT_REGIMENT_IN_COMBAT)
-    constexpr uintptr_t DESTROY_MAA_CMD_EXECUTE    = 0x06591820;  // HIGH: secondary vt[1] void(cmd+0x18) -> 0x06591780(cmd): FUN_06264fc0(regiment), then the regiment manager's destroy (FUN_05bcdb80)
+    constexpr uintptr_t DESTROY_MAA_CMD_EXECUTE    = 0x06591820;  // HIGH: secondary vt[1] void(cmd+0x18) -> 0x06591780(cmd), which is primary vt[19]: FUN_06264fc0(regiment), then the regiment manager's destroy (FUN_05bcdb80)
     // CMoveUnitCommand (struct 0x168: clone FUN_0669c640 allocates _Znwm(0x168); the AI's frame
     // FUN_04e53060 holds it in 0x168 bytes before its path buffer).
     constexpr uintptr_t MOVE_UNIT_CMD_CTOR         = 0x065882f0;  // HIGH: ctor(cmd, u32 src, u32 unit_id FULL, const Path* path {data+0, count+0xc, cost+0x128}, u32 mode, u32 keep_flag); 7 callers, AI passes keep_flag 1
     constexpr uintptr_t MOVE_UNIT_CMD_CANEXEC      = 0x06588660;  // HIGH: helper vt[7] bool(cmd, unused): path count +0x44 != 0 -> FUN_066887a0 (path form), else FUN_066886d0 (plain form: src gate, mode != 3, unit orderable, 0 < province < count)
     constexpr uintptr_t MOVE_UNIT_CMD_EXECUTE      = 0x06588440;  // HIGH: Execute body void(cmd) (the secondary vt[1] thunk 0x06588650 adds -0x18); plain form -> FUN_06683b90(unit, province[+0x28], mode==1, +0x30) which pathfinds
     constexpr uintptr_t MOVE_UNIT_CMD_DTOR         = 0x0659c580;  // HIGH: helper vt[0] complete (non-deleting) dtor: frees the path vector via its allocator (+0x48), then the base dtor
-    constexpr uintptr_t UNIT_MOVE_MODE             = 0x06588fd0;  // HIGH: u8 (unit, CProvince* target, int ai) -> the command's mode; 3 = cannot be ordered there. The AI calls it with ai=1 (FUN_04e53060)
+    constexpr uintptr_t UNIT_MOVE_MODE             = 0x06588fd0;  // MEDIUM (cited, not read again): u8 (unit, CProvince* target, int ai) -> the command's mode; 3 = cannot be ordered there. The AI calls it with ai=1 (FUN_04e53060)
     // CToggleRaidingCommand (re/findings/re_raid_toggle.md): the army window's
     // START_RAIDING / END_RAIDING button, one army. Vtables from the ELF's R_X86_64_RELATIVE
     // relocations (file VAs: typeinfo 0x0bc4c818, helper 0x0bc4bde8, secondary 0x0bc4be98; the same reader
@@ -1887,7 +1889,7 @@ namespace funcs {
     // button's tooltip / enable). Struct 0x30 (clone FUN_0669de00 _Znwm(0x30)).
     constexpr uintptr_t TOGGLE_RAIDING_CMD_CTOR    = 0x06596720;  // HIGH: ctor(cmd, u32 src, u32 char id, u32 army id FULL) (decompile; 5 UI callers)
     constexpr uintptr_t TOGGLE_RAIDING_CMD_CANEXEC = 0x06596830;  // HIGH: helper vt[7] bool(cmd, std::string* reason_or_0): char alive, COMMAND_SOURCE_GATE(char, src), army by +0x28, then FN_TOGGLE_RAID_IS_VALID(mgr, army, reason)
-    constexpr uintptr_t TOGGLE_RAIDING_CMD_EXECUTE = 0x065967d0;  // HIGH: secondary vt[1] void(cmd+0x18): army by (this+0x10) -> FUN_063427b0(raid mgr, army): raiding -> stop (FUN_05bc8d10), else start (FUN_05bc8d30(army,1), FUN_05bc8bc0)
+    constexpr uintptr_t TOGGLE_RAIDING_CMD_EXECUTE = 0x065967d0;  // HIGH: secondary vt[1] void(cmd+0x18): army by (this+0x10) -> FUN_063427b0(raid mgr, army): raiding -> stop (FUN_05bc8d10), else start (FUN_05bc8d30(army,1), FUN_05bc8bc0). Primary vt[19] 0x06596770(cmd) is the same body
     constexpr uintptr_t COMMAND_SOURCE_GATE        = 0x05eddd20;  // HIGH: bool(char, src): 1 -> player check, 2 -> AI controller exists, 3 -> true, else false (re_military_levers.md §3)
     constexpr uintptr_t ARMY_GET_LOCATION          = 0x05ac4cc0;  // HIGH: CProvince*(army) = *(owner_link + 0x18) or the null scope (FUN_05bc4cc0 -> FUN_06682250). SAME ADDRESS as ARMY_GET_COMMANDER above, which is a misnomer
     // The AI's own army order sites (Q3; nothing calls these by address):
@@ -1929,7 +1931,7 @@ namespace funcs {
     // From CSetCouncilTaskEffect::Execute call site: council = FUN_05b67e70(realm/gamestate)
     // (auto-position) or position-resolved via FUN_04ef23d0; task_type_id = taskobj+0x18;
     // councillor_handle = packed char ref via FUN_081f11a0. (2nd SetCouncilTask exists @ raw 0x677df20.)
-    // RESOLVED: SET_COUNCIL_TASK @ 0x05ab5b00 is NOT a setter — it is an
+    // COUNCIL_TASK_IS_AVAILABLE @ 0x05ab5b00 is NOT a setter — it is an
     // availability CHECK: bool(council*, task_id, councillor_handle) doing std::find
     // over the councillor's allowed-task list (no store). The real mutator is
     // FUN_0687dde0 (raw 0x577df20) which builds a descriptor internally, or the
@@ -1953,8 +1955,8 @@ namespace funcs {
     //   valid = FUN_05cb80e0(tasktype, scope_buf, 0);
     // where target_scope = BUILD_TARGET_SCOPE(&{i16 8; u32 PROVINCE id of the county}) (was county_title_id).
     // scope_buf layout: +0=*(pos+0x38) +4=*(pos+0x3c) +8=packed title handle +0x18=0.
-    constexpr uintptr_t TASKTYPE_TARGET_DISC       = 0x38;        // int32 on CCouncilTaskType
-    constexpr uintptr_t COUNCIL_TASK_TARGET_VALIDATE = 0x05bb80e0;// FUN_05cb80e0(tasktype,scope_buf,0)->bool (VA 0x5cb80e0-0x100000)
+    constexpr uintptr_t TASKTYPE_TARGET_DISC       = 0x38;  // MEDIUM (cited, not read again): int32 on CCouncilTaskType
+    constexpr uintptr_t COUNCIL_TASK_TARGET_VALIDATE = 0x05bb80e0;  // MEDIUM (cited, not read again): FUN_05cb80e0(tasktype,scope_buf,0)->bool (VA 0x5cb80e0-0x100000)
     // The council-task engine around the oracle.
     // All HIGH by decompile (image VA = value + 0x100000); renames queued in
     //
@@ -1985,10 +1987,11 @@ namespace funcs {
     constexpr uintptr_t PROVINCE_CACHE_AT            = 0x0622cc20; // FUN_0632cc20(cache, id): 0<id<*(+0x34) ? (*(+0x28))[id] : NO_TARGET_SCOPE
     constexpr uintptr_t CHARACTER_FATHER_ID          = 0x06662f00; // FUN_06762f00(char) = *(*(char+0x1a0)+4) (CFatherLink's resolve)
     constexpr uintptr_t CHARACTER_MOTHER_ID          = 0x06662f20; // FUN_06762f20(char) = **(char+0x1a0)     (CMotherLink's resolve)
-    constexpr uintptr_t COUNCIL_TASK_SCOPE_PREP    = 0x05b84350;  // FUN_05c84350(out32,ctxB,ctxA,target_scope) builds eval scope (VA 0x5c84350-0x100000)
-    constexpr uintptr_t COUNCIL_POS_CTX_A          = 0x38;        // u32 on position instance → scope_buf[0]
-    constexpr uintptr_t COUNCIL_POS_CTX_B          = 0x3c;        // u32 on position instance → scope_buf[1] (via FUN_05cc86b0)
-    constexpr uintptr_t SET_COUNCIL_TASK           = 0x05ab5b00;  // HIGH: task-AVAILABILITY check (not a setter) — corrected
+    constexpr uintptr_t COUNCIL_TASK_SCOPE_PREP_CHAR = 0x05b843c0;  // HIGH: void(out32, u32 ctxB, u32 ctxA, u32 character id): the same with a character as target (type tag 4), objdump; both callers (0x03ef39fb in the player's order for a court task, 0x04374723) hand it title_obj::HOLDER_CHAR_ID of a title
+    constexpr uintptr_t COUNCIL_TASK_SCOPE_PREP    = 0x05b84350;  // MEDIUM (cited, not read again): FUN_05c84350(out32,ctxB,ctxA,target_scope) builds eval scope (VA 0x5c84350-0x100000)
+    constexpr uintptr_t COUNCIL_POS_CTX_A          = 0x38;  // HIGH: u32 on position instance → scope_buf[0]; HasFreeCouncilSlot and the list Councillor resolve it in the character database; 45 seats of 8 rulers in a running game
+    constexpr uintptr_t COUNCIL_POS_CTX_B          = 0x3c;  // HIGH: u32 on position instance → scope_buf[1] (via FUN_05cc86b0); IsCouncillorFor and CanFirePosition compare it with the ruler; 45 seats of 8 rulers in a running game
+    constexpr uintptr_t COUNCIL_TASK_IS_AVAILABLE = 0x05ab5b00;  // HIGH: asks whether a council task is available and sets nothing; only the hook that is not installed names it
     constexpr uintptr_t GET_COUNCIL_DATA           = 0x0667bdf0;  // HIGH: GetCouncilInstance(ruler) → *(realm_data+0x4E8) — verified
     constexpr uintptr_t COUNCIL_TASK_EXECUTE       = 0x04df21f0;  // HIGH: CSetCouncilTaskEffect::Execute, 446B
 
@@ -2053,7 +2056,7 @@ namespace funcs {
     constexpr uintptr_t CONSTRUCTION_START_NORMAL  = 0x0601d9b0;  // HIGH: FUN_0611d9b0(slot,building,slot_idx,-1)→FUN_0611da40 normal starter
     constexpr uintptr_t CONSTRUCTION_ADVANCE       = 0x0601e610;  // HIGH: FUN_0611e610(slot_container, 1) — advance/place after start
     constexpr uintptr_t CONSTRUCTION_START_DUCHY   = 0x060201e0;  // HIGH: FUN_061201e0(slot,building) duchy-capital (VA 0x61201e0 - 0x100000)
-    constexpr size_t    BUILDING_CATEGORY_OFF      = 0x1cb58;     // int on CBuildingType: 0=normal (a slot), 1=duchy-capital, 2=special, 3=great building (the validity checks GREAT_BUILDING_RUINED for 3)
+    constexpr size_t    BUILDING_CATEGORY_OFF      = 0x1cb58;  // HIGH: int on CBuildingType: 0=normal (a slot), 1=duchy-capital, 2=special, 3=great building (the validity checks GREAT_BUILDING_RUINED for 3); the free-slot triggers FreeBuildingSlots and HasFreeBuildingSlot read it
 
     constexpr uintptr_t ADD_CONSTRUCTION_CTOR      = 0x06033610;  // HIGH: FUN_06133610 CAddConstructionCommand ctor(cmd,actor,loc,slot,bt_ref)
     constexpr uintptr_t ADD_CONSTRUCTION_VALIDITY  = 0x06033800;  // HIGH: FUN_06133800(cmd, std::string* why) can-build check (safe, no mutation)
@@ -2077,11 +2080,11 @@ namespace funcs {
     // HOLDING_VIEW_ALREADY_HAS_PRIMARY, HOLDING_VIEW_MISSING_PRIMARY,
     // HAS_BUILDING_TYPE, ALREADY_CONSTRUCTING, GREAT_BUILDING_RUINED.
     constexpr uintptr_t ADD_CONSTRUCTION_EXECUTE   = 0x06033660;  // HIGH: FUN_06133660(cmd) start + pay (decompile)
-    constexpr uintptr_t CONSTRUCTION_SPEED_REFRESH = 0x0601e590;  // HIGH: FUN_0611e590(province+0x1F8): SPEED = FUN_06332640(province, 100000, ...) when a building is under construction (decompile; building_slots::CONSTRUCTING_SPEED)
-    constexpr uintptr_t BUILDING_COST_COMPUTE      = 0x062323e0;  // HIGH: FUN_063323e0(int64 out[10], province, cost_table, scale, 0,0,0); out[0] gold, [1] prestige, [2] piety, fixed /100000 (decompile)
-    constexpr size_t    BUILDING_COST_TABLE_OFF    = 0x1bfa0;     // HIGH: CBuildingType, the cost script values (gold, prestige, piety)
-    constexpr size_t    BUILDING_COST_SCALE_OFF    = 0x1bf98;     // HIGH: CBuildingType, ptr passed as the cost's 4th argument (FUN_06a3f730)
-    constexpr size_t    BUILDING_PREV_LEVEL_OFF    = 0x1bf88;     // HIGH: CBuildingType*, the level this one upgrades (validity's slot rule; dump: castle_02 -> castle_01)
+    constexpr uintptr_t CONSTRUCTION_SPEED_REFRESH = 0x0601e590;  // MEDIUM (cited, not read again): FUN_0611e590(province+0x1F8): SPEED = FUN_06332640(province, 100000, ...) when a building is under construction (decompile; building_slots::CONSTRUCTING_SPEED)
+    constexpr uintptr_t BUILDING_COST_COMPUTE      = 0x062323e0;  // MEDIUM (cited, not read again): FUN_063323e0(int64 out[10], province, cost_table, scale, 0,0,0); out[0] gold, [1] prestige, [2] piety, fixed /100000 (decompile)
+    constexpr size_t    BUILDING_COST_TABLE_OFF    = 0x1bfa0;  // MEDIUM (cited, not read again): CBuildingType, the cost script values (gold, prestige, piety)
+    constexpr size_t    BUILDING_COST_SCALE_OFF    = 0x1bf98;  // MEDIUM (cited, not read again): CBuildingType, ptr passed as the cost's 4th argument (FUN_06a3f730)
+    constexpr size_t    BUILDING_PREV_LEVEL_OFF    = 0x1bf88;  // MEDIUM (cited, not read again): CBuildingType*, the level this one upgrades (validity's slot rule; dump: castle_02 -> castle_01)
     // build_gate — the REAL buildability conjunction (player-gated wrapper FUN_05c7f110
     // tail-calls FUN_05c7fe70 which bit-43-gates AI actors). BUILDING_OWNERSHIP_CHECK
     // (FUN_05c7ea00) has a ctx-free success return (LAB_05c7efe9→1) and is the AI-safe owner/
@@ -2100,7 +2103,7 @@ namespace funcs {
 
     constexpr uintptr_t CHANGE_COUNCIL_TASK        = 0x03ef3a70;  // HIGH: FUN_03ff3a70 — single-call council-task setter (ruler,pos,tasktype,target)
     constexpr uintptr_t COUNCIL_POSITION_RESOLVE   = 0x067d2b20;  // HIGH: FUN_067e2b20(ruler,postype_ref,0)→position id (ruler+0x1b8 council)
-    constexpr uintptr_t BUILD_TARGET_SCOPE         = 0x05e63380;  // HIGH: FUN_05f63380(&{i16 type@0; u32 id@+8})->scope obj; type 8 returns the PROVINCE cache entry `id` (FUN_06061760/FUN_0632cc20: *(gs+0xA0)+0x118 = province_cache), any other type NO_TARGET_SCOPE. CORRECTED: "type 8 = title" was wrong; a county is passed as one of its provinces (re_fabricate_claim.md §2)
+    constexpr uintptr_t BUILD_TARGET_SCOPE         = 0x05e63380;  // MEDIUM (cited, not read again): FUN_05f63380(&{i16 type@0; u32 id@+8})->scope obj; type 8 returns the PROVINCE cache entry `id` (FUN_06061760/FUN_0632cc20: *(gs+0xA0)+0x118 = province_cache), any other type NO_TARGET_SCOPE. CORRECTED: "type 8 = title" was wrong; a county is passed as one of its provinces (re_fabricate_claim.md §2)
     constexpr uintptr_t COUNCIL_TASK_CMD_BUILD     = 0x05c83370;  // HIGH: FUN_05c83370 CChangeCouncilTaskCommand ctor (called by CHANGE_COUNCIL_TASK)
     // ── DIRECT-APPLY path — bypasses the player command queue ──
     // The council-task command's vtable Execute slot (vt[7] = FUN_05c83430,
@@ -2118,7 +2121,7 @@ namespace funcs {
     // param_2 (context) = a libstdc++ std::string for the rejection reason (init empty).
     // This is the AI/effect-equivalent store — NOT the player-gated queue path, so
     // it APPLIES for AI rulers in an observer game (the gate-byte dispatch did not).
-    constexpr uintptr_t COUNCIL_TASK_CMD_EXECUTE   = 0x05b83430;  // HIGH: FUN_05c83430 cmd Validate/CanAssign (VA 0x5c83430-0x100000); returns bool + reject std::string. NOT a store.
+    constexpr uintptr_t COUNCIL_TASK_CMD_IS_VALID = 0x05b83430;  // HIGH: slot 7 of the table of functions of CChangeCouncilTaskCommand, the validity check in every order; the bridge calls it as that
     // ── REAL STORE — the command's secondary-vtable apply slot path ──
     // The command's Execute (secondary vtable 0xbbcc2f0 slot 1 = FUN_05c83400)
     // calls FUN_05cc8660(mgr/*ignored*/, pos_id, scope, tasktype) →
@@ -2128,7 +2131,7 @@ namespace funcs {
     // NOT player-gated, NOT queued — applies synchronously to the position.
     // Call: FUN_05cc8660(nullptr, pos_id, &scope_buf, tasktype) after the Validate
     // (FUN_05c83430) passes. scope_buf = COUNCIL_TASK_SCOPE_PREP(buf, ctxB, ctxA, target).
-    constexpr uintptr_t COUNCIL_TASK_STORE         = 0x05bc8660;  // HIGH: FUN_05cc8660 (VA 0x5cc8660-0x100000) → FUN_05cc9970 store
+    constexpr uintptr_t COUNCIL_TASK_STORE         = 0x05bc8660;  // MEDIUM (cited, not read again): FUN_05cc8660 (VA 0x5cc8660-0x100000) → FUN_05cc9970 store
 
     // ── THE NATIVE COUNCIL-TASK AI PASS (re/findings/re_council_ai.md) ──
     // CAIManager::PostExecute (AI_MANAGER_POST_EXECUTE) -> FUN_04ded5f0 (bucket 3:
@@ -2159,7 +2162,7 @@ namespace funcs {
     // hook sits here (council_suppress_hook.cpp, council_pin.h): ruler id at
     // ruler+0x18, position id at pos+0x10 (COUNCIL_POS_KEY). Prologue: 6 pushes +
     // sub rsp,0xe8 (17 bytes, no RIP-relative). HIGH (decompile + caller + dump).
-    constexpr uintptr_t AI_COUNCIL_TASK_SELECT_FOR_POSITION = 0x04cc9fc0;  // HIGH: FUN_04dc9fc0 per-seat council-task AI selection (VA 0x4dc9fc0-0x100000)
+    constexpr uintptr_t AI_COUNCIL_TASK_SELECT_FOR_POSITION = 0x04cc9fc0;  // MEDIUM (cited, not read again): FUN_04dc9fc0 per-seat council-task AI selection (VA 0x4dc9fc0-0x100000)
 
     // ── COUNCIL APPOINT (seat/replace a councillor, fill a vacant seat) ──
     // re/findings/re_appoint_councillor.md. The WRITE TARGET and the
@@ -2170,10 +2173,8 @@ namespace funcs {
     // native paths — confirm the Execute via a PAUSED memory_probe of the vtable or a
     // fresh rodata-bearing core dump before wiring (see findings "Next step to finish").
     //
-    // CCouncilPosition holder/vacant — HIGH, runtime-validated by query_council
-    // (method=council_instance_walk). An appoint must make the engine write +0x30.
-    constexpr uintptr_t COUNCIL_POS_HOLDER_CHAR_ID = 0x30;  // HIGH: u32 seated councillor char id; 0xFFFFFF/0 = VACANT (query_council reads this)
-    constexpr uintptr_t COUNCIL_POS_SCOPE_CHAR_ID  = 0x38;  // HIGH: u32 char id used in task scope-prep (NOT the displayed holder; read by FUN_05c83430 / FUN_05c84420)
+    // Who sits there is globals::COUNCIL_POS_COUNCILLOR_ID (+0x38, `owner`). This place called +0x30 "seated
+    // councillor, HIGH": it is whom the ruler appointed last (active_council_task::LAST_APPOINTED_COUNCILLOR).
     //
     // CAssignCouncillorTypeEffect (RTTI rtti_classes.txt:16682; effect_subclasses.csv:154)
     // — the membership analog of CSetCouncilTaskEffect (whose ::Execute @ 0x04df21f0 is
@@ -2236,7 +2237,7 @@ namespace funcs {
     // the recompute. Wrap in fake-RNG-scope+watchdog (membership writers touch RNG).
     // (FUN_0674dbe0, previously mislabeled "recompute liege-walk", is actually an
     // RNG-scope getter — NOT the wedge. The wedge is FUN_068710e0.) MEDIUM — no write test.
-    constexpr uintptr_t SWAP_COUNCIL_RAW_LEAF  = 0x067b4d10;  // CORRECTED -0x100000 (was 0x068b4d10=IMAGE VA → resolved +0x310 into a logging fn → the crash). HIGH: FUN_068b4d10(council_inst_ptr, owner_char_ptr, u32 char_a_id, u32 char_b_id) — recompute-free 2-occupied seat swap (re_resolution_appoint.md)
+    constexpr uintptr_t SWAP_COUNCIL_RAW_LEAF  = 0x067b4d10;  // MEDIUM (cited, not read again): CORRECTED -0x100000 (was 0x068b4d10=IMAGE VA → resolved +0x310 into a logging fn → the crash). HIGH: FUN_068b4d10(council_inst_ptr, owner_char_ptr, u32 char_a_id, u32 char_b_id) — recompute-free 2-occupied seat swap (re_resolution_appoint.md)
     constexpr uintptr_t COUNCIL_AI_RECOMPUTE   = 0x067710e0;  // CORRECTED -0x100000 (was 0x068710e0=image VA): FUN_068710e0 enqueues a next-tick council recompute (array append under mutex) — NOT a hang, but not needed for the raw-leaf path
     constexpr size_t    SWAP_COUNCIL_CMD_OWNER   = 0x20;  // u32 ruler/owner char id
     constexpr size_t    SWAP_COUNCIL_CMD_CHAR_A  = 0x24;  // u32 swap char id A
@@ -2321,19 +2322,29 @@ namespace funcs {
     // CSetRealmCapitalCommand layout (built by SET_REALM_CAPITAL_CMD_BUILD):
     //   +0x00 primary vtable (gh-VA 0xbd98a28); +0x18 secondary vtable (gh-VA 0xbd98ad8)
     //   +0x20 byte flag (1 = use FUN_06120400 alt path; 0 = relocate via CAPITAL_RELOCATE)
-    //   +0x24 uint32 actor character id;  +0x28 uint32 target COUNTY landed-title id
+    //   +0x24 uint32 actor character id;  +0x28 uint32 the new capital: the county's capital BARONY's title id (0x0611fe70: tier == 1 is a barony; a county is refused without a word)
     // Command primary-vtable slots (read from the 1097 dump, RELRO populated):
     //   slot[1] +0x08 = dtor/free; slot[7] +0x38 = Execute (CAPITAL_CMD_EXECUTE);
     //   slot[9] +0x48 = clone-into-refcounted-ptr (used by AI handler before dispatch).
-    constexpr uintptr_t SET_REALM_CAPITAL_CMD_BUILD = 0x066cc3c0;  // HIGH: FUN_067cc3c0(cmd_buf, char_id, county_title_id) ctor
+    constexpr uintptr_t SET_REALM_CAPITAL_CMD_BUILD = 0x066cc3c0;  // MEDIUM (cited, not read again): FUN_067cc3c0(cmd_buf, char_id, county_title_id) ctor
+    // CORRECTION (re_asked_as_played.md section 5; objdump, three witnesses): slot 7 is CanExecute in every
+    // command class (as in CAddLawCommand), and 0x066cc4c0 is this class's: with the ctor's flag 1 it tail-calls
+    // 0x06120400 (CANT_SET_REALM_CAPITAL_MOVED), with 0 CAPITAL_RELOCATE. Neither writes: CAPITAL_RELOCATE's body is
+    // refusal texts only (..._IN_WAR, _WHILE_TRAVELING, GOVERNMENT_TYPE_PREVENTS_...). The write is the helper
+    // vtable's slot 1 (0x066cc460) = SET_REALM_CAPITAL_CMD_EXECUTE. The two names below are kept for their readers.
+    constexpr uintptr_t SET_REALM_CAPITAL_CMD_CANEXEC = 0x066cc4c0;  // MEDIUM (cited, not read again): vt[7] bool(cmd, std::string* reason_or_0)
+    // The CanExecute drops its second argument (it zeroes edx before both tail calls), so its no has no words: the
+    // window calls the check itself for them.
+    constexpr uintptr_t SET_REALM_CAPITAL_CHECK = 0x06120400;  // MEDIUM (cited, not read again): bool(char*, barony title*, std::string* reason_or_0), objdump
+    constexpr uintptr_t SET_REALM_CAPITAL_CMD_EXECUTE = 0x066cc400;  // MEDIUM (cited, not read again): Execute(cmd), primary this: 0x0666d6e0(char, title id, flag), then 0x063a0780(char)
     constexpr uintptr_t CAPITAL_CMD_EXECUTE         = 0x066cc4c0;  // HIGH: command Execute (vtable+0x38): reads cmd+0x24/+0x28, calls CAPITAL_RELOCATE
     constexpr uintptr_t CAPITAL_CMD_CLONE_REFPTR    = 0x066da8a0;  // HIGH: command vtable+0x48: heap-clone 0x30B refcounted copy for dispatch
-    constexpr uintptr_t CAPITAL_RELOCATE            = 0x061206b0;  // HIGH: FUN_062206b0(char*, county_title*, err_ctx) — capital relocate apply (err_ctx=0 = AI/no-reason path)
-    constexpr uintptr_t CAPITAL_VALIDATE_APPLY      = 0x0611fe70;  // HIGH: FUN_0621fe70(char*, county_title*, mode, err_ctx) — county-tier + capital-barony validate; returns bool
+    constexpr uintptr_t CAPITAL_RELOCATE            = 0x061206b0;  // MEDIUM (cited, not read again): FUN_062206b0(char*, county_title*, err_ctx) — capital relocate apply (err_ctx=0 = AI/no-reason path)
+    constexpr uintptr_t CAPITAL_VALIDATE_APPLY      = 0x0611fe70;  // MEDIUM (cited, not read again): FUN_0621fe70(char*, county_title*, mode, err_ctx) — county-tier + capital-barony validate; returns bool
     constexpr uintptr_t CJOMINI_COMMAND_BASE_CTOR   = 0x0755b630;  // HIGH: CJominiCommandBase::ctor(cmd, 0)
     // ADR 0001 P6: names for addresses the bridge spelled as bare literals, so a
     // port's header can say where (or that) they are; values unchanged.
-    constexpr uintptr_t CJOMINI_COMMAND_BASE_DTOR   = CREATE_MAA_CMD_BASE_DTOR;  // HIGH: the one base dtor every bridge-built command calls (action_handlers.cpp x3, intent_dispatch.cpp)
+    constexpr uintptr_t CJOMINI_COMMAND_BASE_DTOR   = CREATE_MAA_CMD_BASE_DTOR;  // MEDIUM (cited, not read again): the one base dtor every bridge-built command calls (action_handlers.cpp x3, intent_dispatch.cpp)
     constexpr uintptr_t SELECT_EVENT_OPTION_CMD_VTABLE  = 0x0bb13b60;  // MEDIUM: CSelectEventOptionCommand primary vtable (Phase 24 decompile; event_handler.cpp select_event_option)
     constexpr uintptr_t SELECT_EVENT_OPTION_CMD_VTABLE2 = 0x0bb13c10;  // MEDIUM: its helper (+0x18) vtable, same source
     constexpr uintptr_t SEND_INTERACTION_CMD_VTABLE  = 0x0bb73e38;  // HIGH (typeinfo at vtable-8 names "32CSendCharacterInteractionCommand"; stored by the ctor BuildSendCmdFromBuf and the clone FUN_0619c2e0; was MEDIUM): CSendCharacterInteractionCommand vtable (lea in ctor 0x609b410); runtime discovery may override (ai_eval_hook.cpp)
@@ -2341,7 +2352,7 @@ namespace funcs {
     // GAME_COMMAND_DISPATCH already defined above (0x07560390); g_CommandDispatchManager = globals::COMMAND_DISPATCH_MGR (0x0c59dd68)
 
     // Vitals
-    constexpr uintptr_t GET_AGE                    = 0x06670d30;  // HIGH: GetAge(char) -> int16, age in years (confirmed)
+    constexpr uintptr_t GET_AGE                    = 0x06670d30;  // MEDIUM (cited, not read again): GetAge(char) -> int16, age in years (confirmed)
     constexpr uintptr_t IS_ADULT                   = 0x0664ddc0;  // HIGH: IsAdult(char) -> bool (confirmed)
     constexpr uintptr_t GET_STRESS                 = 0x0664b790;  // HIGH: 22B, reads core+0x2F8 (corrected from 0x0664b790)
     constexpr uintptr_t ADD_STRESS                 = 0x06679080;  // HIGH: 1032B, (char, delta, apply_mods) (corrected from 0x06679080)
@@ -2360,7 +2371,7 @@ namespace funcs {
     constexpr uintptr_t HAS_PERK                   = 0x066f6320;  // HIGH: UI getter
 
     // Scheme Manager
-    constexpr uintptr_t GET_SCHEME_MANAGER         = 0x05f5a230;  // HIGH: 13B, (game_state) -> scheme_mgr
+    constexpr uintptr_t GET_SCHEME_MANAGER         = 0x05f5a230;  // MEDIUM (cited, not read again): 13B, (game_state) -> scheme_mgr
     constexpr uintptr_t SCHEME_KNOW_ALL            = 0x062a9000;  // HIGH: 11B, sets mgr+0x2578
     constexpr uintptr_t SCHEME_END_ALL             = 0x062a9010;  // HIGH: 11B, sets mgr+0x257c
     // (do_dispatch_scheme_intent / execute_scheme_intent): the start-a-scheme
@@ -2388,10 +2399,10 @@ namespace funcs {
     // manager index lists, runs INVALIDATE_SCHEME teardown + owner/target notify, memsets
     // the scheme over TOTAL_SIZE(0x1F0) and frees the refdb slot. Inverse of
     // CREATE_ACTIVE_SCHEME. Wired by execute_scheme_cancel_intent (gated: actor==OWNER_ID).
-    constexpr uintptr_t REMOVE_ACTIVE_SCHEME       = 0x062a6e30;  // HIGH: 671B, removes from manager, frees slot
+    constexpr uintptr_t REMOVE_ACTIVE_SCHEME       = 0x062a6e30;  // MEDIUM (cited, not read again): 671B, removes from manager, frees slot
     constexpr uintptr_t PROCESS_SCHEME_TICK        = 0x062a70f0;  // HIGH: 1107B, handles know/end schemes, expiry
     constexpr uintptr_t UPDATE_SCHEME_PROGRESS     = 0x062a75a0;  // HIGH: 931B, daily progress tick
-    constexpr uintptr_t VALIDATE_SCHEME_TARGET     = 0x062a86e0;  // HIGH: 291B, switch on target_type
+    constexpr uintptr_t VALIDATE_SCHEME_TARGET     = 0x062a86e0;  // MEDIUM (cited, not read again): 291B, switch on target_type
     constexpr uintptr_t SCHEME_REFDB_LOOKUP        = 0x03784840;  // HIGH: 58B, cleanest RefDB accessor
     constexpr uintptr_t SCHEME_TYPE_NAME_ACCESSOR  = 0x05bb16e0;  // HIGH: 152B, CSchemeType name from "game_scheme_type_struct"
     // Per re/findings/re_schemes.md §2: the engine's own
@@ -2414,12 +2425,25 @@ namespace funcs {
     // vt[3] wants_text() -> bool [false skips the description build]. Read from
     // CAndTrigger's evaluate-with-sink (vt slot 0x50, FUN_0762b310) and the leaf
     // FUN_052d0790. HIGH: decompile of the function, its trigger wrapper and both users.
-    constexpr uintptr_t CAN_START_SCHEME           = 0x06bb5bd0;  // HIGH: 1771B, FUN_06cb5bd0
+    constexpr uintptr_t CAN_START_SCHEME           = 0x06bb5bd0;  // MEDIUM (cited, not read again): 1771B, FUN_06cb5bd0
+    // What the window of an interaction that starts a scheme shows (CInteractionSchemeInfo, built by 0x0474f990; its
+    // getters bound by name to the script functions of gui/interaction_templates.gui). Read in the binary (objdump):
+    // re/findings/re_schemes.md section 7. All take the scheme's type, its owner and its target, no running scheme, and
+    // write nothing; none of them reaches the engine's question who is a human player (0x06784eb0) in five calls' depth.
+    constexpr uintptr_t SCHEME_HAS_ROOM            = 0x062c9920;  // MEDIUM (cited, not read again): bool(CSchemeType*, owner): one more of it ends none. IsReplace (0x0474f8b0) is its opposite; the effect start_scheme (0x051ba962) asks the same
+    constexpr uintptr_t SCHEME_TO_REPLACE          = 0x062cae40;  // MEDIUM (cited, not read again): u32 scheme ref(CSchemeType*, owner), 0xFFFFFFFF = none. GetReplacedScheme (0x0474f900), and what start_scheme ends (0x051ba975)
+    constexpr uintptr_t SCHEME_DEFENDER            = 0x062c82b0;  // MEDIUM (cited, not read again): CCharacter*(target, owner): whose resistance counts
+    constexpr uintptr_t SCHEME_RESISTANCE_DAYS     = 0x062c84d0;  // MEDIUM (cited, not read again): int64 fp(parts*, ctx, bool(*)(ctx, char*), breakdown or 0); 0 when the type has uses_resistance = no. The window passes a function that says no (0x04750230)
+    constexpr uintptr_t SCHEME_PHASE_DAYS          = 0x062cb6d0;  // MEDIUM (cited, not read again): int(owner, SSchemeTarget*, CSchemeType*, int64 resistance, breakdown or 0): base_progress_goal + (skill, modifiers, resistance) / 100000, at least SCHEME_PHASE_DURATION_MINIMUM. GetSchemePhaseLengthDays (0x0474f470) reads it stored at +0x58
+    // What the window prints of those days (gui function GetGameTimeDurationDays, 0x03917170, which passes 1): one unit, rounded.
+    // Below DURATION_SHOW_MONTHS_THRESHOLD days the days; else calendar months to the date 15 days later; from
+    // DURATION_SHOW_YEARS_THRESHOLD months on, years.
+    constexpr uintptr_t DURATION_DAYS_TEXT         = 0x0648e200;  // MEDIUM (cited, not read again): void(std::string* built in place, int days, bool with "#V ...#!")
     // The value behind the script trigger scheme_success_chance (CSchemeSuccessTrigger
     // vt slot 0x108, FUN_052d1650, calls it): int64 fixed-point /100000. For a scheme
     // no player is party to: min(scheme+0x120 + scheme+0x1D0, scheme+0x1E0); otherwise
     // recomputed (FUN_063aa2f0). HIGH: decompile x2.
-    constexpr uintptr_t SCHEME_GET_SUCCESS_CHANCE  = 0x062aa260;  // HIGH: 140B, FUN_063aa260
+    constexpr uintptr_t SCHEME_GET_SUCCESS_CHANCE  = 0x062aa260;  // MEDIUM (cited, not read again): 140B, FUN_063aa260
 
     // Scheme success probability
     constexpr uintptr_t SCHEME_COMPUTE_SUCCESS_TRIPLE  = 0x062c64d0;  // HIGH: inner (base,growth,max) formula, 5210B
@@ -2462,7 +2486,13 @@ namespace funcs {
     // Reads c+0x1a8 (REALM_DATA); validity-checks focus via focus_obj vtable+0x38; then
     // FOCUS_SETTER_CORE(realm_data, focus_obj, c) allocs CActiveFocus at realm_data+0x280.
     // focus_obj = a CFocus* from FOCUS_DB (game_db: entries+0x88, count+0x90; match db_object::NAME_KEY).
-    constexpr uintptr_t SET_FOCUS_APPLY            = 0x066f53a0;  // HIGH: SET_FOCUS_APPLY(char*, focus_obj*) — 2-arg, resolved
+    constexpr uintptr_t SET_FOCUS_APPLY            = 0x066f53a0;  // MEDIUM (cited, not read again): SET_FOCUS_APPLY(char*, focus_obj*) — 2-arg, resolved
+    // CSetCharacterFocusCommand, the lifestyle and education windows' own order (RTTI vtable 0x0bc981e0,
+    // slot 7 = CanExecute; objdump of all three bodies; re_asked_as_played.md section 5). +0x20 whose focus,
+    // +0x28 CFocus*, +0x30 who sets it.
+    constexpr uintptr_t SET_FOCUS_CMD_CTOR         = 0x066c9960;  // MEDIUM (cited, not read again): ctor(cmd, u32 whose FULL id, CFocus*, u32 setter FULL id)
+    constexpr uintptr_t SET_FOCUS_CMD_CANEXEC      = 0x066c9a90;  // MEDIUM (cited, not read again): vt[7] bool(cmd, std::string* reason_or_0): both alive, not the focus he has, may the setter (himself; for a child his guardian, liege, ...), FOCUS_MAX_CHANGES, FOCUS_COOLDOWN_DATE, the focus' own triggers
+    constexpr uintptr_t SET_FOCUS_CMD_EXECUTE      = 0x066c99b0;  // MEDIUM (cited, not read again): Execute(cmd), primary this: SET_FOCUS_APPLY(char, focus) and the local player's notice
 
     // Development pipeline functions
     constexpr uintptr_t DEV_MONTHLY_TICK           = 0x040fda70;  // HIGH: monthly dev tick — iterates all counties, calc + apply
@@ -2497,7 +2527,7 @@ namespace funcs {
 
     // CB validation pipeline
     constexpr uintptr_t CB_PREFILTER               = 0x06cceb70;  // HIGH: fast 3-trigger CB precheck
-    constexpr uintptr_t CB_VALIDITY_CHECK          = 0x06cce6d0;  // HIGH: full CB validity wrapper (GetValidCBOptions)
+    constexpr uintptr_t CB_VALIDITY_CHECK          = 0x06cce6d0;  // MEDIUM (cited, not read again): full CB validity wrapper (GetValidCBOptions)
     constexpr uintptr_t CB_VALIDITY_CORE           = 0x06cce220;  // HIGH: core CB validity evaluator
     constexpr uintptr_t TRIGGER_EVAL               = 0x0665a030;  // HIGH: universal scripted trigger evaluator
 
@@ -2581,7 +2611,6 @@ namespace funcs {
     // Three of these sat 0x1000000 low (the image VA had none of them as a function entry; the
     // Ghidra server's func_at at header+0x100000 named the corrected address is_entry with the decompiled
     // body below). Corrected HIGH (decompile, re/findings/re_truce_relation_slot.md); no code read them.
-    constexpr uintptr_t TRUCE_LIST_ACCESSOR        = 0x0666df20;  // HIGH: = GET_TRUCE_LIST (GetTruceList): fn(char) -> char+0x1c0+0x6a0 (character pointers, NOT the has_truce slots). It was 0x0576df20 (no function there)
     constexpr uintptr_t GET_DIPLOMATIC_RELATION    = 0x06660fb0;  // HIGH: fn(char_a, char_b) -> CDiplomaticRelation* (FUN_068e4390 on char_a+0x1a8, null sentinel 0x0c329ca0). It was 0x05660fb0 (inside FUN_05760910)
     constexpr uintptr_t GET_OR_CREATE_RELATION     = 0x06678a40;  // HIGH: fn(char_a, char_b) -> CDiplomaticRelation* (creates if absent). It was 0x05678a40 (off by 0x01000000, resolved to unrelated graphics fn)
     constexpr uintptr_t RELATION_BINARY_SEARCH     = 0x067e4390;  // HIGH: binary search sorted relation array at core+0x20 (by the other char's id, char+0x18). It was 0x057e4390 (image 0x58e4390 is no entry; 0x68e4390 decompiled)
@@ -2624,7 +2653,7 @@ namespace funcs {
     constexpr uintptr_t HAS_CB_ON_TRIGGER           = 0x043082e0;  // HIGH: has_cb_on scripting trigger handler
 
     // War declaration command pipeline
-    constexpr uintptr_t WAR_CREATE_CORE             = 0x065c9360;  // HIGH: FUN_066c9360, allocate CWar + setup (3433B, source: war_manager.cpp)
+    constexpr uintptr_t WAR_CREATE_CORE             = 0x065c9360;  // MEDIUM (cited, not read again): FUN_066c9360, allocate CWar + setup (3433B, source: war_manager.cpp)
     // Helpers used by WAR_DECLARE_SPECIAL_HANDLER to build WAR_CREATE_CORE args.
     // CORRECTED: an earlier version recorded these two as the raw Ghidra FUN_ name
     // hex (= Ghidra addr) instead of subtracting the 0x100000 image base, so both
@@ -2635,10 +2664,10 @@ namespace funcs {
     // value 0x06060210 landed mid-std::vector-realloc — calling it wedged/crashed
     // the game thread at force-path step 4 (gs_resolve), which is exactly the
     // "wedge after ENTRY, before war creation" symptom seen live.
-    constexpr uintptr_t GAME_STATE_FROM_ROOT        = 0x05f60210;  // HIGH: FUN_06060210 (Ghidra) → raw 0x05f60210; *(root+0xa0)+0x299f0. VERIFIED via disasm (mov $0x299f0,eax; add 0xa0(rdi),rax; ret) + WAR_DECLARE_SPECIAL_HANDLER call site.
-    constexpr uintptr_t GAME_LOCK_ACQUIRE           = 0x075facf0;  // HIGH: FUN_076facf0 (Ghidra) → raw 0x075facf0; the engine's lock-acquire stub is a bare `ret` (no-op) in this build — WAR_DECLARE_SPECIAL_HANDLER@0x65db970 calls it as its first instruction. Old value 0x076facf0 was also a `ret` so the no-op was accidentally correct.
+    constexpr uintptr_t GAME_STATE_FROM_ROOT        = 0x05f60210;  // MEDIUM (cited, not read again): FUN_06060210 (Ghidra) → raw 0x05f60210; *(root+0xa0)+0x299f0. VERIFIED via disasm (mov $0x299f0,eax; add 0xa0(rdi),rax; ret) + WAR_DECLARE_SPECIAL_HANDLER call site.
+    constexpr uintptr_t GAME_LOCK_ACQUIRE           = 0x075facf0;  // MEDIUM (cited, not read again): FUN_076facf0 (Ghidra) → raw 0x075facf0; a bare `ret` before 934 game-state reads, a check compiled out: no lock is taken and nothing is to be released (the real lock is 0x075fbbf0 / 0x075fbd20); WAR_DECLARE_SPECIAL_HANDLER@0x65db970 calls it as its first instruction. Old value 0x076facf0 was also a `ret` so the no-op was accidentally correct.
     constexpr uintptr_t WAR_DB_ALLOCATE             = 0x065d2110;  // HIGH: CGameObjectDB slot allocator for CWar, returns (ptr, id), 232B
-    constexpr uintptr_t WAR_NAME_GENERATE           = 0x065b62c0;  // HIGH: auto-generate war name from CB data → SSO string at war+0x2D8, 985B
+    constexpr uintptr_t WAR_NAME_GENERATE           = 0x065b62c0;  // MEDIUM (cited, not read again): auto-generate war name from CB data → SSO string at war+0x2D8, 985B
     constexpr uintptr_t AI_POPULATE_CB_CANDIDATES   = 0x04d99190;  // HIGH: populate CB candidate array for AI war eval
     // AI_CB_EVALUATE_ALL helpers (Path A outer-filter RE).
     // Image-base 0x100000 already subtracted; values are SBA-relative.
@@ -2650,24 +2679,18 @@ namespace funcs {
     // AI_CB_EVALUATE_ALL Stage-1 bilateral helpers (sub-byte filter
     // chain at decomp lines 222-263). All values are SBA-relative
     // (Ghidra address - 0x100000). See the bilateral-helpers finding
-    // WARNING — MISNOMER. This returns char+0x1C0+0x7D0 (when +0x7DC flag) or
-    // char+0x1C0+0x578, but the +0x578 branch is the WAR-PARTICIPANT list (==
-    // diplomatic_data::WAR_LIST_PTR), NOT alliance partners. A bilateral SIMD_FIND of
-    // the DEFENDER char-ptr in this list reports the attacker's WAR opponents as
-    // "allied" (the false-positive). Core-dump validated: genuine allies are
-    // NEVER in +0x578/+0x7D0 — they live in the relation array (diplomatic_relation::
-    // HAS_ALLIANCE @ rel+0x94). Use is_allied_via_relation() for the authoritative
-    // bilateral alliance check. The engine's AI_CB_EVALUATE_ALL uses this list for a
-    // war-co-belligerent test (like-typed scope find), NOT a general alliance gate.
-    constexpr uintptr_t MAYBE_GET_ALLIANCE_LIST     = 0x0668b570;  // MEDIUM/MISNOMER: NOT an alliance-partner list (the alliance note above)
-    constexpr uintptr_t GET_TRUCE_LIST              = 0x0666df20;  // HIGH: returns char+0x1C0+0x6A0 (CDynArray of 8-byte char-ptrs, sorted) — already-named "GetTruceList" in Ghidra
+    // Returns char+0x1C0+0x7D0 (when the byte +0x7DC is set) or char+0x1C0+0x578, his
+    // neighbouring realms: the script's is_realm_neighbor searches +0x578 and then +0x6A0. No list of
+    // alliances: those are in the relations (diplomatic_relation::HAS_ALLIANCE, is_allied_via_relation).
+    constexpr uintptr_t GET_NEIGHBOR_LIST  = 0x0668b570;  // MEDIUM: neighbouring realms, by the array it returns; what the +0x7D0 branch holds was not read
+    constexpr uintptr_t GET_NEIGHBOR_LIST_2 = 0x0666df20;  // HIGH: the script's is_realm_neighbor searches what it returns (char+0x1C0+0x6A0) after +0x578
     constexpr uintptr_t MAYBE_GET_REALM_STEP        = 0x066539c0;  // MEDIUM: 1-step realm/liege resolver. char+0x1B8!=0: chase realm ptr+0x1C0+vtable[2]+0x10; else: lookup char+0x1B0[+200] in CharacterDB
     constexpr uintptr_t MAYBE_GET_REALM_TOP         = 0x0665efe0;  // MEDIUM: iterative version of MAYBE_GET_REALM_STEP — walks realm chain to fixed point (top liege)
     constexpr uintptr_t MAYBE_REALM_PREDICATE_INV   = 0x0664adf0;  // MEDIUM: returns true iff char+0x1B8!=0 AND vtable[2]+0x10 on (char+0x1B8+0x1C0) returns 0
     constexpr uintptr_t MAYBE_GET_ACTIVE_FAITH      = 0x066538c0;  // MEDIUM: returns char+0x1A8→+0x258→+0x10 (back-ptr-validated) or DAT_0xc4d6ee0 singleton — likely GetActiveFaith
     constexpr uintptr_t MAYBE_FAITH_DOCTRINE_CHECK  = 0x065e4fb0;  // MEDIUM: wrapper for MAYBE_DOCTRINE_LOWER_BOUND(struct+0x68, ushort key); called as (faith, 0x247) at line 260
     constexpr uintptr_t MAYBE_DOCTRINE_LOWER_BOUND  = 0x065e77e0;  // MEDIUM: binary-search ushort key in sorted array at struct[0]; map values at struct[3], returns bool: value > 0
-    constexpr uintptr_t SIMD_FIND_LONG              = 0x03875f20;  // HIGH: dispatches std::find(begin,end,key) for 8-byte longs (SSE2 cmov path)
+    constexpr uintptr_t SIMD_FIND_LONG              = 0x03875f20;  // MEDIUM (cited, not read again): dispatches std::find(begin,end,key) for 8-byte longs (SSE2 cmov path)
     constexpr uintptr_t ARE_AT_WAR                  = 0x06731920;  // HIGH: check existing war between two chars
     constexpr uintptr_t ADD_WAR_TO_CHAR             = 0x06677aa0;  // HIGH: register war on character's war list
     constexpr uintptr_t ADD_WAR_PARTICIPANT         = 0x065b6870;  // HIGH: add character to war side
@@ -2789,7 +2812,7 @@ namespace funcs {
     constexpr uintptr_t HAS_ELECTION_VOTE_OF       = 0x064275f0;  // HIGH: FUN_065275f0, checks if char has another's vote across titles
     constexpr uintptr_t BUILD_APPOINTMENT_SUCC      = 0x0643c660;  // HIGH: FUN_0653c660 - 0x100000, AppointmentSuccession, 2587B
     constexpr uintptr_t BUILD_TITLE_HEIR_LIST       = 0x06401880;  // HIGH: BuildTitleHeirList (STitleHeirPair list)
-    constexpr uintptr_t GET_HEIR_TITLE_FOR_CHAR     = 0x0664dbe0;  // HIGH: FUN_0674dbe0 - 0x100000, returns ruler_data+0x3F0 (182B, 576+ callers)
+    constexpr uintptr_t GET_HEIR_TITLE_FOR_CHAR     = 0x0664dbe0;  // MEDIUM (cited, not read again): FUN_0674dbe0 - 0x100000, returns ruler_data+0x3F0 (182B, 576+ callers)
 
     // R-partition: Succession partition calculator functions
     // The partition algorithm distributes titles among heirs using tier-descending
@@ -2799,11 +2822,12 @@ namespace funcs {
     constexpr uintptr_t DISTRIBUTE_TITLES_TO_HEIRS  = 0x06438f50;  // HIGH: FUN_06538f50, title grant loop, 2459B (R-partition)
     constexpr uintptr_t ADD_TITLE_TO_HEIR_ENTRY     = 0x06439e10;  // HIGH: FUN_06539e10, group title into heir entry, 830B (R-partition)
     constexpr uintptr_t IS_PARTITION                = 0x06435470;  // HIGH: FUN_06535470, division==1 && order<2, 15B (R-partition)
-    constexpr uintptr_t IS_PARTITION_WITH_FAITH_REQ = 0x06435480;  // HIGH: FUN_06535480, partition + faith_req!=0, 21B (R-partition)
+    constexpr uintptr_t IS_PARTITION_WITH_FAITH_REQ = 0x06435480;  // HIGH: FUN_06535480, 21B: partition whose rule+6 is set (create_primary_tier_titles: confederate). MISNAMED: rule+6 is not a faith requirement
     constexpr uintptr_t BUILD_SUCC_FOR_RULER        = 0x0643ddf0;  // HIGH: FUN_0653ddf0, groups titles by rules and dispatches, 1280B (R-partition)
     constexpr uintptr_t DE_JURE_MATCH               = 0x06122410;  // HIGH: FUN_06222410, checks de jure title relationship (R-partition)
-    constexpr uintptr_t GRANT_TITLE                 = 0x060c8e00;  // HIGH: FUN_061c8e00, actual title transfer (R-partition)
+    constexpr uintptr_t GRANT_TITLE                 = 0x060c8e00;  // HIGH: FUN_061c8e00. MISNAMED: SetTitleSuccessionLine, writes a title's stored line (title+0x290 / +0x29C); grants nothing
     constexpr uintptr_t VALIDATE_HEIR_FOR_TITLE     = 0x064023b0;  // HIGH: FUN_065023b0, heir-title validation (R-partition)
+    constexpr uintptr_t IS_CLERGY                   = 0x06787c00;  // HIGH: theocratic government, realm priest of his liege or host, trait devoted, head of a faith: takes no inheritance (0x06676f80)
     constexpr uintptr_t IS_HEIR_ELIGIBLE            = 0x06402620;  // HIGH: FUN_06502620, heir eligibility check (R-partition)
 
     // R-partition-2: Additional partition helper functions
@@ -2811,13 +2835,17 @@ namespace funcs {
     constexpr uintptr_t PRUNE_PARTITION_CANDIDATE    = 0x063f6c20;  // HIGH: FUN_064f6c20, candidate eligibility (IsRuler+tier+flag), returns 1=keep (R-partition-2)
     constexpr uintptr_t ADD_CANDIDATE_TO_LIST        = 0x06445f40;  // HIGH: FUN_06545f40, appends 0x28-stride candidate to partition array (R-partition-2)
     constexpr uintptr_t IS_IN_DOMAIN                 = 0x06121080;  // HIGH: FUN_06221080, checks de jure domain membership (tier 2 always true) (R-partition-2)
-    constexpr uintptr_t CHECK_DYNASTY_PARTITION_PERM = 0x060ccbd0;  // HIGH: FUN_061ccbd0, recursive dynasty/law partition permission check (R-partition-2)
+    constexpr uintptr_t CHECK_DYNASTY_PARTITION_PERM = 0x060ccbd0;  // HIGH: FUN_061ccbd0. MISNAMED: true when no county lies in the title de jure (a titular title); no dynasty is read
 
-    // R-partition: Partition scoring globals (de jure affinity weights)
-    // CONFIRMED via core dump: own=6, other=1 → score = own_matches*6 - other_matches*1
-    constexpr uintptr_t PARTITION_DEJURE_OWN_WEIGHT  = 0x0c3a9a68; // int32: value=6, positive weight for de jure own matches (R-partition)
-    constexpr uintptr_t PARTITION_DEJURE_OTHER_WEIGHT = 0x0c3a9a80; // int32: value=1, negative weight for de jure other conflicts (R-partition)
-    constexpr uintptr_t PARTITION_MAX_HEIR_REASSIGN  = 0x0c3a86f8; // int32: value=6, max heirs per title reassignment in DistributeTitlesToHeirs (R-partition-2)
+    // The title a partition creates for younger heirs, and who may create it
+    constexpr uintptr_t PARTITION_CREATE_TITLES     = 0x06401880;  // HIGH: confederate partition: the unheld titles of the primary title's rank he can create
+    // Partition scores, per county (common/defines/00_defines.txt NCharacter). CORRECTED: recorded as 0x0c3a9a68 (6) and
+    // 0x0c3a9a80 (1), Ghidra addresses used as base-relative ones; no instruction refers to those. The ones below are
+    // registered under the names given (0x05efe024) and read by the sharing (0x06445833, 0x0644583e). HIGH.
+    constexpr uintptr_t PARTITION_DEJURE_OWN_WEIGHT  = 0x0c2a9a68;  // MEDIUM (cited, not read again): int32 = 2, PARTITION_SCORE_PER_OWN_COUNTY: per county of the heir's in the title
+    constexpr uintptr_t PARTITION_DEJURE_OTHER_WEIGHT = 0x0c2a9a80;  // HIGH: int32 = 1, PARTITION_SCORE_PER_OTHER_COUNTY: less, per county of another heir's in it; the define PARTITION_SCORE_PER_OTHER_COUNTY
+    // CORRECTED: was PARTITION_MAX_HEIR_REASSIGN at 0x0c3a86f8 (6), the same slip; it has nothing to do with a partition.
+    constexpr uintptr_t MIN_HEIR_TO_FIND             = 0x0c2a86f8; // int32 = 20, HIGH: NCharacter define of this name (registered at 0x05ee8193): how many heirs a line looks for
 
     // Succession window verification functions
     constexpr uintptr_t GET_SUCCESSION_LAW_FROM_TITLE = 0x04a63750; // HIGH: FUN_04b63750 - 0x100000, reads title+0x380
@@ -2853,7 +2881,7 @@ namespace funcs {
     constexpr uintptr_t AI_EVAL_ACTIVITY             = 0x04cb0130;  // HIGH: activity evaluation (Ghidra FUN_04db0130 - 0x100000)
     constexpr uintptr_t AI_EVAL_STRATEGY             = 0x04cb1aa0;  // HIGH: strategy evaluation (Ghidra FUN_04db1aa0 - 0x100000)
     constexpr uintptr_t AI_EVAL_CB                   = 0x05ab8430;  // HIGH: strategy/CB evaluation (Ghidra FUN_05bb8430 - 0x100000)
-    constexpr uintptr_t AI_SCOPE_FROM_CHAR           = 0x05ab3d60;  // HIGH: scope from character (Ghidra FUN_05bb3d60 - 0x100000)
+    constexpr uintptr_t AI_SCOPE_FROM_CHAR           = 0x05ab3d60;  // MEDIUM (cited, not read again): scope from character (Ghidra FUN_05bb3d60 - 0x100000)
     constexpr uintptr_t AI_WAR_DATA                  = 0x05ab8240;  // HIGH: war data accessor (Ghidra FUN_05bb8240 - 0x100000)
 }
 
@@ -2866,25 +2894,25 @@ namespace funcs {
 namespace war_stance {
     constexpr size_t DB_SIZE                = 0x1020;  // HIGH: new char[0x1020]
     // Embedded SAIWarStance* slots (offset into the DB instance):
-    constexpr size_t OFF_ATK_OFFENSIVE      = 0xfb0;   // HIGH ← FORCE THIS for a steered conquest
-    constexpr size_t OFF_ATK_DEFENSIVE      = 0xfc0;   // HIGH (the default a steered war lands on = the bug)
-    constexpr size_t OFF_DEF_OFFENSIVE      = 0xfd0;   // HIGH
-    constexpr size_t OFF_DEF_DEFENSIVE      = 0xfe0;   // HIGH
-    constexpr size_t OFF_DEF_DESPERATE      = 0xff0;   // HIGH
-    constexpr size_t OFF_GHW_ATTACKER       = 0x1000;  // HIGH
-    constexpr size_t OFF_GHW_DEFENDER       = 0x1010;  // HIGH
+    constexpr size_t OFF_ATK_OFFENSIVE      = 0xfb0;  // MEDIUM (cited, not read again): red conquest
+    constexpr size_t OFF_ATK_DEFENSIVE      = 0xfc0;  // MEDIUM (cited, not read again): war lands on = the bug)
+    constexpr size_t OFF_DEF_OFFENSIVE      = 0xfd0;  // MEDIUM (cited, not read again)
+    constexpr size_t OFF_DEF_DEFENSIVE      = 0xfe0;  // MEDIUM (cited, not read again)
+    constexpr size_t OFF_DEF_DESPERATE      = 0xff0;  // MEDIUM (cited, not read again)
+    constexpr size_t OFF_GHW_ATTACKER       = 0x1000;  // MEDIUM (cited, not read again)
+    constexpr size_t OFF_GHW_DEFENDER       = 0x1010;  // MEDIUM (cited, not read again)
 
     // Coordinator-war-record (the object STANCE_PERWAR_SELECT mutates):
-    constexpr size_t REC_ACTIVE_FLAG        = 0x14;    // HIGH(decomp FUN_04dedd40 gate): byte != 0 ⇒ active record
-    constexpr size_t REC_WAR_ID             = 0x18;    // HIGH(decomp FUN_04e60920)/PROBE-confirm §6 re_query_war_stance.md:
+    constexpr size_t REC_ACTIVE_FLAG        = 0x14;  // MEDIUM (cited, not read again): e): byte != 0 ⇒ active record
+    constexpr size_t REC_WAR_ID             = 0x18;  // MEDIUM (cited, not read again): OBE-confirm §6 re_query_war_stance.md:
                                                        //   record↔war match key. low-24 = WAR_DB slot, high-8 = gen tag;
                                                        //   same value query_wars / query_war_score_breakdown return as war_id.
                                                        //   FUN_04e60920 masks &0xffffff → WarDB slot, validates war+8 == rec+0x18.
                                                        //   LIVE-MATCHED (the war-stance record walk): three test runs walked with
                                                        //   this key, 30/54/30-of-56/88-of-88 records matched WAR_DB
                                                        //   read attacker_offensive on war 21 (a test run's notes).
-    constexpr size_t REC_FLAGS              = 0x68;    // HIGH: u16 bitfield; bit2(0x4)=is-attacker side, bit4(0x10)=cond
-    constexpr size_t REC_STANCE_PTR         = 0x70;    // HIGH: SAIWarStance* — the LIVE chosen stance for this war ← the slot
+    constexpr size_t REC_FLAGS              = 0x68;  // MEDIUM (cited, not read again): u16 bitfield; bit2(0x4)=is-attacker side, bit4(0x10)=cond
+    constexpr size_t REC_STANCE_PTR         = 0x70;  // MEDIUM (cited, not read again): SAIWarStance* — the LIVE chosen stance for this war ← the slot
     // Re-eval cooldown counters at rec+0x94/+0x98 (MEDIUM; their only reader,
     // force_offensive_stance, was deleted).
     constexpr size_t REC_REEVAL_CD_3        = 0x9c;    // MEDIUM: re-eval cooldown counter (decremented each tick)
@@ -2892,8 +2920,8 @@ namespace war_stance {
     // CORRECTION (re_query_war_stance.md §2c/§7): the per-war coordinator RECORD
     // ARRAY lives on the AI-MANAGER root, NOT at "coord+0x50". FUN_04dedd40 walks
     // arr=*(ai_root+0x48), n=*(ai_root+0x54), rec=*(arr+i*8), active gate rec+0x14.
-    constexpr size_t AIMGR_REC_ARRAY        = 0x48;    // HIGH(decomp FUN_04dedd40): base of per-realm coordinator records
-    constexpr size_t AIMGR_REC_COUNT        = 0x54;    // HIGH(decomp FUN_04dedd40): count of records
+    constexpr size_t AIMGR_REC_ARRAY        = 0x48;  // MEDIUM (cited, not read again): base of per-realm coordinator records
+    constexpr size_t AIMGR_REC_COUNT        = 0x54;  // MEDIUM (cited, not read again): count of records
 
     // COORD_WAR_REC_LIST = 0x50 is NOT the war-record list — it is the in-record
     // province-OBJECTIVE sublist (count at rec+0x5c), iterated by FUN_04e66220.
@@ -2945,13 +2973,14 @@ namespace war_stance {
 // =============================================================================
 namespace character {
     constexpr size_t ID                 = 0x18;   // CONFIRMED: uint32, character ID (lower 24 bits)
-    constexpr size_t FIRST_NAME         = 0x20;   // HIGH: std::string, birth/default first name (directly on CCharacter)
-    constexpr size_t OVERRIDE_NAME      = 0x40;   // HIGH: std::string, custom override name
-    constexpr size_t OVERRIDE_FLAG      = 0x48;   // HIGH: ptr, non-NULL means use OVERRIDE_NAME instead of FIRST_NAME
+    constexpr size_t FIRST_NAME         = 0x20;  // MEDIUM (cited, not read again): std::string, birth/default first name (directly on CCharacter)
+    constexpr size_t OVERRIDE_NAME      = 0x40;  // HIGH: std::string, the save's regnal_name (a pope's, a caliph's); save 1098.10.12: 134 of 134 persons who have one, empty for the 3,607 others compared
+    constexpr size_t OVERRIDE_NAME_LEN  = 0x48;  // HIGH: the length word of the text at +0x40: 0 = no name to reign under (the same reading)
     // Birth date (FUN_0674c0c0 reads char+0x6C as int16, used for age computation)
     // Age = current_game_date - birth_date. Requires globals DAT_0c3a9770 + DAT_0c3a977c.
     // If char+0x6C < 0, birth date comes from *(*(char+0x1a8) + 0x2F0) instead.
-    constexpr size_t BIRTH_DATE_SHORT   = 0x6C;   // HIGH: int16, birth date index (confirmed via FUN_0674c0c0)
+    constexpr size_t BIRTH_DATE         = 0x60;   // HIGH: int32, birth date (the order of a ruler's children in his line)
+    constexpr size_t BIRTH_DATE_SHORT   = 0x6C;  // MEDIUM (cited, not read again): int16, birth date index (confirmed via FUN_0674c0c0)
     constexpr size_t CULTURE_ID_DIRECT  = 0xB0;   // HIGH: uint32, culture ID (confirmed via SetCulture)
     constexpr size_t FAITH_ID_DIRECT    = 0xB4;   // HIGH: uint32, faith ID (confirmed via SetFaith)
     // CORRECTED (re_interactions.md §4): 0x199 is NOT an AI flag (query_handlers.cpp
@@ -2973,7 +3002,7 @@ namespace character {
     // VPS memory: char+0x1b0 is courtier/knight data (NULL = not courtier).
     // The label DYNASTY_DATA above may be a mislabel — the VPS character_struct.md
     // says +0x1a0 = Family/Dynasty, +0x1b0 = Courtier/knight data.
-    constexpr size_t COURTIER_DATA      = 0x1b0;  // ALIAS: courtier/knight sub-struct (NULL = not courtier)
+    constexpr size_t COURTIER_DATA      = 0x1b0;  // HIGH: ALIAS: courtier/knight sub-struct (NULL = not courtier); the game's own script reads it: IsCourtierTrigger, IsCourtierOfTrigger
     // BIRTH_DATA already at 0x1b8
     constexpr size_t DIPLOMATIC_DATA    = 0x1c0;  // CONFIRMED: ptr, diplomatic sub-struct (wars, truces)
     // DEPRECATED alias — old name was a mislabel; this sub-struct contains war/truce lists, not culture
@@ -3029,12 +3058,12 @@ namespace character {
     constexpr size_t SKILL_LEARNING_BASE    = 0xCC;   // int32 base
     constexpr size_t SKILL_PROWESS_BASE     = 0xD0;   // int32 base
     // Calculated (post-modifier) — matches what the UI displays
-    constexpr size_t SKILL_DIPLOMACY    = 0xD4;   // int32 calculated
-    constexpr size_t SKILL_MARTIAL      = 0xD8;   // int32 calculated
-    constexpr size_t SKILL_STEWARDSHIP  = 0xDC;   // int32 calculated
-    constexpr size_t SKILL_INTRIGUE     = 0xE0;   // int32 calculated
-    constexpr size_t SKILL_LEARNING     = 0xE4;   // int32 calculated
-    constexpr size_t SKILL_PROWESS      = 0xE8;   // int32 calculated
+    constexpr size_t SKILL_DIPLOMACY    = 0xD4;  // MEDIUM (cited, not read again): int32 calculated
+    constexpr size_t SKILL_MARTIAL      = 0xD8;  // MEDIUM (cited, not read again): int32 calculated
+    constexpr size_t SKILL_STEWARDSHIP  = 0xDC;  // MEDIUM (cited, not read again): int32 calculated
+    constexpr size_t SKILL_INTRIGUE     = 0xE0;  // MEDIUM (cited, not read again): int32 calculated
+    constexpr size_t SKILL_LEARNING     = 0xE4;  // MEDIUM (cited, not read again): int32 calculated
+    constexpr size_t SKILL_PROWESS      = 0xE8;  // MEDIUM (cited, not read again): int32 calculated
 
     // === Resources: NOT direct fields — accessed via sub-pointers ===
     // Gold:     *(*(char+0x1a8) + 0x100) — int64 fixed-point (÷100,000)
@@ -3050,11 +3079,9 @@ namespace character {
     // === Core data sub-offsets (from *(char + CORE_DATA / 0x1a8)) ===
     // See also: core_data namespace below for the complete set.
     constexpr size_t REALM_GOLD         = 0x100;  // HIGH: int64 fixed-point (gold)
-    constexpr size_t REALM_PIETY        = 0x110;  // HIGH: int64 fixed-point (piety)
-    constexpr size_t REALM_PRESTIGE     = 0x130;  // HIGH: int64 fixed-point (prestige)
-    // WARNING: 0x274 on core_data is NOT the liege ID! It was misidentified.
-    // The actual liege is at title_realm+0x448 (LIEGE_PTR, a CCharacter*).
-    constexpr size_t REALM_LIEGE_ID     = 0x274;  // WRONG: DO NOT USE for liege. Use title_realm::LIEGE_PTR instead
+    constexpr size_t REALM_PIETY        = 0x110;  // MEDIUM (cited, not read again): int64 fixed-point (piety)
+    constexpr size_t REALM_PRESTIGE     = 0x130;  // MEDIUM (cited, not read again): int64 fixed-point (prestige)
+    // 0x274 on core_data is NOT the liege: get_liege_id_from_addr (title_realm::REALM_PARENT_OBJ).
     constexpr size_t REALM_AI_CTRL      = 0x278;  // HIGH: ptr, AI controller object
     constexpr size_t REALM_PERSONALITY_PTR = 0x308;  // HIGH: ptr to signed char[9]
 
@@ -3132,9 +3159,8 @@ namespace family {
     constexpr size_t BETROTHED_ID       = 0x10;   // HIGH: uint32, betrothed character id (0xFFFFFFFF = none)
     constexpr size_t HOUSE_ID           = 0x18;   // HIGH: uint32, house ID (0xFFFFFFFF=none)
 
-    // Canonical children/spouse paths (UI accessors use these, not core_data paths)
-    // FUN_06768150 reads *(*(char+0x1a0) + 0x50) for children array struct
-    // FUN_0676f820 reads *(*(char+0x1a0) + 0x68) for spouse array struct
+    // The family record's lists. The game's script triggers read +0x20 as the spouses and +0x38 as the children;
+    // +0x50 (FUN_06768150) and +0x68 (FUN_0676f820) are the concubines and the former spouses.
     constexpr size_t SPOUSE_ARRAY       = 0x20;   // VERIFIED: PDX array of uint32 char IDs (count=1 for Heinrich). Was 0x68 (wrong).
     constexpr size_t CHILDREN_ARRAY     = 0x38;   // VERIFIED: PDX array of uint32 char IDs (count=3 for Heinrich). Was 0x50 (wrong).
 }
@@ -3155,12 +3181,12 @@ namespace family {
 // of faith = MIN_RESERVED_GOLD_SPIRITUAL_HEAD_OF_FAITH (common/defines/ai/00_ai.txt).
 // =============================================================================
 namespace ai_budget {
-    constexpr size_t STRATEGY_BUDGET_DATA = 0x20;   // HIGH: ptr, strategy -> budget data (0 = no budget)
+    constexpr size_t STRATEGY_BUDGET_DATA = 0x20;  // MEDIUM (cited, not read again): ptr, strategy -> budget data (0 = no budget)
     constexpr size_t GOLD_BUCKETS       = 0x150;  // HIGH: int64[4] fixed-point {reserved, war_chest, long_term, short_term}
     constexpr size_t GOLD_LAST_ALLOC    = 0x170;  // MEDIUM: int64[4], the last income split per bucket (decompile only)
-    constexpr size_t DESIRED_WAR_CHEST  = 0x1d0;  // HIGH: int64 fixed-point, the war chest target (MIN_WAR_CHEST by tier on the dump)
-    constexpr size_t RESERVED_MAX       = 0x220;  // HIGH: int32 WHOLE gold, the reserved cap (x100000 where used)
-    constexpr int    BUCKET_COUNT       = 4;
+    constexpr size_t DESIRED_WAR_CHEST  = 0x1d0;  // MEDIUM (cited, not read again): int64 fixed-point, the war chest target (MIN_WAR_CHEST by tier on the dump)
+    constexpr size_t RESERVED_MAX       = 0x220;  // MEDIUM (cited, not read again): int32 WHOLE gold, the reserved cap (x100000 where used)
+    constexpr int    BUCKET_COUNT       = 4;  // MEDIUM (cited, not read again)
 }
 
 // =============================================================================
@@ -3184,10 +3210,10 @@ namespace core_data {
 
     // Resources (int64 fixed-point, divide by 100,000 for float)
     constexpr size_t GOLD               = 0x100;  // HIGH: int64
-    constexpr size_t PIETY              = 0x110;  // HIGH: int64
+    constexpr size_t PIETY              = 0x110;  // MEDIUM (cited, not read again): int64
     constexpr size_t PIETY_CURRENT      = 0x118;  // MEDIUM: int64 (4 accessors)
     constexpr size_t PIETY_LEVEL_CAP    = 0x120;  // MEDIUM: int32 (3 accessors)
-    constexpr size_t PRESTIGE           = 0x130;  // HIGH: int64
+    constexpr size_t PRESTIGE           = 0x130;  // MEDIUM (cited, not read again): int64
     constexpr size_t PRESTIGE_CURRENT   = 0x138;  // MEDIUM: int64 (4 accessors)
     constexpr size_t PRESTIGE_LEVEL_CAP = 0x140;  // MEDIUM: int32 (3 accessors)
 
@@ -3199,10 +3225,10 @@ namespace core_data {
     // = bridge/include/monthly_currency.h. Sources: decompile of the writer and both appliers, objdump
     // of the piety applier, dumps (867.01.01: all zero before the first recompute; 1097: populated,
     // +0x348 non-zero only for rulers as the writer's IsRuler branch predicts). Not run live.
-    constexpr size_t MONTHLY_PRESTIGE_HEAD = 0x340;  // HIGH: int64 fp, monthly prestige minus the tail
-    constexpr size_t MONTHLY_PRESTIGE_TAIL = 0x348;  // HIGH: int64 fp, MonthlyPrestige's out-param (FUN_068327a0's second field; rulers only)
-    constexpr size_t MONTHLY_PIETY_HEAD    = 0x350;  // HIGH: int64 fp, monthly piety minus the tail
-    constexpr size_t MONTHLY_PIETY_TAIL    = 0x358;  // HIGH: int64 fp, MonthlyPiety's out-param (added only when PRESTIGE_TAIL != 0)
+    constexpr size_t MONTHLY_PRESTIGE_HEAD = 0x340;  // MEDIUM (cited, not read again): int64 fp, monthly prestige minus the tail
+    constexpr size_t MONTHLY_PRESTIGE_TAIL = 0x348;  // MEDIUM (cited, not read again): int64 fp, MonthlyPrestige's out-param (FUN_068327a0's second field; rulers only)
+    constexpr size_t MONTHLY_PIETY_HEAD    = 0x350;  // MEDIUM (cited, not read again): int64 fp, monthly piety minus the tail
+    constexpr size_t MONTHLY_PIETY_TAIL    = 0x358;  // MEDIUM (cited, not read again): int64 fp, MonthlyPiety's out-param (added only when PRESTIGE_TAIL != 0)
     constexpr size_t MONTHLY_CURRENCY_360  = 0x360;  // MEDIUM: int64 fp, FUN_0687ea30(char,0); applied to core+0x148 (another currency) by FUN_0675ec20
     constexpr size_t MONTHLY_CURRENCY_368  = 0x368;  // MEDIUM: int64 fp, FUN_0687fe10(char,0); applied by FUN_0675ece0
 
@@ -3220,12 +3246,10 @@ namespace core_data {
     // CPdxArray<CClaim, int> at core_data+0x1E8
     // PDX array: +0x00=data_ptr (CClaim*[]), +0x0C=count (int32)
     // Each CClaim = 0x10 bytes: +0x00=vtable(8B), +0x08=title_id(u32), +0x0C=pressed(u8), +0x0D=implicit(u8)
-    constexpr size_t CLAIMS_ARRAY       = 0x1E8;  // HIGH: PDX array of CClaim entries (decompilation)
+    constexpr size_t CLAIMS_ARRAY       = 0x1E8;  // MEDIUM (cited, not read again): PDX array of CClaim entries (decompilation)
 
     // Identity / relationships
-    // WARNING: 0x274 is NOT liege ID! On title objects, +0x274 = designated heir.
-    // The actual liege is a CCharacter* at title_realm+0x448 (LIEGE_PTR).
-    // See title_realm::LIEGE_PTR for the correct path.
+    // 0x274 is NOT the liege: get_liege_id_from_addr (title_realm::REALM_PARENT_OBJ).
     constexpr size_t LIEGE_ID           = 0x274;  // WRONG: was misidentified as liege, DO NOT USE
     constexpr size_t AI_CONTROLLER      = 0x278;  // HIGH: ptr, AI controller object, 3 accessors
     // DEPRECATED/WRONG: 0x288 is NOT the spouse pointer. Disproved live (a running game):
@@ -3233,19 +3257,14 @@ namespace core_data {
     // points to a 16-byte CImprisonerLink (first qword = imprisoner id, not a vtable).
     // The "15 accessors" are imprisoner-link accessors. Use IMPRISONER_LINK below.
     constexpr size_t SPOUSE_PTR         = 0x288;  // DEPRECATED/WRONG: this is IMPRISONER_LINK, not spouse
-    constexpr size_t IMPRISONER_LINK    = 0x288;  // HIGH: ptr to CImprisonerLink (null=free). is_imprisoned == (this != 0). *(uint32*)*link = imprisoner char-id. Verified live (a running game): FUN_0674b2d0 engine predicate + 8/1024 prisoners diffed, free chars null. SUPERSEDES the mislabeled SPOUSE_PTR=0x288.
+    constexpr size_t IMPRISONER_LINK    = 0x288;  // HIGH: ptr to CImprisonerLink (null=free). is_imprisoned == (this != 0). The link's first 4 bytes are the imprisoner's char id: *(uint32*)link (compared with the saves by query_character). Verified live (a running game): FUN_0674b2d0 engine predicate + 8/1024 prisoners diffed, free chars null. SUPERSEDES the mislabeled SPOUSE_PTR=0x288.
 
     // Income/expense block (5 sequential fields, all int64 fixed-point / 100000)
-    constexpr size_t MONTHLY_INCOME     = 0x2B0;  // MEDIUM: total monthly income (3 accessors)
-    constexpr size_t GROSS_DOMAIN_INCOME = 0x2B8; // MEDIUM: gross domain income (3 accessors)
-    constexpr size_t NET_DOMAIN_INCOME  = 0x2C0;  // MEDIUM: net domain income (3 accessors)
-    constexpr size_t TOTAL_EXPENSES     = 0x2C8;  // MEDIUM: total expenses (3 accessors)
-    constexpr size_t NET_GOLD_INCOME    = 0x2D0;  // MEDIUM: net gold income, clamped >= 0 (3 accessors)
-    // Compat aliases (old names)
-    constexpr size_t INCOME_FIELD_2     = 0x2B8;  // DEPRECATED: use GROSS_DOMAIN_INCOME
-    constexpr size_t INCOME_FIELD_3     = 0x2C0;  // DEPRECATED: use NET_DOMAIN_INCOME
-    constexpr size_t INCOME_FIELD_4     = 0x2C8;  // DEPRECATED: use TOTAL_EXPENSES
-    constexpr size_t INCOME_FIELD_5     = 0x2D0;  // DEPRECATED: use NET_GOLD_INCOME
+    constexpr size_t MONTHLY_INCOME     = 0x2B0;  // HIGH: total monthly income (3 accessors); the script's monthly_character_income trigger returns it: gold a month BEFORE expenses. The balance is this less what the expenses trigger computes
+    constexpr size_t TREASURY_INCOME    = 0x2B8;  // HIGH: int64, what the script's treasury_income trigger returns: 0 for every ruler without a treasury
+    constexpr size_t TREASURY_VARIABLE_INCOME = 0x2C0;  // HIGH: int64, what the script's trigger for the variable treasury income returns
+    constexpr size_t TREASURY_EXPENSES  = 0x2C8;  // HIGH: int64, what the script's treasury balance takes from the treasury income
+    constexpr size_t TREASURY_NEW_BUDGET = 0x2D0;  // HIGH: int64, what the script's trigger for the treasury's new budget capacity returns
     // 0x2E8 is BASE HEALTH, not income ( re/findings/re_core_data_merit_not_income.md).
     // It was INCOME_ACCUMULATOR / MONTHLY_INCOME_FP ("monthly income accumulator, 4 accessors",
     // no source recorded) and emitted as `monthly_income` by query_county_details and
@@ -3286,7 +3305,7 @@ namespace core_data {
     // merit level). the 867 dump / the 1066 dump: 0 for 28054/29389 and 31489/34519 living
     // characters, whole stocks up to 22147 / 24552 for the rest. The monthly gold income is
     // MONTHLY_INCOME (+0x2B0) above.
-    constexpr size_t CORE_MERIT         = 0x170;  // HIGH: int64 fp /100000, merit stock (3 decompile sources + 2 dumps)
+    constexpr size_t CORE_MERIT         = 0x170;  // MEDIUM (cited, not read again): int64 fp /100000, merit stock (3 decompile sources + 2 dumps)
 
     // Personality (signed char[9], accessed via pointer chain)
     constexpr size_t PERSONALITY_PTR    = 0x308;  // HIGH: ptr to signed char[9] (10 accessor functions)
@@ -3295,9 +3314,10 @@ namespace core_data {
     constexpr size_t PREGNANCY_FLAG     = 0x3D8;  // MEDIUM: byte (2 accessors)
     constexpr size_t PREGNANCY_PARTNER  = 0x3E0;  // MEDIUM: ptr, CCharacter* (2 accessors, death-checked)
 
-    // War participation counters (confirmed via FUN_06778dd0)
-    constexpr size_t WAR_ATK_COUNT      = 0x43A;  // HIGH: uint16, wars as attacker
-    constexpr size_t WAR_DEF_COUNT      = 0x43C;  // HIGH: uint16, wars as defender
+    // Counters FUN_06778dd0 only adds to (addw $1, 0x43A(core, side*2)): NOT the wars he is in, which are
+    // title_realm::WAR_REF_ARRAY: these two disagreed with the save's wars for 222 and 243 of 545 rulers (1098.10.10)
+    constexpr size_t WARS_ENTERED_ATK   = 0x43A;  // MEDIUM: uint16, counts up with side 0
+    constexpr size_t WARS_ENTERED_DEF   = 0x43C;  // MEDIUM: uint16, counts up with side 1
 
     // Betrothal / heritage
     constexpr size_t BETROTHAL_FLAG     = 0x438;  // MEDIUM: byte (2 accessors)
@@ -3310,9 +3330,9 @@ namespace core_data {
     constexpr size_t CHILDREN_LIST      = 0x4B8;  // HIGH: ptr to sorted uint32[]
     constexpr size_t CHILDREN_COUNT     = 0x4C4;  // HIGH: int32
 
-    // Council instance pointer (confirmed, renamed from COUNCIL_MEMBER_PTR)
-    constexpr size_t COUNCIL_INSTANCE_PTR = 0x4E8;  // HIGH: ptr to council instance obj (nullable)
-    constexpr size_t COUNCIL_OWNER_INLINE = 0x4F0; // HIGH: inline council owner struct (fallback if 0x4E8 null)
+    // What the character takes part in, and the councillors
+    constexpr size_t ACTIVITY_PTR       = 0x4E8;  // HIGH: the activity the character takes part in: HasActivityIntent and IsParticipantInActivity read it
+    constexpr size_t COUNCIL_OWNER_INLINE = 0x4F0;  // LOW: inline council owner struct (fallback if 0x4E8 null); the pointer before it is the activity a character takes part in; that a council record lies here is shown by one function whose name is ours
 
     // Title / culture / ruler status
     constexpr size_t CULTURE_ID         = 0x548;  // MEDIUM: int32, via DAT_0bfd88a8 (6 accessors)
@@ -3328,7 +3348,7 @@ namespace core_data {
 // Dread: via title_realm (char+0x1b8), int64 fixed-point
 // =============================================================================
 namespace character_vitals {
-    constexpr size_t HEALTH = 0x2F0;        // HIGH: via core_data (char+0x1a8), int64 fixed-point /100000
+    constexpr size_t HEALTH = 0x2F0;  // MEDIUM: via core_data (char+0x1a8), int64 fixed-point /100000; two builds' records agree over 40,138 characters, and would not have if the place were off: place and width; that it is the health rests on a sentence
     constexpr size_t STRESS = 0x2F8;        // HIGH: via core_data (char+0x1a8), uint32
     constexpr size_t MODIFIER_PTR = 0x258;  // HIGH: ptr to CCharacterModifier (RTTI confirmed, re_stress_mechanics.md)
     constexpr size_t DREAD  = 0x350;        // HIGH: via title_realm (char+0x1b8), int64 fixed-point
@@ -3379,11 +3399,11 @@ namespace stress_modifiers {
 // Perk objects follow standard DB pattern: name string at +0x10.
 // =============================================================================
 namespace lifestyle {
-    constexpr uintptr_t PERK_LIST_PTR      = 0x220;  // core_data + offset, pointer to array of perk object pointers
+    constexpr uintptr_t PERK_LIST_PTR      = 0x220;  // MEDIUM (cited, not read again): core_data + offset, pointer to array of perk object pointers
     constexpr uintptr_t PERK_LIST_CAPACITY = 0x228;  // core_data + offset
-    constexpr uintptr_t PERK_LIST_COUNT    = 0x22C;  // core_data + offset, int32
-    constexpr uintptr_t LIFESTYLE_XP_ARRAY = 0x208;  // core_data + offset, ptr to array of 16B entries {lifestyle_ptr(8B), xp_int64(8B)}
-    constexpr uintptr_t LIFESTYLE_XP_COUNT = 0x214;  // core_data + offset, int32 count of XP entries
+    constexpr uintptr_t PERK_LIST_COUNT    = 0x22C;  // MEDIUM (cited, not read again): core_data + offset, int32
+    constexpr uintptr_t LIFESTYLE_XP_ARRAY = 0x208;  // HIGH: core_data + offset, ptr to array of 16B entries {lifestyle_ptr(8B), xp_int64(8B)}; the game's own script reads it: LifestyleXpTrigger, NumLifestylePerkPointsTrigger, NumTotalLifestylePerkPointsTrigger
+    constexpr uintptr_t LIFESTYLE_XP_COUNT = 0x214;  // HIGH: core_data + offset, int32 count of XP entries; the game's own script reads it: LifestyleXpTrigger, NumLifestylePerkPointsTrigger, NumTotalLifestylePerkPointsTrigger
     constexpr size_t ACTIVE_FOCUS_PTR     = 0x280;  // HIGH: ptr to CActiveFocus (nullable, NULL = no focus)
     // RTTI types discovered
     // CActiveFocus typeinfo: 0x0bdc5830
@@ -3397,7 +3417,7 @@ namespace lifestyle {
 // =============================================================================
 namespace active_focus {
     constexpr size_t FOCUS_TYPE_PTR = 0x08;  // HIGH: SFocusType* pointer
-    constexpr size_t DATE_SET       = 0x10;  // HIGH: int64, date focus was set
+    constexpr size_t DATE_SET       = 0x10;  // MEDIUM: int64, date focus was set; two builds' records agree: right place and width; that it is the day the focus was chosen is our reading
     constexpr size_t PROGRESS       = 0x18;  // MEDIUM: int32, progress/count
     constexpr size_t STRUCT_SIZE    = 0x28;  // CActiveFocus total size
 }
@@ -3412,14 +3432,14 @@ namespace lifestyle_perk {
     constexpr size_t VTABLE          = 0x000;  // HIGH: ptr, CLifestylePerk vtable
     constexpr size_t DB_ID           = 0x008;  // HIGH: uint32, database index (0-161)
     constexpr size_t NAME_HASH       = 0x00C;  // HIGH: uint32, hash of name key
-    constexpr size_t NAME_KEY        = 0x010;  // HIGH: std::string, perk name (e.g. "thoughtful_perk")
+    constexpr size_t NAME_KEY        = 0x010;  // MEDIUM (cited, not read again): std::string, perk name (e.g. "thoughtful_perk")
     constexpr size_t TREE_NODE       = 0x050;  // HIGH: std::string, tree node type ("node_*" or "trait_*")
     constexpr size_t EFFECT_DESC_PTR = 0x040;  // MEDIUM: ptr to CDynamicDescription::CSingleDesc
     constexpr size_t SOURCE_FILE     = 0x250;  // HIGH: std::string, source .txt path
     constexpr size_t EFFECT_KEY      = 0x268;  // HIGH: std::string, effect key (e.g. "name:effect")
     constexpr size_t LIFESTYLE_PTR   = 0x300;  // HIGH: SLifestyle*, parent lifestyle object
-    constexpr size_t PREREQ_DATA     = 0x308;  // HIGH: ptr, PDX array of CLifestylePerk* prereqs
-    constexpr size_t PREREQ_COUNT    = 0x314;  // HIGH: int32, prerequisite count (0 = root perk)
+    constexpr size_t PREREQ_DATA     = 0x308;  // MEDIUM: ptr, PDX array of CLifestylePerk* prereqs; 162 perks of a dump: the pointers lead to perks, and only the first perks of the trees have none; a wrong place would have given no perks
+    constexpr size_t PREREQ_COUNT    = 0x314;  // MEDIUM: int32, prerequisite count (0 = root perk); 162 perks of a dump: the pointers lead to perks, and only the first perks of the trees have none; a wrong place would have given no perks
     constexpr size_t STRUCT_SIZE     = 0x480;  // HIGH: total struct size
 }
 
@@ -3430,7 +3450,7 @@ namespace game_db {
     // On 25 script databases +0x90 is the CAPACITY and
     // +0x94 the live count (CLawDatabase 243 / 188, CFocusTypeDatabase 32 / 28, ...);
     // they are equal only when the array is full. Readers wanting "how many" use this.
-    constexpr size_t LIVE_COUNT      = 0x094;  // MEDIUM: uint32, live entries (25 databases, one core)
+    constexpr size_t LIVE_COUNT      = 0x094;  // HIGH: uint32, live entries (25 databases, one core)
 }
 
 // =============================================================================
@@ -3452,13 +3472,13 @@ namespace title_realm {
     constexpr size_t PRIMARY_TITLE_ID   = 0x1F8;  // DEPRECATED: actually capital barony ID, use TITLE_ARRAY_PTR[0] instead
     constexpr size_t PRIMARY_TITLE_PTR  = 0x1F8;  // DEPRECATED: alias for CAPITAL_BARONY_ID
     constexpr size_t SUB_REALM_TITLES   = 0x1C8;  // HIGH: ptr, sub-realm/held titles list (8 accessors)
-    constexpr size_t REALM_TIER         = 0x1D4;  // MEDIUM: int32 (7=empire) (3 accessors)
+    constexpr size_t REALM_TIER         = 0x1D4;  // HIGH: int32 (7=empire) (3 accessors); the game's own script reads it: TierDifferenceComplexCompareTrigger, TitleWillLeaveSubRealmOnSuccessionTrigger
     // Government type (runtime-resolved — gov is DATA-DRIVEN so no static
     // symbol/string; found by scanning a live ruler's title_realm graph for an
     // object whose key std::string ends in "_government"). title_realm+0x3F0 → a
     // CGovernmentType*; its key std::string is at gov_obj+0x10. Verified across
     // mandala/celestial/administrative/nomad governments.
-    constexpr size_t GOVERNMENT_TYPE_PTR = 0x3F0;  // HIGH: ptr to CGovernmentType (name std::string @ +0x10)
+    constexpr size_t GOVERNMENT_TYPE_PTR = 0x3F0;  // MEDIUM (cited, not read again): ptr to CGovernmentType (name std::string @ +0x10)
 
     // Law container (confirmed)
     constexpr size_t LAW_CONTAINER      = 0x200;  // HIGH: ptr, CLaw array
@@ -3466,8 +3486,8 @@ namespace title_realm {
     // WARNING: Despite the name, these are HELD TITLE ID arrays, NOT vassal char IDs.
     // Confirmed by ANALYSIS_title_chain.md: FUN_0674db20 iterates these as title IDs.
     // For vassal enumeration, use liege-check via core_data::LIEGE_ID instead.
-    constexpr size_t VASSAL_LIST        = 0x1E0;  // HIGH: ptr, ACTUALLY held title ID array (MISLEADING NAME)
-    constexpr size_t VASSAL_COUNT       = 0x1EC;  // HIGH: int32, ACTUALLY held title count (MISLEADING NAME)
+    constexpr size_t VASSAL_LIST        = 0x1E0;  // MEDIUM (cited, not read again): ptr, ACTUALLY held title ID array (MISLEADING NAME)
+    constexpr size_t VASSAL_COUNT       = 0x1EC;  // MEDIUM (cited, not read again): int32, ACTUALLY held title count (MISLEADING NAME)
 
     // NOTE: 0x218 is the VASSAL CONTRACT array (same as VASSAL_CONTRACT_ARRAY below), NOT domain list
     constexpr size_t DOMAIN_LIST        = 0x218;  // DEPRECATED: actually vassal contract array (use VASSAL_CONTRACT_ARRAY)
@@ -3477,10 +3497,10 @@ namespace title_realm {
     // VERIFIED, CORRECTED semantics from compute_military_from_8_categories (FUN_068c3ac0)
     constexpr size_t MIL_CURRENT        = 0x2F0;  // HIGH: int32, total current soldiers (sum 8 categories) (param_2+0x60)
     constexpr size_t MIL_MAX            = 0x2F4;  // HIGH: int32, total max soldiers (sum 8 categories) (param_2+0x64)
-    constexpr size_t MIL_HIREABLE       = 0x2F8;  // HIGH: int32, hireable troops (holy orders if not imprisoned, mercs if hired) (param_2+0x68)
-    constexpr size_t MIL_WITHOUT_HIRES  = 0x2FC;  // HIGH: int32, max soldiers excluding holy orders+mercs (slots 0,1,4,5,6,7) (param_2+0x6C)
-    constexpr size_t MIL_OWN_DOMAIN_MAX = 0x300;  // HIGH: int32, slot 0 max (own domain levy max) (param_2+0x70)
-    constexpr size_t MIL_QUALITY_CURRENT_I64 = 0x308; // HIGH: int64, total quality current (sum 8 categories) (param_2+0x78)
+    constexpr size_t MIL_HIREABLE       = 0x2F8;  // MEDIUM (cited, not read again): int32, hireable troops (holy orders if not imprisoned, mercs if hired) (param_2+0x68)
+    constexpr size_t MIL_WITHOUT_HIRES  = 0x2FC;  // MEDIUM (cited, not read again): int32, max soldiers excluding holy orders+mercs (slots 0,1,4,5,6,7) (param_2+0x6C)
+    constexpr size_t MIL_OWN_DOMAIN_MAX = 0x300;  // MEDIUM (cited, not read again): int32, slot 0 max (own domain levy max) (param_2+0x70)
+    constexpr size_t MIL_QUALITY_CURRENT_I64 = 0x308;  // MEDIUM: int64, total quality current (sum 8 categories) (param_2+0x78); only the function that computes it (decompiled) and two builds' records; the name is our reading of the sum
     constexpr size_t MIL_QUALITY_MAX_I64 = 0x310; // HIGH: int64, total quality max (sum 8 categories) (param_2+0x80)
 
     // Compatibility aliases (DEPRECATED -- use corrected names above)
@@ -3523,7 +3543,8 @@ namespace title_realm {
     constexpr size_t IS_POWERFUL_VASSAL      = 0x1D9;  // HIGH: byte, true if this char is a powerful vassal of their liege
 
     // Designated heir (verified via GetDesignatedHeir FUN_0678d970)
-    constexpr size_t DESIGNATED_HEIR_REF     = 0x1B4;  // HIGH: uint32 character ref, designated heir
+    constexpr size_t DESIGNATED_HEIR_REF     = 0x1B4;  // HIGH: uint32 character ref, the heir he has designated; dump 1066 beside its save: set on the 2 of 5,114 rulers whose heir says designate_me_as_heir, to that heir, and on nobody else
+    constexpr size_t REALM_PRIEST_REF        = 0x1B8;  // HIGH: uint32 character ref, his realm priest, -1 none (accessor 0x06689f30; 1,510 of 1,522 are his own courtiers in the 1097 dump)
 
     // Succession: single heir title ref
     // For living rulers: ruler_data+0x3F0 stores a single heir-title reference.
@@ -3541,21 +3562,21 @@ namespace title_realm {
     constexpr size_t WAR_REF_ARRAY      = 0x318;  // HIGH: CPdxArray base (data_ptr at +0x00, count at +0x0C)
 
     // MaA regiment arrays (CPdxArray<uint32> regiment refs)
-    constexpr size_t PERSONAL_MAA_PTR   = 0x108;  // HIGH: CPdxArray<uint32> personal MaA regiment refs (data at +0x00, count at +0x0C)
-    constexpr size_t MERC_REGIMENT_PTR  = 0x138;  // HIGH: CPdxArray<uint32> mercenary company regiment refs
-    constexpr size_t HOLY_ORDER_REG_PTR = 0x150;  // HIGH: CPdxArray<uint32> holy order regiment refs
+    constexpr size_t PERSONAL_MAA_PTR   = 0x108;  // MEDIUM (cited, not read again): CPdxArray<uint32> personal MaA regiment refs (data at +0x00, count at +0x0C)
+    constexpr size_t MERC_COMPANIES_PTR = 0x138;  // HIGH: CPdxArray<uint32> the mercenary COMPANIES he has hired (ids of globals::MERC_COMPANY_DB, not of regiments); dump 1097: 59 of 59 name him as merc_company::HIRED_BY; the save's hired_by, 1098: every one asked
+    constexpr size_t HOLY_ORDERS_PTR    = 0x150;  // HIGH: CPdxArray<uint32> the holy ORDERS he has hired (the save's holy_orders by their id, not regiments); save 1098: 5 of 5 rulers asked are its hired_by
 
     // Tributary array (CPdxArray<uint32> tributary char refs)
     constexpr size_t TRIBUTARY_ARRAY    = 0x248;  // HIGH: CPdxArray<uint32> tributary refs (data at +0x00, count at +0x0C)
 
-    // MaA regiment ref array for army maintenance calc
-    constexpr size_t MAA_REGIMENT_REFS  = 0x278;  // HIGH: CPdxArray<uint32> MaA regiment refs (used by army maintenance)
+    // Raised armies (CPdxArray<uint32> of unit ids)
+    constexpr size_t RAISED_ARMY_IDS    = 0x278;  // HIGH: HasRaisedArmies returns this array and looks its ids up among the units; every_army walks it
 
-    // MaA owner link array (CMaaOwnerLink[], stride 0x38)
-    constexpr size_t MAA_OWNER_LINKS    = 0x290;  // HIGH: CMaaOwnerLink array (stride 0x38, used by military strength calc)
+    // His special soldiers (the military window's own list): an array of namespace event_troop, 0x38 bytes each
+    constexpr size_t EVENT_TROOPS       = 0x290;  // HIGH: the save's landed_data.event_troops; dumps 1066 and 867: the same groups, names and regiments for all 9,707 rulers. It was named MAA_OWNER_LINKS
 
     // Title MaA regiment array
-    constexpr size_t TITLE_MAA_REG_PTR  = 0x2A8;  // HIGH: CPdxArray<uint32> title MaA regiment refs
+    constexpr size_t HORDE_REGIMENTS_PTR = 0x2A8;  // HIGH: CPdxArray<uint32> the regiments of a nomad's horde (the save's landed_data.horde_regiments); save 1098: the same regiments for all 72 rulers with one, and none for any other. It was named TITLE_MAA_REG_PTR
 
     // Heir-to-my-titles data (accessed by FUN_0674dbe0 / GET_HEIR_TITLE_FOR_CHAR)
     // For dead chars, the equivalent is at death_data+0x88 instead.
@@ -3565,30 +3586,20 @@ namespace title_realm {
     constexpr size_t BARTER_ACCUMULATOR = 0x488;  // HIGH: int64 fp?, barter goods accumulator (income balance target)
 
     // Barter goods (int64 fixed-point /100000)
-    constexpr size_t BARTER_GOODS       = 0x490;  // HIGH: int64, barter goods currency
+    constexpr size_t BARTER_GOODS       = 0x490;  // HIGH: int64: the price check hands currency 4 to the game's money getter (0x06655990) beside the text RESOURCE_MISSING_BARTER_GOODS, and the getter reads it here
 
-    // Liege
-    // WARNING (independence-resolver fix): +0x448 is NOT a reliable liege
-    // CCharacter* in this build. It is NULL for most landed rulers (including genuine
-    // vassals) and, for many independents, a non-null *mapped sentinel/economy* object
-    // whose +0x18 char-id reads 0xFFFFFF (occasionally junk e.g. 0x6) — it does NOT point
-    // to a liege. The AUTHORITATIVE liege is PATH2: realm_parent(+0x1c0)→holder(+0x28)→
-    // id(+0x18); 0xFFFFFF is the engine's no-liege sentinel (normalize to 0). Use
-    // get_liege_id_from_addr (dispatch_router.cpp), do NOT read +0x448 raw for independence.
-    // FIX #liege_id: get_liege_id_from_addr now DB-validates the resolved id
-    // (validate_liege_id): the candidate's char-DB entry pointer must equal the pointer it was
-    // read from, so a small garbage/stale id (e.g. the live liege_id=3 symptom mid-recompute)
-    // is rejected on BOTH paths rather than leaking through the reject-set-only gate.
-    constexpr size_t LIEGE_PTR          = 0x448;  // MEDIUM: ptr, UNRELIABLE liege signal — see WARNING; use PATH2 realm-hierarchy
+    // The ruler's royal court. His liege is REALM_PARENT_OBJ -> realm_parent::HOLDER_CHAR_PTR
+    // (get_liege_id_from_addr in dispatch_router.cpp).
+    constexpr size_t ROYAL_COURT_PTR    = 0x448;  // HIGH: HasRoyalCourt tests it against null, HasCourtType and CourtAmenityLevel read through it; null = no royal court
     constexpr size_t SECONDARY_LIEGE    = 0x450;  // MEDIUM: ptr (3 accessors)
 
     // Realm parent object pointer (fallback liege resolution, mirrors FUN_067539c0)
-    constexpr size_t REALM_PARENT_OBJ   = 0x1C0;  // ptr to parent realm obj (liege's title data)
+    constexpr size_t REALM_PARENT_OBJ   = 0x1C0;  // HIGH: ptr to parent realm obj (liege's title data); the game's own script reads it: HouseLandShareInRealmTrigger, RealmToTitleDistanceSquaredTrigger, the list RealmBorderCounty
 }
 
 // Realm parent object (pointed to by title_realm+0x1C0)
 namespace realm_parent {
-    constexpr size_t HOLDER_CHAR_PTR    = 0x28;   // CCharacter* of the holder
+    constexpr size_t HOLDER_CHAR_PTR    = 0x28;  // HIGH: CCharacter* of the holder; the game's own script reads it: IsVassalOf and 33 more go from a ruler to his liege through it
 }
 
 // =============================================================================
@@ -3597,6 +3608,7 @@ namespace realm_parent {
 // =============================================================================
 namespace courtier_data {
     constexpr size_t LIEGE_CHAR_REF     = 0xC8;   // HIGH: uint32 packed char ref, liege of this courtier
+    constexpr size_t HOST_CHAR_REF      = 0xCC;   // HIGH: uint32 packed char ref, the ruler whose guest he is, -1 when none; dumps 867 and 1066: the save's court_data.host for all 10,000 guests, whose LIEGE_CHAR_REF is -1
     constexpr size_t KNIGHT_ARMY_INDEX  = 0xF8;   // HIGH: int32, knight army index (-1 = not raised)
     constexpr size_t KNIGHT_STATUS      = 0x10C;  // HIGH: int32, 0=forced, 1=default, 2=disallowed
 }
@@ -3609,13 +3621,12 @@ namespace diplomatic_data {
     // Legitimacy (int64 fixed-point /100000)
     constexpr size_t LEGITIMACY         = 0x28;   // HIGH: int64, legitimacy score
 
-    // War list: DEPRECATED — produces duplicate/stale entries (confirmed)
-    // Use title_realm::WAR_REF_ARRAY (char+0x1B8 +0x318) instead, which is CPdxArray<uint32> war refs.
-    constexpr size_t WAR_LIST_PTR       = 0x578;  // DEPRECATED: ptr to war ptr array (use title_realm::WAR_REF_ARRAY)
-    constexpr size_t WAR_LIST_COUNT     = 0x584;  // DEPRECATED: int32, war count (use title_realm::WAR_REF_ARRAY+0x0C)
-    // Truce list: confirmed via FUN_0676df20 — returns *(*(char+0x1c0)+0x6a0)
-    constexpr size_t TRUCE_LIST_PTR     = 0x6A0;  // HIGH: ptr to truce ptr array
-    constexpr size_t TRUCE_LIST_COUNT   = 0x6AC;  // HIGH: int32, truce count
+    // Neighbouring realms (character pointers): the script's is_realm_neighbor searches both arrays. His
+    // wars are title_realm::WAR_REF_ARRAY, his truces the slots of his relations (diplomatic_relation).
+    constexpr size_t NEIGHBOR_LIST_PTR  = 0x578;  // HIGH: ptr, the first array is_realm_neighbor searches
+    constexpr size_t NEIGHBOR_LIST_COUNT = 0x584;  // HIGH: int32
+    constexpr size_t NEIGHBOR_LIST_2_PTR = 0x6A0;  // HIGH: ptr, the second array is_realm_neighbor searches (0x0666df20 returns it)
+    constexpr size_t NEIGHBOR_LIST_2_COUNT = 0x6AC;  // HIGH: int32
 }
 
 // =============================================================================
@@ -3661,20 +3672,21 @@ namespace diplomatic_relation {
 
     // --- Side A truce (for CHAR_ID_LOW) ---
     constexpr size_t TRUCE_EXPIRY_A     = 0x28;   // HIGH: int32, CK3 date (8-byte write, hi32 likely zero)
-    constexpr size_t TRUCE_REASON_STR_A = 0x30;   // HIGH: std::string (0x20 bytes), war name/CB
-    constexpr size_t TRUCE_REASON_TYPE_A = 0x50;  // HIGH: int32, reason enum (0-3)
+    constexpr size_t TRUCE_REASON_STR_A = 0x30;  // MEDIUM (cited, not read again): std::string (0x20 bytes), war name/CB
+    constexpr size_t TRUCE_REASON_TYPE_A = 0x50;  // MEDIUM (cited, not read again): int32, reason enum (0-3)
 
     // --- Side B truce (for CHAR_ID_HIGH) ---
     constexpr size_t TRUCE_EXPIRY_B     = 0x58;   // HIGH: int32, CK3 date
-    constexpr size_t TRUCE_REASON_STR_B = 0x60;   // HIGH: std::string (0x20 bytes)
-    constexpr size_t TRUCE_REASON_TYPE_B = 0x80;  // HIGH: int32, reason enum
+    constexpr size_t TRUCE_REASON_STR_B = 0x60;  // MEDIUM (cited, not read again): std::string (0x20 bytes)
+    constexpr size_t TRUCE_REASON_TYPE_B = 0x80;  // MEDIUM (cited, not read again): int32, reason enum
 
     constexpr size_t TRUCE_SLOT_STRIDE  = 0x30;   // HIGH: bytes per truce side
     // The slot of character X (side A when X is CHAR_ID_LOW, else side B) is
     // X's ONE-WAY truce on the other: add_truce_one_way (FUN_04fc6000) writes TRUCE_ADD_ENTRY(rel,
     // scope.id, ...), and the war endings call it from scope:attacker with character = defender
     // (00_war_effects.txt), so the attacker's slot = "the attacker cannot attack him" (has_truce).
-    // Active: expiry != globals::TRUCE_SENTINEL_DATE and > today (TRUCE_EXPIRE), result != 3. The
+    // Active: expiry != globals::TRUCE_SENTINEL_DATE (all HasTruce, 0x06269520, looks at) and > today (TRUCE_EXPIRE).
+    // Result 3 is a truce from no war (a new tributary's) as well as an empty slot. The
     // result field holds the war ending (FUN_06364690 maps three tokens to 0/1/2; which is which:
     // see re_truce_relation_slot.md). bridge/include/truce_read.h is the reader.
 
@@ -3707,7 +3719,7 @@ namespace diplomatic_relation {
     constexpr int TRUCE_REASON_ATTACKER = 0;
     constexpr int TRUCE_REASON_DEFENDER = 1;
     constexpr int TRUCE_REASON_ALLY     = 2;
-    constexpr int TRUCE_REASON_INVALID  = 3;
+    constexpr int TRUCE_REASON_INVALID  = 3;  // MEDIUM (cited, not read again): no war's ending; NOT 'no truce'
 }
 
 // =============================================================================
@@ -3716,8 +3728,8 @@ namespace diplomatic_relation {
 namespace active_hook {
     constexpr size_t TOTAL_SIZE         = 0x28;   // HIGH: CActiveHook struct size
     constexpr size_t HOOK_TYPE_PTR      = 0x08;   // HIGH: SHookType* (hook type definition)
-    constexpr size_t EXPIRY_DATE        = 0x10;   // HIGH: int64, CK3 date when hook expires
-    constexpr size_t END_DATE           = 0x18;   // HIGH: int64, CK3 date when hook ends
+    constexpr size_t EXPIRY_DATE        = 0x10;  // HIGH: int32 date the hook ends (time_to_hook_expiry); 9999.1.1 = never
+    constexpr size_t USABLE_AGAIN_DATE  = 0x18;  // HIGH: int32 date from which a used strong or perpetual hook can be used again: use writes today + HOOK_COOLDOWN_DURATION_YEARS (0x06a6f830), and the window says 'can be used again after' it (0x06a6f260); 2.1.1 = never used
     constexpr size_t BACKING_SECRET_REF = 0x20;   // HIGH: uint32, ref to backing secret
 }
 
@@ -3726,7 +3738,7 @@ namespace active_hook {
 // =============================================================================
 namespace hook_type {
     constexpr size_t IS_STRONG          = 0x95;   // HIGH: bool, strong vs weak hook
-    constexpr size_t IS_PERPETUAL       = 0x96;   // HIGH: bool, perpetual (never expires)
+    constexpr size_t IS_PERPETUAL       = 0x96;  // HIGH: bool: use keeps the hook when it is set (0x06267040), and the window's text HOOK_STATE_PERPETUAL is chosen by it (0x06a6f260)
 }
 
 // =============================================================================
@@ -3737,12 +3749,12 @@ namespace relation_container {
     constexpr size_t ARRAY_PTR          = 0x20;   // HIGH: ptr to sorted relation entry array (from core_data)
     constexpr size_t CAPACITY           = 0x28;   // HIGH: int32, array capacity
     constexpr size_t COUNT              = 0x2C;   // HIGH: int32, number of relations
-    constexpr size_t ENTRY_STRIDE       = 0x10;   // HIGH: bytes per entry
+    constexpr size_t ENTRY_STRIDE       = 0x10;  // MEDIUM (cited, not read again): bytes per entry
     // Entry layout:
     //   +0x00: uint32 key (other character ID, for binary search)
     //   +0x04: uint32 (unknown/padding)
     //   +0x08: ptr    CDiplomaticRelation* (0x1F0 bytes)
-    constexpr size_t ENTRY_KEY          = 0x00;   // HIGH: uint32, other char ID
+    constexpr size_t ENTRY_KEY          = 0x00;  // MEDIUM (cited, not read again): uint32, other char ID
     constexpr size_t ENTRY_PTR          = 0x08;   // HIGH: ptr, CDiplomaticRelation*
 }
 
@@ -3767,11 +3779,11 @@ namespace truce_container {
 // HIGH confidence -- decompilation of FUN_06784ac0 and FUN_05c3a810
 // =============================================================================
 namespace claim_entry {
-    constexpr size_t ENTRY_SIZE         = 0x10;   // HIGH: 16 bytes per claim
+    constexpr size_t ENTRY_SIZE         = 0x10;  // MEDIUM (cited, not read again): 16 bytes per claim
     constexpr size_t VTABLE             = 0x00;   // HIGH: 8-byte CClaim::vftable pointer
-    constexpr size_t TITLE_ID           = 0x08;   // HIGH: uint32, title ID
-    constexpr size_t PRESSED            = 0x0C;   // HIGH: byte, 1=pressed/strong claim
-    constexpr size_t IMPLICIT           = 0x0D;   // HIGH: byte, 1=inherited from ancestor
+    constexpr size_t TITLE_ID           = 0x08;  // MEDIUM (cited, not read again): uint32, title ID
+    constexpr size_t PRESSED            = 0x0C;  // MEDIUM (cited, not read again): byte, 1=pressed/strong claim
+    constexpr size_t IMPLICIT           = 0x0D;  // MEDIUM (cited, not read again): byte, 1=inherited from ancestor
     // DEPRECATED: old name assumed +0x00 was title_ref, but it's actually the vtable
     constexpr size_t TITLE_REF          = 0x00;   // DEPRECATED: this is the vtable, not a title ref
 }
@@ -3815,16 +3827,16 @@ namespace trait_entry {
     constexpr size_t TRIG_OPINION_ARRAY = 0x120;  // HIGH: ptr to triggered opinion entries (stride ~0x230)
     constexpr size_t TRIG_OPINION_COUNT = 0x12C;  // HIGH: int32, triggered opinion count
 
-    // Compatibility map
-    constexpr size_t COMPATIBILITY_MAP  = 0x194;  // HIGH: compatibility = { trait = value ... }
+    // What its bearer thinks of other traits (bridge/include/trait_compat.h)
+    constexpr size_t COMPATIBILITY_ARRAY = 0x248;  // HIGH: CPdxArray of 0x18-byte entries: other trait +0x00 (valid when the byte +0x0C is 2), opinion int32 +0x10: the walk of the game's own sum (0x067514b0)
 
     // Group
-    constexpr size_t GROUP_NAME         = 0x260;  // HIGH: std::string, trait group name
+    constexpr size_t FLAG_ARRAY         = 0x260;  // HIGH: CPdxArray of 4-byte flags: HasTraitFlag and HasTraitWithFlag walk it
     constexpr size_t GROUP_PTR          = 0x280;  // HIGH: ptr to resolved CTraitGroup
 
     // Level tracks (from ParseField 0x357c + core dump validation)
     constexpr size_t LEVEL_TRACK_ARRAY  = 0x320;  // HIGH: ptr to SLevelTrackEntry[] (16-byte stride)
-    constexpr size_t LEVEL_TRACK_PACKED = 0x328;  // HIGH: packed: low32=count, high32=capacity
+    constexpr size_t LEVEL_TRACK_COUNT  = 0x32c;  // HIGH: uint32, by the array rule (pointer +0x320, capacity +0x328); equal to the capacity in all 297 traits of three dumps
     // Entry layout: [+0] ptr to related db object, [+8] uint32 value, [+0xC] uint32 type
     constexpr size_t LEVEL_TRACK_ENTRY_STRIDE = 16;
 
@@ -3834,19 +3846,19 @@ namespace trait_entry {
     constexpr size_t FLAGS              = 0x344;  // HIGH: uint32 bitfield (fully decoded, see trait_flags namespace)
     constexpr size_t CATEGORY           = 0x348;  // HIGH: byte (0=personality,1=edu,2=congenital,3-4=cmdr,5=lifestyle,6=fame,7=court,8=legend,9=genetic)
     constexpr size_t SEX_RELATED        = 0x349;  // HIGH: byte (0=default,1=male_only,2=female_only) — ParseField 0x2a58
-    constexpr size_t PARENT_INHERIT_SEX = 0x34A;  // HIGH: byte (0=male,1=female,2=all)
-    constexpr size_t CHILD_INHERIT_SEX  = 0x34B;  // HIGH: byte (0=male,1=female,2=all)
+    constexpr size_t PARENT_INHERIT_SEX = 0x34A;  // MEDIUM (cited, not read again): byte (0=male,1=female,2=all)
+    constexpr size_t CHILD_INHERIT_SEX  = 0x34B;  // MEDIUM (cited, not read again): byte (0=male,1=female,2=all)
 
     // Genetics / inheritance
-    constexpr size_t INHERIT_CHANCE     = 0x34C;  // HIGH: int32, 0-100
-    constexpr size_t BOTH_PARENT_CHANCE = 0x350;  // HIGH: int32, 0-100
+    constexpr size_t INHERIT_CHANCE     = 0x34C;  // MEDIUM (cited, not read again): int32, 0-100
+    constexpr size_t BOTH_PARENT_CHANCE = 0x350;  // MEDIUM (cited, not read again): int32, 0-100
     constexpr size_t BASTARD_TYPE       = 0x354;  // HIGH: byte (0=none,1=illegit,2=legit) — ParseField 0x3086
     constexpr size_t BASTARD_TYPE_ALT   = 0x355;  // HIGH: byte — ParseField 0x3087
 
     // Opinion modifiers (CORRECTED from an earlier reading)
-    constexpr size_t SAME_OPINION       = 0x388;  // HIGH: int32, same-trait opinion bonus
-    constexpr size_t SAME_FAITH_OPINION = 0x38C;  // HIGH: int32, same-trait same-faith opinion
-    constexpr size_t OPPOSITE_OPINION   = 0x390;  // HIGH: int32, opposite-trait opinion malus
+    constexpr size_t SAME_OPINION       = 0x388;  // MEDIUM (cited, not read again): int32, same-trait opinion bonus
+    constexpr size_t SAME_FAITH_OPINION = 0x38C;  // MEDIUM (cited, not read again): int32, same-trait same-faith opinion
+    constexpr size_t OPPOSITE_OPINION   = 0x390;  // MEDIUM (cited, not read again): int32, opposite-trait opinion malus
     // The age limits are optional<int32>: the value, then an engaged byte. The value
     // is meaningful only when the byte is 1 (berserker's unset value reads 32656).
     // HIGH: all 297 traits of the 867 start dump against
@@ -3873,19 +3885,19 @@ namespace trait_entry {
 
 // CTrait Flags Bitfield — fully decoded from ParseField decompilation
 namespace trait_flags {
-    constexpr uint32_t PHYSICAL               = 0x001;  // ParseField 0x358c
-    constexpr uint32_t GENETIC                = 0x002;  // ParseField 0x3088
+    constexpr uint32_t PHYSICAL               = 0x001;  // MEDIUM (cited, not read again): ParseField 0x358c
+    constexpr uint32_t GENETIC                = 0x002;  // MEDIUM (cited, not read again): ParseField 0x3088
     constexpr uint32_t INHERIT_REAL_FATHER     = 0x004;  // ParseField 0x3089
     constexpr uint32_t SPECIAL_LEGEND          = 0x008;  // ParseField 0x2852
-    constexpr uint32_t DISABLE_COMBAT_LEADER   = 0x010;  // ParseField 0x2d7f
+    constexpr uint32_t DISABLE_COMBAT_LEADER   = 0x010;  // MEDIUM (cited, not read again): ParseField 0x2d7f
     constexpr uint32_t NO_CHILDREN_INV         = 0x020;  // ParseField 0x2de3
-    constexpr uint32_t EDUCATION_TYPE          = 0x040;  // ParseField 0x34ff
-    constexpr uint32_t IMMORTAL                = 0x080;  // ParseField 0x29ab
-    constexpr uint32_t INCAPACITATING          = 0x100;  // ParseField 0x308a
-    constexpr uint32_t GOOD_GENETIC            = 0x200;  // ParseField 0xcd0
+    constexpr uint32_t EDUCATION_TYPE          = 0x040;  // MEDIUM (cited, not read again): ParseField 0x34ff
+    constexpr uint32_t IMMORTAL                = 0x080;  // MEDIUM (cited, not read again): ParseField 0x29ab
+    constexpr uint32_t INCAPACITATING          = 0x100;  // MEDIUM (cited, not read again): ParseField 0x308a
+    constexpr uint32_t GOOD_GENETIC            = 0x200;  // MEDIUM (cited, not read again): ParseField 0xcd0
     constexpr uint32_t ENCYCLOPEDIA_INV        = 0x400;  // ParseField 0x34b3
     constexpr uint32_t RULER_DESIGNER_INV      = 0x800;  // ParseField 0x31a4
-    constexpr uint32_t ENABLES_INBRED          = 0x1000; // ParseField 0x3943
+    constexpr uint32_t ENABLES_INBRED          = 0x1000;  // MEDIUM (cited, not read again): ParseField 0x3943
 }
 
 // =============================================================================
@@ -3906,15 +3918,14 @@ namespace faction {
 // =============================================================================
 namespace province {
     constexpr size_t TEMPLATE_PTR       = 0x008;  // HIGH: CJominiProvinceTemplate* (runtime-verified)
-    constexpr size_t BUILDING_SLOT_DATA = 0x1F8;  // MEDIUM: building slot data
-    constexpr size_t HOLDING_TYPE_PTR   = 0x200;  // MEDIUM: ptr, holding type
+    constexpr size_t BUILDING_SLOT_DATA = 0x1F8;  // HIGH: building slot data; the game's own script reads it: HasBuildingTrigger, BuildingLeviesTrigger, BuildingMaxGarrisonTrigger, HasBuildingOrHigherTrigger
+    constexpr size_t HOLDING_TYPE_PTR   = 0x200;  // HIGH: ptr, holding type; the game's own script reads it: HasHoldingTypeTrigger
     constexpr size_t HAS_HOLDER_FLAG    = 0x208;  // MEDIUM: byte
     constexpr size_t PARENT_BARONY_ID   = 0x250;  // MEDIUM: int32
-    constexpr size_t HOLDER_CHAR_ID     = 0x270;  // MEDIUM: uint32
     constexpr size_t BARONY_TITLE_ID    = 0x318;  // HIGH: uint32, barony title ID (runtime-verified; FUN_05cb7700
                                                   //   reads it to build a county task's scope:county = title(+0x318).DE_JURE_PARENT)
     constexpr size_t PROVINCE_ID        = 0x10;   // HIGH: u32, the province's own id (FUN_074ebe90(p+8)); province_map round trip 407/407. Same field as ID below
-    constexpr size_t COUNTY_DATA_PTR    = 0x428;  // HIGH: CCounty* (confirmed via FUN_06312be0 setter)
+    constexpr size_t COUNTY_DATA_PTR    = 0x428;  // MEDIUM (cited, not read again): CCounty* (confirmed via FUN_06312be0 setter)
     // The map units standing on the province, the list ArmyDisbandCore (image 0x066891b0) walks for
     // CANNOT_DISBAND_ENEMY_OR_HOSTILE_ARMIES_AROUND over the army's county and its neighbours: u32 owner-link ids
     // (army_owner_link::ID; the owner at +0x16C). HIGH: the decompile + re/coredump/probe_province_units.py, every
@@ -3954,13 +3965,13 @@ namespace active_council_task {
     // HIGH: decompile (both) + serializer token `progress` + dump 1097: non-zero on exactly
     // the percentage tasks (fabricate 29/29 in 4.2..88.8 %, conversion 182, promote_culture
     // 50, find_secrets 20 of 23), 0 on every other task type; none above 100.
-    constexpr size_t PROGRESS           = 0x20;   // HIGH: int64 x100000 (percentage tasks only)
+    constexpr size_t PROGRESS           = 0x20;  // MEDIUM (cited, not read again): int64 x100000 (percentage tasks only)
     constexpr int64_t PROGRESS_FULL     = 10000000; // HIGH: the clamp / finish value
     constexpr size_t LAST_COUNCILLOR_CHANGE = 0x28; // HIGH name (token), MEDIUM type: game date (null = DAT_0c3573c8)
-    constexpr size_t LAST_APPOINTED_COUNCILLOR = 0x30; // HIGH name (token): uint32 character id, -1 none
+    constexpr size_t LAST_APPOINTED_COUNCILLOR = 0x30; // HIGH: uint32 character id, -1 none; stays when he leaves (save of 1098.10.10: 1,445 of 1,445)
     constexpr size_t PENDING_FLAG       = 0x34;   // MEDIUM: byte, not saved; a set byte sends the task to the
                                                   //   cancel list at its next validity check (FUN_05cc5fa0)
-    constexpr size_t FROZEN             = 0x35;   // HIGH: byte, `frozen`; FUN_05cc8880 adds no progress while set
+    constexpr size_t FROZEN             = 0x35;  // MEDIUM (cited, not read again): byte, `frozen`; FUN_05cc8880 adds no progress while set
     constexpr size_t OWNER              = 0x38;   // HIGH: uint32 councillor id (= globals::COUNCIL_POS_COUNCILLOR_ID)
     constexpr size_t COURT_OWNER        = 0x3C;   // HIGH: uint32 ruler id (= globals::COUNCIL_POS_CTX_RULER)
     constexpr size_t TARGET             = 0x40;   // HIGH: scope {u16 tag; u32 id @+8} (globals::COUNCIL_POS_TASK_TARGET_*)
@@ -3979,7 +3990,7 @@ namespace council_task_type {
                                                   //   increase_control 2; kurultai_exploit_area 3). FUN_05cb8350:
                                                   //   1 and 5 pass at once, 2/3/4 test the ruler's realm/domain/
                                                   //   neighbours, any other value fails (4/5 not seen in a dump)
-    constexpr size_t PROGRESS_KIND      = 0x44;   // HIGH: int32 0 infinite, 1 percentage, 2 value
+    constexpr size_t PROGRESS_KIND      = 0x44;  // MEDIUM (cited, not read again): int32 0 infinite, 1 percentage, 2 value
     constexpr size_t DEFAULT_TASK       = 0x278;  // HIGH: byte, default_task = yes (never cancelled by the check)
     constexpr size_t RESTART_ON_FINISH  = 0x279;  // HIGH: byte, restart_on_finish (fabricate 1)
     constexpr size_t TRIGGER_VALID_CHARACTER = 0x280; // HIGH: is_valid_showing_failures_only (FUN_05cb7c40, 2nd)
@@ -4010,8 +4021,8 @@ namespace building_slots {
     constexpr size_t SLOT_COUNT          = 0x24;   // HIGH: int32, slots of the holding (FUN_0611da40 bounds the slot index by it; the 867 dump)
     constexpr size_t CONSTRUCTING        = 0x70;   // HIGH: CBuildingType* under construction, 0 when none (decompile; live l6_buildings)
     constexpr size_t CONSTRUCTING_SLOT   = 0x78;   // HIGH: int32, its slot (decompile; live)
-    constexpr size_t CONSTRUCTING_START  = 0x7C;   // HIGH: int32 raw game date the order was given (game_state::GAME_DATE copied; decompile; live)
-    constexpr size_t CONSTRUCTING_BY     = 0xE0;   // HIGH: uint32 full character id that ordered it (decompile; live)
+    constexpr size_t CONSTRUCTING_START  = 0x7C;  // MEDIUM (cited, not read again): int32 raw game date the order was given (game_state::GAME_DATE copied; decompile; live)
+    constexpr size_t CONSTRUCTING_BY     = 0xE0;  // MEDIUM (cited, not read again): uint32 full character id that ordered it (decompile; live)
     // The construction's progress. The start (FUN_0611da40) sets
     // REMAINING to the building's construction days * 100000 and SPEED to 0. The daily
     // advance (FUN_0611e610) subtracts 1e10 / SPEED from REMAINING, and when SPEED < 1 sets
@@ -4021,8 +4032,8 @@ namespace building_slots {
     // constructions, every SPEED between 65000 and 160000 (90000 x100, 100000 x97).
     // Live: a 730-day hunting_grounds_01 started through ADD_CONSTRUCTION_EXECUTE
     // stood finished two days later, so the bridge refreshes SPEED after the execute.
-    constexpr size_t CONSTRUCTING_REMAINING = 0x88; // HIGH: int64, days left * 100000 (decompile, dump 1097)
-    constexpr size_t CONSTRUCTING_SPEED  = 0xE8;   // HIGH: int64, time factor * 100000; < 1 finishes the build on the next advance (decompile, dump 1097)
+    constexpr size_t CONSTRUCTING_REMAINING = 0x88;  // MEDIUM (cited, not read again): int64, days left * 100000 (decompile, dump 1097)
+    constexpr size_t CONSTRUCTING_SPEED  = 0xE8;  // MEDIUM (cited, not read again): int64, time factor * 100000; < 1 finishes the build on the next advance (decompile, dump 1097)
 }
 
 // =============================================================================
@@ -4030,9 +4041,9 @@ namespace building_slots {
 // Geographic adjacency data is here. Computed from map image at startup.
 // =============================================================================
 namespace province_template {
-    constexpr size_t CENTER_X            = 0x008;  // HIGH: int32, map pixel x coordinate
-    constexpr size_t CENTER_Y            = 0x00c;  // HIGH: int32, map pixel y coordinate
-    constexpr size_t PROVINCE_ID         = 0x024;  // HIGH: int32, province ID (matches definition.csv)
+    constexpr size_t CENTER_X            = 0x008;  // MEDIUM (cited, not read again): int32, map pixel x coordinate
+    constexpr size_t CENTER_Y            = 0x00c;  // MEDIUM (cited, not read again): int32, map pixel y coordinate
+    constexpr size_t PROVINCE_ID         = 0x024;  // MEDIUM (cited, not read again): int32, province ID (matches definition.csv)
     constexpr size_t ADJACENCY_ARRAY_PTR = 0x050;  // HIGH: ptr to SAdjacency[] (CPdxArray data_ptr)
     constexpr size_t ADJACENCY_CAPACITY  = 0x058;  // HIGH: int32, CPdxArray capacity
     constexpr size_t ADJACENCY_COUNT     = 0x05c;  // HIGH: int32, number of adjacent provinces
@@ -4041,18 +4052,18 @@ namespace province_template {
     // "floodplains","desert_mountains","oasis","terraced_hills"). HIGH — core dump
     // the 1097 dump: 300+ provinces clustered into exactly 15 distinct ptrs, all
     // sharing vtable 0x...ce5800 and decoding to valid CK3 terrain keys.
-    constexpr size_t TERRAIN_TYPE_PTR    = 0x0b8;  // HIGH: ptr, CTerrainType* (key at +0x10, db_object::NAME_KEY)
+    constexpr size_t TERRAIN_TYPE_PTR    = 0x0b8;  // MEDIUM (cited, not read again): ptr, CTerrainType* (key at +0x10, db_object::NAME_KEY)
 }
 
 // SAdjacency struct (stride 0x30 = 48 bytes)
 // Element of province_template::ADJACENCY_ARRAY_PTR
 namespace adjacency {
-    constexpr size_t TYPE_FLAGS          = 0x00;   // MEDIUM: int32, 0=land, 2=? (sea/river?)
-    constexpr size_t NEIGHBOR_PROV_ID    = 0x04;   // HIGH: int32, neighbor province ID
-    constexpr size_t DISTANCE            = 0x10;   // MEDIUM: int32, distance (fixed-point)
+    constexpr size_t TYPE_FLAGS          = 0x00;  // LOW: int32, 0=land, 2=? (sea/river?); the values were seen and their meaning guessed (the comment itself asks 'sea?')
+    constexpr size_t NEIGHBOR_PROV_ID    = 0x04;  // MEDIUM (cited, not read again): int32, neighbor province ID
+    constexpr size_t DISTANCE            = 0x10;  // LOW: int32, distance (fixed-point); the values were seen and their meaning guessed (the comment itself asks 'sea?')
     constexpr size_t CROSSING_X          = 0x18;   // MEDIUM: int32, crossing point x pixel
     constexpr size_t CROSSING_Y          = 0x1c;   // MEDIUM: int32, crossing point y pixel
-    constexpr size_t STRIDE              = 0x30;   // 48 bytes per adjacency entry
+    constexpr size_t STRIDE              = 0x30;  // MEDIUM (cited, not read again): 48 bytes per adjacency entry
 }
 
 // =============================================================================
@@ -4060,9 +4071,9 @@ namespace adjacency {
 // Used for capital-to-capital Euclidean distance filtering.
 // =============================================================================
 namespace diplomatic_range {
-    constexpr int MAXIMUM_RANGE            = 1000;    // HIGH: map pixels (from 00_defines.txt)
+    constexpr int MAXIMUM_RANGE            = 1000;  // MEDIUM (cited, not read again): map pixels (from 00_defines.txt)
     constexpr int MAXIMUM_RANGE_RESTRICTED = 750;     // HIGH: restricted game rule variant
-    constexpr int MAXIMUM_RANGE_SQUARED    = 1000000; // derived: 1000² for squared distance comparison
+    constexpr int MAXIMUM_RANGE_SQUARED    = 1000000;  // MEDIUM (cited, not read again): derived: 1000² for squared distance comparison
 }
 
 // =============================================================================
@@ -4103,8 +4114,8 @@ namespace ai_ctrl {
     constexpr size_t MILITARY_POWER     = 0x08;   // int64: computed military power (Boldness-adjusted)
     constexpr size_t STATE              = 0x10;   // int32: government type from landed data. Must be > 1 for eligibility
     constexpr size_t RANK_DATA          = 0x14;   // uint16: character rank/tier data
-    constexpr size_t FLAGS              = 0x16;   // byte: bit0=is_player, bit1=is_ai_active, bit2=mil_threshold, bit3=gov_flag_0x400
-    constexpr size_t CHARACTER_PTR      = 0x18;   // ptr: CCharacter* being controlled
+    constexpr size_t FLAGS              = 0x16;  // MEDIUM (cited, not read again): byte: bit0=is_player, bit1=is_ai_active, bit2=mil_threshold, bit3=gov_flag_0x400
+    constexpr size_t CHARACTER_PTR      = 0x18;  // MEDIUM (cited, not read again): ptr: CCharacter* being controlled
     constexpr size_t EXT_STATE_PTR      = 0x20;   // ptr: extended state (war eval, tick counters, etc.)
     // AI_ENABLED's provenance is INDEPENDENT of the block citation above, and is
     // a dedicated engine setter whose entire body is the write — HIGH:
@@ -4116,7 +4127,7 @@ namespace ai_ctrl {
     // core_data + AI_CONTROLLER (0x278), and this struct already holds a separate
     // CCharacter* at +0x18. The receiver TYPE is disputed and is an open
     // question; the entry, the size and the store are true either way.
-    constexpr size_t AI_ENABLED         = 0x28;   // byte: AI enabled for this character (checked in MainTick)
+    constexpr size_t AI_ENABLED         = 0x28;  // MEDIUM (cited, not read again): byte: AI enabled for this character (checked in MainTick)
     constexpr size_t DAILY_FLAG         = 0x29;   // byte: if 0, forces daily category bucket
     constexpr size_t IS_SUSPENDED       = 0x2A;   // byte: if 1, IsEligible returns false; a council-pin read: set to 1 only by FUN_04deedd0 (a player object attaching), so MEDIUM = 'human-held'. Gates ~50 AI subsystems: NOT a per-seat council switch (re_council_ai.md, candidate C)
     // Extended state offsets (relative to *(ai_ctrl + EXT_STATE_PTR))
@@ -4216,8 +4227,8 @@ namespace ai_mgr {
     constexpr size_t VTABLE             = 0x00;   // ptr: vtable (14 virtual functions)
     constexpr size_t INTERNAL_VTABLE    = 0x08;   // ptr: internal vtable
     constexpr size_t CHAR_DB_REF        = 0x20;   // ptr: character database reference
-    constexpr size_t RNG_SEED           = 0x28;   // uint32: RNG counter
-    constexpr size_t RNG_SECONDARY      = 0x2c;   // uint32: RNG secondary
+    constexpr size_t RNG_SEED           = 0x28;  // MEDIUM (cited, not read again): uint32: RNG counter
+    constexpr size_t RNG_SECONDARY      = 0x2c;  // MEDIUM (cited, not read again): uint32: RNG secondary
     constexpr size_t STRATEGY_ARRAY     = 0x48;   // ptr: CAIStrategy* array
     constexpr size_t STRATEGY_COUNT     = 0x54;   // int: strategy count
     // Category queues (8 total, 0x18 bytes each)
@@ -4281,12 +4292,12 @@ namespace interaction_db_internal {
 // Interaction Hash Table (at *(INTERACTION_DB + 0x1b0))
 // =============================================================================
 namespace interaction_ht {
-    constexpr size_t TABLE_OFFSET       = 0x1b0;  // offset from interaction DB singleton
-    constexpr size_t CAPACITY_OFFSET    = 0x1bc;  // uint32: hash table capacity (mask)
+    constexpr size_t TABLE_OFFSET       = 0x1b0;  // HIGH: offset from interaction DB singleton; the look-up by script key inside IsCharacterInteractionValid, HasFocus and 60 more triggers reads it
+    constexpr size_t CAPACITY_OFFSET    = 0x1bc;  // HIGH: uint32: hash table capacity (mask); the look-up by script key inside IsCharacterInteractionValid, HasFocus and 60 more triggers reads it
     constexpr size_t LOCK_FLAG_OFFSET   = 0xf10;  // byte: lock flag (needs locking if 0)
     constexpr size_t LOCK_OFFSET        = 0xed0;  // lock object for thread safety
     constexpr size_t SENTINEL_OFFSET    = 0x1c0;  // byte: sentinel chain length
-    constexpr size_t ENTRY_SIZE         = 0x18;   // 24 bytes per entry
+    constexpr size_t ENTRY_SIZE         = 0x18;  // MEDIUM (cited, not read again): 24 bytes per entry
     // Entry layout (confirmed from CMD_AI_TRY_INTERACTION decompilation):
     // +0x00: (padding)
     // +0x04: byte valid (non-zero = occupied, 0 = empty)
@@ -4319,7 +4330,7 @@ namespace war_db {
     // war_id encoding (validated across 41 wars in 2 dumps).
     constexpr uint32_t WAR_ID_GEN_SHIFT = 24;
     constexpr uint32_t WAR_ID_GEN_MASK  = 0xFF000000;  // (gen << 24) — incremented on slot reuse
-    constexpr uint32_t WAR_ID_IDX_MASK  = 0x00FFFFFF;  // slot table index
+    constexpr uint32_t WAR_ID_IDX_MASK  = 0x00FFFFFF;  // MEDIUM (cited, not read again): slot table index
     constexpr uint32_t WAR_ID_INVALID   = 0xFFFFFFFF;  // CWar::IsValid sentinel (= NullWar.war_id)
 }
 
@@ -4331,13 +4342,13 @@ namespace war_db {
 // Cross-validated against 87-war 1097 dump; CCasusBelli vtable corrected.
 // =============================================================================
 namespace war_obj {
-    constexpr size_t VTABLE             = 0x00;   // HIGH: ptr, CWar vtable
+    constexpr size_t VTABLE             = 0x00;  // MEDIUM (cited, not read again): ptr, CWar vtable
     constexpr size_t WAR_ID             = 0x08;   // HIGH: uint32, war ID (init 0xFFFFFFFF)
     constexpr size_t INTERNAL_VTABLE    = 0x10;   // HIGH: ptr, CWar internal vtable
     constexpr size_t DB_REF             = 0x18;   // HIGH: uint32, TPdxRef game object ref (assigned by FUN_063d3580 via game state DB)
 
     // Attacker CWarSide (0x30 bytes starting at +0x20)
-    constexpr size_t ATK_SIDE_VTABLE    = 0x20;   // HIGH: CWarSide::vftable
+    constexpr size_t ATK_SIDE_VTABLE    = 0x20;  // MEDIUM (cited, not read again): CWarSide::vftable
     constexpr size_t ATK_PARTICIPANT    = 0x28;   // HIGH: CPdxArray of CWarParticipant* (ptr stride=8, count at +0x0C). Dereference each entry!
     constexpr size_t ATK_PART_CAPACITY  = 0x30;   // HIGH: uint32, CPdxArray capacity for attacker participants
     constexpr size_t ATK_PART_COUNT     = 0x34;   // HIGH: int32, attacker participant count (*(side+0x14))
@@ -4345,7 +4356,7 @@ namespace war_obj {
     constexpr size_t ATK_SIDE_FLAGS     = 0x48;   // HIGH: byte, attacker side flags
 
     // Defender CWarSide (0x30 bytes starting at +0x50)
-    constexpr size_t DEF_SIDE_VTABLE    = 0x50;   // HIGH: CWarSide::vftable
+    constexpr size_t DEF_SIDE_VTABLE    = 0x50;  // MEDIUM (cited, not read again): CWarSide::vftable
     constexpr size_t DEF_PARTICIPANT    = 0x58;   // HIGH: CPdxArray of CWarParticipant* (ptr stride=8, count at +0x0C). Dereference each entry!
     constexpr size_t DEF_PART_CAPACITY  = 0x60;   // HIGH: uint32, CPdxArray capacity for defender participants
     constexpr size_t DEF_PART_COUNT     = 0x64;   // HIGH: int32, defender participant count (*(side+0x14))
@@ -4364,18 +4375,13 @@ namespace war_obj {
     constexpr size_t START_DATE_PACKED  = 0x80;   // HIGH: uint64 = raw clock (lo dword) + packed Y/M/D (hi dword)
     constexpr size_t START_DATE_RAW     = 0x80;   // HIGH: uint32, raw clock ticks at declaration
     constexpr size_t START_DATE_YMD     = 0x84;   // HIGH: uint32, (year<<16)|((month-1)<<8)|(day-1); 0xFFFFFFFF = unset
-    // CORRECTION: this is NOT an end date. WAR_CONSTRUCTOR never writes
-    // it, WAR_END_CORE never writes it, and it reads 0 in all 87 wars of
-    // the 1097 dump. The war is memset to zero the instant it ends,
-    // so no end date could survive here anyway. Kept (and still emitted, raw,
-    // as `end_date_field_raw`) so the disproof is visible rather than silently
-    // re-guessed. The observable end date comes from the game clock sampled
-    // inside the WAR_END_CORE hook. Was labelled HIGH on no stated evidence.
-    constexpr size_t END_DATE_PACKED    = 0x88;   // REFUTED: always 0; NOT an end date
+    // Not an end date: a war is zeroed the instant it ends, and nothing that starts or ends one writes
+    // here. The end date comes from the game clock, sampled inside the WAR_END_CORE hook.
+    constexpr size_t MAX_SCORE_DATE     = 0x88;  // HIGH: int32 date the war score reached its maximum, with the byte +0x90 (DaysSinceReachedMaxWarScore)
     constexpr size_t ACTIVE_FLAG        = 0x90;   // DEPRECATED: always reads inactive. Use IS_ENDED (0x2F8) instead (confirmed)
 
     // CCasusBelli sub-object (0x1A0 bytes at +0x98, constructor FUN_05b5a820)
-    constexpr size_t CB_SUBOBJ          = 0x98;   // HIGH: ptr, CCasusBelli::vftable (cb+0x00)
+    constexpr size_t CB_SUBOBJ          = 0x98;  // MEDIUM (cited, not read again): ptr, CCasusBelli::vftable (cb+0x00)
     constexpr size_t CB_TYPE_REF        = 0xA0;   // HIGH: uint64, CB type reference (cb+0x08)
     constexpr size_t CB_TARGET          = 0xA8;   // HIGH: type tag (cb+0x10), always 0x12 across 11 wars in probe — NOT a title/char ref. Use CB_TITLE_ARRAY (0x210) or PRIMARY_DEF_REF (0x22C) for actual target.
     constexpr size_t CB_WAR_ID          = 0xB0;   // HIGH: uint32, CB back-reference to owning war ID (cb+0x18)
@@ -4406,21 +4412,21 @@ namespace war_obj {
     constexpr size_t PRIMARY_DEF_REF    = 0x22C;  // HIGH: uint32, defender char ref, MUTABLE — follows the contested title
     constexpr size_t CB_PARAM_1         = 0x228;  // DEPRECATED: alias, actually PRIMARY_ATK_REF
     constexpr size_t CB_PARAM_2         = 0x22C;  // DEPRECATED: alias, actually PRIMARY_DEF_REF
-    constexpr size_t CLAIMANT_REF       = 0x230;  // HIGH: uint32, claimant char ref for claim_cb (= cb+0x198); 0xFFFFFFFF for non-claim CBs
+    constexpr size_t CLAIMANT_REF       = 0x230;  // MEDIUM (cited, not read again): uint32, claimant char ref for claim_cb (= cb+0x198); 0xFFFFFFFF for non-claim CBs
 
     // Ticking war score (raw memory, no function calls needed)
-    constexpr size_t ATK_TICKING_SCORE   = 0x40;   // HIGH: int64, fixed-point / 100k, attacker ticking score accumulator
-    constexpr size_t ATK_TICKING_ENABLED = 0x48;   // HIGH: byte, attacker ticking enabled flag
-    constexpr size_t DEF_TICKING_SCORE   = 0x70;   // HIGH: int64, fixed-point / 100k, defender ticking score accumulator
-    constexpr size_t DEF_TICKING_ENABLED = 0x78;   // HIGH: byte, defender ticking enabled flag
+    constexpr size_t ATK_TICKING_SCORE   = 0x40;  // MEDIUM (cited, not read again): int64, fixed-point / 100k, attacker ticking score accumulator
+    constexpr size_t ATK_TICKING_ENABLED = 0x48;  // MEDIUM (cited, not read again): byte, attacker ticking enabled flag
+    constexpr size_t DEF_TICKING_SCORE   = 0x70;  // MEDIUM (cited, not read again): int64, fixed-point / 100k, defender ticking score accumulator
+    constexpr size_t DEF_TICKING_ENABLED = 0x78;  // MEDIUM (cited, not read again): byte, defender ticking enabled flag
 
     // Score enforcement (WAR_SCORE_UPDATE writes when |score| >= 100)
     constexpr size_t SCORE_ENFORCE_DATE = 0x254;  // HIGH: uint64, date when ±100 enforcement triggers
     constexpr size_t SCORE_ENFORCE_FLAG = 0x25c;  // HIGH: byte, whether score enforcement is pending
 
     // Battle data
-    constexpr size_t BATTLE_LIST_PTR    = 0x238;  // HIGH: ptr, battle object array
-    constexpr size_t BATTLE_COUNT       = 0x244;  // HIGH: int32, battle count
+    constexpr size_t BATTLE_LIST_PTR    = 0x238;  // MEDIUM (cited, not read again): ptr, battle object array
+    constexpr size_t BATTLE_COUNT       = 0x244;  // MEDIUM (cited, not read again): int32, battle count
     constexpr size_t BATTLE_ALLOCATOR   = 0x248;  // HIGH: ptr, allocator for battle array
 
     // War flags (varies per war, most wars have byte1=0x01)
@@ -4440,12 +4446,12 @@ namespace war_obj {
 
     // War name (std::string SSO, preceded by allocator at +0x2D0)
     constexpr size_t NAME_ALLOCATOR     = 0x2D0;  // HIGH: ptr, string allocator for war name
-    constexpr size_t NAME_DATA_PTR      = 0x2D8;  // HIGH: SSO string data ptr
+    constexpr size_t NAME_DATA_PTR      = 0x2D8;  // MEDIUM (cited, not read again): SSO string data ptr
     constexpr size_t NAME_LENGTH        = 0x2E0;  // HIGH: size_t, name length
     constexpr size_t NAME_INLINE_BUF    = 0x2E8;  // HIGH: SSO inline buffer (16 bytes)
 
     // Active/ended flag (confirmed: 0=active, non-zero=ended)
-    constexpr size_t IS_ENDED           = 0x2F8;  // HIGH: byte, 0=active, non-0=ended. Set by WAR_END_CORE, which then wipes the object — see funcs::WAR_END_CORE.
+    constexpr size_t IS_ENDED           = 0x2F8;  // MEDIUM (cited, not read again): byte, 0=active, non-0=ended. Set by WAR_END_CORE, which then wipes the object — see funcs::WAR_END_CORE.
     constexpr size_t END_SUPPRESS_MSG   = 0x2F9;  // MEDIUM: byte, read by WAR_END_CORE to suppress the result message
     constexpr size_t END_BLOCKED        = 0x2FA;  // MEDIUM: byte, war exempt from the invalidation sweep (FUN_066c7f70)
     constexpr size_t END_IN_PROGRESS    = 0x2FB;  // MEDIUM: byte, re-entrancy guard set around the invalidation check
@@ -4495,7 +4501,7 @@ namespace war_obj {
 // =============================================================================
 namespace war_participant {
     constexpr size_t VTABLE             = 0x00;   // HIGH: ptr, CWarParticipant::vftable
-    constexpr size_t CHAR_ID            = 0x08;   // HIGH: uint32, participant character ID
+    constexpr size_t CHAR_ID            = 0x08;  // MEDIUM (cited, not read again): uint32, participant character ID
     constexpr size_t JOIN_DATA          = 0x0C;   // HIGH: uint64, join date or CB ref
     constexpr size_t CONTRIBUTION       = 0x14;   // HIGH: uint64, contribution (init 0)
     constexpr size_t FLAGS              = 0x1C;   // HIGH: uint32, flags/status (init 0)
@@ -4517,7 +4523,7 @@ namespace war_rules {
 // =============================================================================
 namespace battle {
     constexpr size_t SCORE              = 0x40;   // HIGH: int64, battle score
-    constexpr size_t SIDE_FLAG          = 0x48;   // HIGH: byte, 0=attacker, non-zero=defender (decompilation confirmed)
+    constexpr size_t SIDE_FLAG          = 0x48;   // HIGH: byte, 1 = the attacker won (the save's word attacker_won, CBattleResult's own reader)
 }
 
 // =============================================================================
@@ -4542,10 +4548,10 @@ namespace active_scheme {
     constexpr size_t SCHEME_ID          = 0x10;   // HIGH: uint32, packed ref ID (gen|idx) (validated at +0x10)
     constexpr size_t REFDB_INTERNAL     = 0x14;   // HIGH: int32, refdb internal field
     constexpr size_t SCHEME_TYPE_PTR    = 0x18;   // HIGH: ptr, CSchemeType* (pointer to type object, NOT owner char ptr)
-    constexpr size_t STATUS             = 0x20;   // HIGH: int32, 0=active, 1=invalidated
+    constexpr size_t STATUS             = 0x20;  // LOW: int32, 0=active, 1=invalidated; the success function reads the place, but that 0 is active and 1 invalid is a sentence only
     constexpr size_t OWNER_ID           = 0x24;   // HIGH: uint32, owner char packed ref
-    constexpr size_t TARGET_TYPE        = 0x28;   // HIGH: int32, target type enum: 0=char, 1=title, 2=culture, 3=faith, 4=none
-    constexpr size_t TARGET_REF         = 0x2C;   // HIGH: uint32, target packed ref, resolve via DB based on TARGET_TYPE
+    constexpr size_t TARGET_TYPE        = 0x28;  // MEDIUM (cited, not read again): int32, target type enum: 0=char, 1=title, 2=culture, 3=faith, 4=none
+    constexpr size_t TARGET_REF         = 0x2C;  // MEDIUM (cited, not read again): uint32, target packed ref, resolve via DB based on TARGET_TYPE
     constexpr size_t CONTRACT_REF       = 0x34;   // HIGH: int32, contract ref / agent slot ID
     constexpr size_t SCHEME_SUBTYPE_ID  = 0x38;   // HIGH: uint32, scheme subtype (secondary qualifier, NOT main type)
     // --- Agent slots (CPdxArray at +0x40) ---
@@ -4566,17 +4572,17 @@ namespace active_scheme {
     constexpr size_t TIMED_EVENTS_COUNT = 0xE4;   // HIGH: int32, timed events count
 
     // --- Timing/dates ---
-    constexpr size_t START_DATE         = 0xF0;   // HIGH: int64, game date when scheme started
-    constexpr size_t LAST_UPDATE_DATE   = 0xF8;   // HIGH: int64, last daily update date
-    constexpr size_t EXPOSURE_DATE      = 0x100;  // HIGH: int64, date the scheme was exposed; meaningful only when IS_EXPOSED (ExposeScheme FUN_063a7bb0 stamps it)
-    constexpr size_t IS_FROZEN          = 0x108;  // HIGH: byte, scheme frozen flag
+    constexpr size_t START_DATE         = 0xF0;   // HIGH: int32, game date when scheme started; the word behind it is not part of it (332 rows beside the save's `date`, 1098.10.10)
+    constexpr size_t LAST_UPDATE_DATE   = 0xF8;   // HIGH: int32, last daily update date
+    constexpr size_t EXPOSURE_DATE      = 0x100;  // HIGH: int32 (24 rows beside the save's `scheme_exposed_date`), date the scheme was exposed; meaningful only when IS_EXPOSED (ExposeScheme FUN_063a7bb0 stamps it)
+    constexpr size_t IN_PHASE_COMPLETION = 0x108;  // HIGH: byte, the save's `in_phase_completion`. It was named IS_FROZEN: a frozen scheme has FREEZE_ACTIVE
     constexpr size_t DISCOVERY_TIMER    = 0x10C;  // HIGH: int32, discovery countdown
     constexpr size_t EXPOSURE_TIMER     = 0x110;  // HIGH: int32, exposure countdown
     // 0x114 is the EXPOSED flag (was "NEEDS_PROCESSING, LOW").
     // ExposeScheme (FUN_063a7bb0, the expose_scheme effect's body) sets it to 1 and
     // stamps EXPOSURE_DATE; the is_scheme_exposed trigger's getter (FUN_052d1230)
     // returns it. HIGH: two decompiles + the 1097 dump (secret schemes read 1 once exposed).
-    constexpr size_t IS_EXPOSED         = 0x114;  // HIGH: byte, 1 = exposed
+    constexpr size_t IS_EXPOSED         = 0x114;  // MEDIUM (cited, not read again): byte, 1 = exposed
     // 0x118 is SECRECY, not success chance. The earlier label
     // "SUCCESS_CHANCE (HIGH)" is REFUTED: the scheme_secrecy trigger's getter
     // (CSchemeSecrecryTrigger vt slot 0x108, FUN_052d15b0) returns *(int*)(scheme+0x118)
@@ -4602,16 +4608,16 @@ namespace active_scheme {
 
     // --- Freeze data (SFreezeData sub-struct at +0x138) ---
     constexpr size_t FREEZE_VTABLE      = 0x138;  // HIGH: ptr, CActiveScheme::SFreezeData vtable
-    constexpr size_t FREEZE_ACTIVE      = 0x140;  // HIGH: byte, freeze active flag
+    constexpr size_t FREEZE_ACTIVE      = 0x140;  // HIGH: byte, freeze active flag; the 1097 dump: set on 30 of 1,078 schemes, those and no others with a FREEZE_REASON_* text at +0x148
     constexpr size_t FREEZE_STR         = 0x148;  // HIGH: std::string (24 bytes), freeze reason
     constexpr size_t FREEZE_COUNTDOWN   = 0x168;  // HIGH: int32, freeze countdown
     constexpr size_t FREEZE_FLAG2       = 0x16C;  // HIGH: byte, secondary freeze flag
 
     // --- Success modifiers ---
     constexpr size_t SUCCESS_BASE       = 0x1D0;  // HIGH: int64, base success value
-    constexpr size_t SUCCESS_GROWTH     = 0x1D8;  // HIGH: int64, success growth rate
+    constexpr size_t SUCCESS_GROWTH     = 0x1D8;  // MEDIUM (cited, not read again): int64, success growth rate
     constexpr size_t SUCCESS_MAX        = 0x1E0;  // HIGH: int64, success maximum
-    constexpr size_t MAX_PROGRESS       = 0x1E8;  // HIGH: int32, max progress value (CORRECTED: was SPEED)
+    constexpr size_t MAX_PROGRESS       = 0x1E8;  // MEDIUM (cited, not read again): int32, max progress value (CORRECTED: was SPEED)
 
     constexpr size_t TOTAL_SIZE         = 0x1F0;  // HIGH: confirmed from memset in RemoveActiveScheme
 }
@@ -4639,17 +4645,30 @@ namespace scheme_agent_slot {
     // scale and sign match agent_types.txt contributions for 37 slot types in the 1097
     // dump, and schemes whose success_chance_max slots are filled carry a higher max
     // success than the type's base (murder: base 30, 53 of them); no decompiled writer.
-    constexpr size_t CONTRIBUTION    = 0x20;  // MEDIUM: int64 fp /100000
-    constexpr size_t STRIDE          = 0x38;  // HIGH: total slot size (FUN_063caab0)
+    constexpr size_t CONTRIBUTION    = 0x20;  // HIGH: int64 fp /100000; the game's own script reads it: AgentSlotContributionTrigger
+    constexpr size_t STRIDE          = 0x38;  // MEDIUM (cited, not read again): total slot size (FUN_063caab0)
 }
 
 // SSchemeAgentSlotType: read-only script data.
 namespace scheme_agent_slot_type {
-    constexpr size_t KEY               = 0x10;  // HIGH: std::string, e.g. "agent_assassin"
+    constexpr size_t KEY               = 0x10;  // MEDIUM (cited, not read again): std::string, e.g. "agent_assassin"
     // HIGH: int32 contribution kind; FUN_063caab0 filters on it. 37 slot types in the
     // 1097 dump against agent_types.txt: 0 = secrecy, 3 = success_chance_max,
     // 4 = speed. No slot type the dump holds carries 1 or 2.
-    constexpr size_t CONTRIBUTION_TYPE = 0x110;
+    constexpr size_t CONTRIBUTION_TYPE = 0x110;  // HIGH (the game's own script reads it: AgentSlotHasContributionType)
+}
+
+// =============================================================================
+// The argument of funcs::SCHEME_RESISTANCE_DAYS, as the window's builder fills it on its stack (0x0474a9cf). It reads TYPE and
+// DEFENDER; the rest is filled for its other users.
+// =============================================================================
+namespace scheme_parts {
+    constexpr size_t TYPE      = 0x00;  // MEDIUM (cited, not read again): CSchemeType*
+    constexpr size_t OWNER     = 0x08;  // MEDIUM (cited, not read again): CCharacter*
+    constexpr size_t TARGET    = 0x10;  // MEDIUM (cited, not read again): SSchemeTarget*
+    constexpr size_t DEFENDER  = 0x18;  // MEDIUM (cited, not read again): CCharacter*, funcs::SCHEME_DEFENDER
+    constexpr size_t ARTIFACT  = 0x20;  // MEDIUM (cited, not read again): *(globals::ARTIFACT_NULL) for an interaction without one
+    constexpr size_t SIZE      = 0x38;  // MEDIUM (cited, not read again): two zero words end it
 }
 
 // =============================================================================
@@ -4702,22 +4721,22 @@ namespace scheme_type {
     // by gen_win_offsets.py by name); CATEGORY is defined from it, so the two names
     // cannot carry two values on either platform.
     constexpr size_t CAP_TYPE             = 0xB40;  // HIGH: int32, the category; indexes the global cap table (0-3)
-    constexpr size_t CATEGORY             = CAP_TYPE;  // 0 hostile, 1 contract, 2 personal, 3 political
+    constexpr size_t CATEGORY             = CAP_TYPE;  // HIGH: 0 hostile, 1 contract, 2 personal, 3 political; the game's own script reads it: IsSchemeCategory
     constexpr size_t IS_SECRET            = 0xB44;  // HIGH: byte, is_secret (CIsTypeSecretScheme getter FUN_052d5e80; 46 types match the scripts)
     // PASSIVE_FLAG is the script's is_basic (CIsTypeBasicScheme getter FUN_052d6000;
     // 46 types match: sway/befriend/seduce/learn_language = 1, murder/abduct = 0).
     // The literal keeps the probe's name, as CAP_TYPE does; IS_BASIC is defined from it.
-    constexpr size_t PASSIVE_FLAG         = 0xB46;  // HIGH: byte, is_basic (the guaranteed-floor flag the first RE read)
-    constexpr size_t IS_BASIC             = PASSIVE_FLAG;  // the script's is_basic
+    constexpr size_t PASSIVE_FLAG         = 0xB46;  // MEDIUM (cited, not read again): byte, is_basic (the guaranteed-floor flag the first RE read)
+    constexpr size_t IS_BASIC             = PASSIVE_FLAG;  // MEDIUM (cited, not read again): the script's is_basic
     constexpr size_t MAX_BREACHES         = 0x9B4;  // HIGH: int32, maximum_breaches (CSchemeMaxBreachesTrigger getter FUN_052d6d40)
     // What the scheme targets: CreateActiveScheme's first gate compares it with the
     // target scope's type. 0 = character, 1 = title (the scheme docs' order:
     // character/title/culture/faith/nothing). 69 of the 76 types in the 867 dump are 0.
-    constexpr size_t TARGET_TYPE          = 0x1F0;  // HIGH: int32 (decompile + dump)
+    constexpr size_t TARGET_TYPE          = 0x1F0;  // MEDIUM (cited, not read again): int32 (decompile + dump)
     // The two script trigger blocks CanStartScheme evaluates, a CAndTrigger each, with
     // label "<key>:allow" / "<key>:valid" at block+0x28 (trigger_struct::LABEL).
-    constexpr size_t ALLOW_TRIGGER        = 0x30;   // HIGH
-    constexpr size_t VALID_TRIGGER        = 0x110;  // HIGH
+    constexpr size_t ALLOW_TRIGGER        = 0x30;  // MEDIUM (cited, not read again)
+    constexpr size_t VALID_TRIGGER        = 0x110;  // MEDIUM (cited, not read again)
     // The type's script key ("murder", "befriend"): a std::string. HIGH: 76 types in
     // the 867 dump read back to common/schemes/scheme_types keys.
     constexpr size_t KEY                  = 0x10;   // HIGH: std::string
@@ -4784,17 +4803,21 @@ namespace scheme_fail_lines {
 // =============================================================================
 namespace army_obj {
     constexpr size_t SUB_VTABLE         = 0x08;   // HIGH: ptr, TPdxReferenceObject<CArmy> vtable
-    constexpr size_t ID                 = 0x10;   // HIGH: uint32, army ID (full 32-bit, 24-bit for DB index)
+    constexpr size_t ID                 = 0x10;  // MEDIUM (cited, not read again): uint32, army ID (full 32-bit, 24-bit for DB index)
 
     // Regiment membership — the army's mobilized sub-units (CArmyRegiment, NOT CRegiment).
     // HIGH: the 1097 dump across 407 live armies +
     //   CArmyRegiment serializer FUN_05bf75f0/FUN_05bf70c0 decompile.
     // REG_VEC is a vector of CArmyRegiment ref-IDs (uint32, type-prefix byte varies); each
     // resolves via globals::ARMY_REGIMENT_DB (NOT REGIMENT_DB — different class/DB).
-    // REG_COUNT is the slot/capacity count and OVER-counts: trailing IDs are 0 and live entries
-    // may be fewer. Iterate [0..REG_COUNT), skip id==0, verify *(ent+0x10)==id after DB lookup.
+    // The vector is {ptr +0x18, capacity +0x20, count +0x24}. Ids past the count are what the vector left there: of
+    // regiments that are gone, or of another army's. Three dumps (1066 start, two later): below the count all 5,824 ids
+    // but two zeros resolve; past it 349 stale ids resolve too, and a sum to the capacity made 146 of 778 armies stronger than
+    // they are, some more than twice. The game's own walk is bounded by +0x24. Iterate [0..REG_COUNT), skip id==0,
+    // verify *(ent+0x10)==id after DB lookup.
     constexpr size_t REG_VEC            = 0x18;   // HIGH: uint32*, CArmyRegiment ref-ID array
-    constexpr size_t REG_COUNT          = 0x20;   // HIGH: int32, slot count (capacity; skip 0-IDs)
+    constexpr size_t REG_CAPACITY       = 0x20;   // HIGH: int32, slots allocated, not the army's regiments
+    constexpr size_t REG_COUNT          = 0x24;   // HIGH: int32, the army's regiments (skip 0-IDs)
 
     // Location & movement (CoreReader probe of 53 armies, cross-validated via title DB)
     // LOCATION_BARONY (0xE8) — REFUTED, was "HIGH: uint32,
@@ -4823,7 +4846,7 @@ namespace army_obj {
     // AND IT IS NOT A LOCATION — a commander is a character; the location read is still open.
     constexpr size_t COMMANDER_CHAR_ID  = 0xE8;   // MEDIUM: uint32, commanding character (→ CHARACTER_DB); 0xFFFFFFFF = none
     constexpr size_t OWNER_LINK_ID      = 0xEC;   // HIGH: uint32, owner-link ID (→ OWNER_LINK_DB lookup)
-    constexpr size_t COMBAT_REF_ID      = 0xF0;   // MEDIUM: uint32, combat-related DB ID (24-bit masked, from InCombat decompile)
+    constexpr size_t COMBAT_REF_ID      = 0xF0;  // HIGH: uint32, combat-related DB ID (24-bit masked, from InCombat decompile); the game's own script reads it: MaaInCombatTrigger, IsArmyInCombatTrigger
     constexpr size_t MOVEMENT_SPEED     = 0xF8;   // MEDIUM: int32, movement-related value (0 when stationary, fixed-point?)
     constexpr size_t MOVEMENT_PROGRESS  = 0x148;  // MEDIUM: int32, movement/arrival progress (~10M typical, fixed-point?)
     // The sentinel note was RECONCILED, NOT overturned. A read
@@ -4851,22 +4874,25 @@ namespace army_obj {
     // 0x150 beside them is IDENTICAL in all 32 armies (43,808,760, spread 0).
     constexpr size_t UNKNOWN_158        = 0x158;  // REFUTED as a map X coord — effectively constant across armies
     constexpr size_t UNKNOWN_15C        = 0x15C;  // REFUTED as a map Y coord — effectively constant across armies
-    constexpr size_t MAP_ENTITY_PTR     = 0x160;  // MEDIUM: ptr, map visual/entity object (NULL when stationary)
-    constexpr size_t PATH_LENGTH        = 0x168;  // HIGH: int32, movement path step count (0=stationary, >0=moving)
-    constexpr size_t MOVEMENT_STATE     = 0x16C;  // HIGH: int32, movement state enum (0=idle, 1=march, 2+= other states)
+    // The groups still on their way to the gathering army: an array {ptr +0x160, capacity +0x168, count +0x16C}. The save's
+    // `gathering_groups`: count != 0 on exactly the 8 armies that have them (of 509, 1098.10.10). The three were named a map
+    // entity, a path length and a movement state; the names stay for the probe records of the Windows build.
+    constexpr size_t MAP_ENTITY_PTR     = 0x160;  // MISNOMER: the array's pointer (NULL when nothing gathers)
+    constexpr size_t PATH_LENGTH        = 0x168;  // MISNOMER: the array's capacity
+    constexpr size_t MOVEMENT_STATE     = 0x16C;  // MISNOMER: the array's count
+    constexpr size_t GATHERING_COUNT    = MOVEMENT_STATE;   // HIGH: int32, see above
     constexpr size_t DESTINATION_PROV   = 0x1A0;  // DISPUTED (below): was "HIGH: CProvince*, destination province (TPdxNullObject<CProvince> when idle)"
                                                    //       Read destination barony: *(dest_prov + 0x318) → barony title ID
     // the 1097 dump (407 armies): the engine's own path (the
     // unit's army_owner_link::PATH_NODES, written by FUN_06683e60 after the pathfinder) ends at this
     // field's province in 16 of 223 moving armies; 207 end elsewhere. Of the 184 armies with no path,
     // it is the army's location (army_owner_link::LOCATION_PROV) in 18, the null province in 21 and
-    // another province in 145. So it is NOT the current destination (perhaps a previous one). PATH_LENGTH (0x168) reads 0 in all 223 armies that have a path, and
-    // MOVEMENT_STATE (0x16C) is what Army_IsRetreating (FUN_05bbe070) tests: both name the wrong thing.
-    // Nothing on Linux reads the three; the Windows recipe reads 0x16C as the retreat flag, which it is.
+    // another province in 145. So it is NOT the current destination (perhaps a previous one). PATH_LENGTH (0x168) reads 0 in all 223 armies that have a path:
+    // it is no path length (above). Nothing reads the three.
     // THE destination is the last node of the unit's path, and the location is the unit's +0x18:
     // army_owner_link below (HIGH: decompile x3 + two dumps).
-    constexpr size_t SPECIAL_STATUS     = 0x1CC;  // HIGH: byte, special status flag
-    constexpr size_t TRANSPORT_STATE    = 0x1D8;  // HIGH: int32, transport/movement state (-1=none)
+    constexpr size_t IS_BARTER_ARMY     = 0x1CC;  // HIGH: bool: the script's IsBarterArmy trigger returns this byte
+    constexpr size_t TRANSPORT_STATE    = 0x1D8;  // LOW: int32, transport/movement state (-1=none); no finding holds it. One function of the game compares it with -1 when it asks whether a ruler completely controls a title, which is no word about transport
     constexpr size_t OBJECTIVE_REF_C0   = 0xC0;   // LOW (re_army_control.md §6): u32 objective/siege-target ref?
                                                    //   (-1=none when idle; flips when active). Confirm on a mid-siege army.
     // CArmy struct total size: 0x200 bytes (confirmed by adjacent object spacing)
@@ -4892,7 +4918,7 @@ namespace siege_obj {
     // siege's 20-day phase. Those three are removed; the decompile below names the real fields.
     constexpr size_t OBJECT_SIZE         = 0x190;  // HIGH: the destroy path FUN_0643ac30 memsets 400 bytes; 1097 dump: 41 pooled neighbours at +0x190 carry the CSiege vtable
     constexpr size_t VTABLE              = 0x00;   // HIGH: CSiege vtable (current build rel 0xbbf6038; 0xbc86e00 was a prior build)
-    constexpr size_t ID                  = 0x08;   // HIGH: uint32, siege ID (24-bit for DB index, verified in lookup)
+    constexpr size_t ID                  = 0x08;  // MEDIUM (cited, not read again): uint32, siege ID (24-bit for DB index, verified in lookup)
     constexpr size_t SUB_VTABLE          = 0x10;   // HIGH: ptr, TPdxReferenceObject<CSiege> vtable
     constexpr size_t SAVE_TAG_27F7       = 0x14;   // MEDIUM (prior-build serializer): int32, save tag 0x27F7
     // +0x18: the prior-build serializer named an int32 "save tag 0x2DEF, -1=empty" here; the current
@@ -4906,20 +4932,19 @@ namespace siege_obj {
     // FUN_06434df0 read the garrison, fort level and units through it; dumps: it is the province whose
     // province_siege_link::SIEGE_REF_0x368 is this siege, 64/64 + 1/1.
     constexpr size_t PROVINCE_PTR        = 0xA0;   // HIGH: CProvince* of the besieged holding
-    constexpr size_t ATTACKER_PTR        = 0xA0;   // misnamed alias of PROVINCE_PTR (non-null on every live siege); kept for resolve_siege_besieger
     constexpr size_t ATTACKER_ARMY_ID    = 0xA8;   // HIGH: uint32, attacker army ID (→ ArmyDB lookup, -1=invalid)
     constexpr size_t DATA_PTR_D8         = 0xD8;   // MEDIUM: ptr, iterator/sub-object (deser loop)
     constexpr size_t TAG_TYPE_E0         = 0xE0;   // MEDIUM: int32, tag/type for deserialization dispatch
     constexpr size_t PROGRESS            = 0x110;  // HIGH: int64 fp (/100000), siege progress so far; the holding falls when it reaches the need (FUN_064365d0 days left = (FUN_064363f0 need - this) / FUN_06436800 daily; FUN_064384f0 adds the day to it). Dumps: <= 100 + 75 x fort level 64/64, 0 on the day-0 siege
-    constexpr size_t ACTION_LEVELS       = 0x118;  // HIGH: int32[3], breach / starvation / disease level 0..2 (FUN_06439ee0(s, i) = *(s+0x118+4i); the siege window reads i = 0, 1, 2; FUN_06438860 scales the phase by the breach level)
+    constexpr size_t ACTION_LEVELS       = 0x118;  // MEDIUM (cited, not read again): int32[3], breach / starvation / disease level 0..2 (FUN_06439ee0(s, i) = *(s+0x118+4i); the siege window reads i = 0, 1, 2; FUN_06438860 scales the phase by the breach level)
     constexpr size_t DAY_IN_PHASE        = 0x17C;  // MEDIUM: int32, days into the current phase (FUN_064384f0 picks the next event when it reaches PHASE_DAYS - 1); 0..19 in the 1097 dump
-    constexpr size_t ASSAULT             = 0x18C;  // HIGH: u8, an assault is under way (FUN_06436800 adds the assault progress when set; the siege window's start/stop assault reads it)
+    constexpr size_t ASSAULT             = 0x18C;  // MEDIUM (cited, not read again): u8, an assault is under way (FUN_06436800 adds the assault progress when set; the siege window's start/stop assault reads it)
 }
 
 // The holding a CProvince embeds: FUN_064363f0 and FUN_06436800 pass province+0x1F8 to
 // the garrison reads (FUN_061215f0 / FUN_0611a460 / FUN_06120b90), which read its +0xF4 regiment id.
 namespace province_holding {
-    constexpr size_t HOLDING             = 0x1F8;  // HIGH: the embedded holding (province::BUILDING_SLOT_DATA names the same offset; HOLDING_TYPE_PTR +0x200 is its +0x08)
+    constexpr size_t HOLDING             = 0x1F8;  // MEDIUM (cited, not read again): the embedded holding (province::BUILDING_SLOT_DATA names the same offset; HOLDING_TYPE_PTR +0x200 is its +0x08)
     constexpr size_t GARRISON_REGIMENT   = 0xF4;   // HIGH: uint32 on the holding, its garrison CRegiment id (REGIMENT_DB; -1 = none). Men now = the regiment's first chunk (FUN_06363c50: current, or allocated when status 3 and current 0). 1097 dump: 25..1000 on 64/64 (25 = HOLDING_MIN_GARRISON_COUNT)
     constexpr size_t FORT_LEVEL          = 0x430;  // HIGH: int32 on the CProvince (FUN_0630c650 returns *(p+0x430); FUN_06439b30 and FUN_064363f0 read it). 1097 dump 1..8 on 64/64, the siege progress never above 100 + 75 x it
 }
@@ -4942,9 +4967,10 @@ namespace province_siege_link {
 // =============================================================================
 namespace army_owner_link {
     constexpr size_t ID                 = 0x10;   // HIGH: uint32, owner-link ID (for validation)
-    constexpr size_t TROOP_COUNT        = 0x168;  // MISNOMER — NOT a soldier count. int32 "not-busy/no-pending-order" field, ~0 for a normal RAISED army. The raised-army gate FUN_066846a0 uses it as a `< 1` (idle) PRECONDITION, never as troop count. Real men = regiment-sum on CArmy (REG_VEC+0x18 → ARMY_REGIMENT_DB[rid]+0x38). Do NOT gate "has troops" on this. — re_move_army_raised.md
+    constexpr size_t TROOP_COUNT        = 0x168;  // MISNOMER, kept for the Windows probe records: the retreat state, below. ~0 for a normal RAISED army. The raised-army gate FUN_066846a0 uses it as a `< 1` (idle) PRECONDITION, never as troop count. Real men = regiment-sum on CArmy (REG_VEC+0x18 → ARMY_REGIMENT_DB[rid]+0x38). Do NOT gate "has troops" on this. — re_move_army_raised.md
+    constexpr size_t RETREAT_STATE      = TROOP_COUNT;  // HIGH: int32, > 0: the unit retreats (3 = the save's retreat_shattered). funcs::ARMY_IS_RETREATING tests it, the raise gate refuses on it
     constexpr size_t OWNER_CHAR_ID      = 0x16C;  // HIGH: int32, owner character ID
-    constexpr size_t BACK_REF_ARMY_ID   = 0x170;  // HIGH: uint32, back-reference army ID
+    constexpr size_t BACK_REF_ARMY_ID   = 0x170;  // MEDIUM (cited, not read again): uint32, back-reference army ID
     // ── The unit's position and path (re/findings/re_army_orders.md §4). The
     // "owner link" is the army's map unit: CMoveUnitCommand names it (+0x24), the pathfinder moves it.
     // LOCATION_PROV: decompile x3 (FUN_06682250 = *(unit+0x18) or the null scope; the move Execute
@@ -4975,24 +5001,24 @@ namespace disband_army_cmd {
     constexpr size_t SIZE               = 0x28;   // HIGH: clone _Znwm(0x28) + two stack frames
     constexpr size_t SOURCE             = 0x20;   // HIGH: u32 command source (2 = AI)
     constexpr size_t ARMY_ID            = 0x24;   // HIGH: u32 FULL army id (army_obj::ID); ArmyDisbandCore compares all 32 bits
-    constexpr size_t EXEC_THIS          = 0x18;   // HIGH: Execute's `this`
+    constexpr size_t EXEC_THIS          = 0x18;  // MEDIUM (cited, not read again): Execute's `this`
 }
 // CToggleRaidingCommand (funcs::TOGGLE_RAIDING_CMD_*). Size 0x30. ctor + clone
 // FUN_0669de00 (copies +0x20 qword and +0x28 dword) + CanExecute + Execute decompiles. HIGH.
 namespace toggle_raiding_cmd {
-    constexpr size_t SIZE               = 0x30;   // HIGH: clone _Znwm(0x30)
+    constexpr size_t SIZE               = 0x30;  // MEDIUM (cited, not read again): clone _Znwm(0x30)
     constexpr size_t SOURCE             = 0x20;   // HIGH: u32 command source (1 UI, 2 AI)
     constexpr size_t CHARACTER_ID       = 0x24;   // HIGH: u32 the ordering character (CanExecute resolves it in the character DB)
     constexpr size_t ARMY_ID            = 0x28;   // HIGH: u32 FULL army id (army_obj::ID compared whole)
-    constexpr size_t EXEC_THIS          = 0x18;   // HIGH: Execute's `this` (reads the army at this+0x10)
+    constexpr size_t EXEC_THIS          = 0x18;  // MEDIUM (cited, not read again): Execute's `this` (reads the army at this+0x10)
 }
 // CMoveUnitCommand (funcs::MOVE_UNIT_CMD_*). Size 0x168. The plain form (no path)
 // carries the target province at +0x28 and Execute pathfinds; the AI's form carries the path.
 namespace move_unit_cmd {
     constexpr size_t SIZE               = 0x168;  // HIGH: clone _Znwm(0x168)
-    constexpr size_t SOURCE             = 0x20;   // HIGH: u32 command source (2 = AI)
-    constexpr size_t UNIT_ID            = 0x24;   // HIGH: u32 FULL unit (army_owner_link) id
-    constexpr size_t TARGET_PROVINCE    = 0x28;   // HIGH: u32 province id; the ctor writes 0, then the last path node when a path is given
+    constexpr size_t SOURCE             = 0x20;  // MEDIUM (cited, not read again): u32 command source (2 = AI)
+    constexpr size_t UNIT_ID            = 0x24;  // MEDIUM (cited, not read again): u32 FULL unit (army_owner_link) id
+    constexpr size_t TARGET_PROVINCE    = 0x28;  // MEDIUM (cited, not read again): u32 province id; the ctor writes 0, then the last path node when a path is given
     constexpr size_t MODE               = 0x2C;   // HIGH: u32 funcs::UNIT_MOVE_MODE's answer; 1 = forced (skips the in-combat branch)
     constexpr size_t PATHER_MODE        = 0x30;   // HIGH: u32, the ctor writes 2 (the pather mode the AI's own pathfinding uses)
     constexpr size_t KEEP_FLAG          = 0x34;   // HIGH: u32, the ctor's last arg; 0 -> Execute also calls FUN_05bceaf0(GSR, army) first. The AI passes 1
@@ -5004,8 +5030,8 @@ namespace move_unit_cmd {
 // Army Enumeration Sub-Object (from FUN_06061870(GAME_STATE_ROOT))
 // =============================================================================
 namespace army_enum {
-    constexpr size_t ID_ARRAY_PTR       = 0x50;   // HIGH: ptr to array of 4-byte army IDs
-    constexpr size_t ID_ARRAY_COUNT     = 0x5C;   // HIGH: int32, count of army IDs
+    constexpr size_t ID_ARRAY_PTR       = 0x50;  // LOW: ptr to array of 4-byte army IDs; a sentence only: that the game's list of all armies lies here is not shown by a named function or a count compared with a save
+    constexpr size_t ID_ARRAY_COUNT     = 0x5C;  // LOW: int32, count of army IDs; a sentence only: that the game's list of all armies lies here is not shown by a named function or a count compared with a save
 }
 
 // =============================================================================
@@ -5033,8 +5059,8 @@ namespace council_member {
     constexpr size_t COUNCILLOR_ARRAY_LEGACY = 0x40;  // DEPRECATED: empty at runtime for player chars
     constexpr size_t COUNCILLOR_COUNT_LEGACY = 0x4C;  // DEPRECATED: 0 at runtime for player chars
     // RUNTIME-VALIDATED (wide probe): actual councillor data at these offsets
-    constexpr size_t COUNCILLOR_ARRAY   = 0xe8;   // HIGH: ptr to uint32[] councillor char IDs (runtime-confirmed)
-    constexpr size_t COUNCILLOR_COUNT   = 0xf4;   // HIGH: int32, number of councillors (runtime-confirmed)
+    constexpr size_t COUNCILLOR_ARRAY   = 0xe8;  // LOW: ptr to uint32[] councillor char IDs (runtime-confirmed); the object it is read from hangs on the activity record (core_data::COUNCIL_INSTANCE_PTR), so the reading 'runtime-confirmed' is of something else or by luck; the councillors are the array at realm record +0x230
+    constexpr size_t COUNCILLOR_COUNT   = 0xf4;  // LOW: int32, number of councillors (runtime-confirmed); the object it is read from hangs on the activity record (core_data::COUNCIL_INSTANCE_PTR), so the reading 'runtime-confirmed' is of something else or by luck; the councillors are the array at realm record +0x230
     constexpr size_t TASK_ARRAY         = 0x398;  // HIGH: ptr to task entry array (stride 0x48)
     constexpr size_t POSITION_HOLDER    = 0x3A0;  // HIGH: int32, position holder char ID
     constexpr size_t TASK_COUNT         = 0x3A4;  // HIGH: int32, number of task entries
@@ -5056,7 +5082,8 @@ namespace held_title_refs {
 }
 
 // =============================================================================
-// Council Type Object Offsets (looked up via globals::COUNCIL_TYPE_DB / g_CouncilDB)
+// Offsets of an object of the database at 0x0becef08. NOT a council: the objects are CActivity (three dumps, by type name).
+// What follows was read as a council's. Only council_task_hook.cpp still uses RULER_CHAR_ID, on a council instance and not on this object.
 // DB at DAT_0bfcef08 is keyed by RULER CHARACTER ID (entry+0x08).
 // Lookup: read ruler char_id, hash-lookup in DB, validate entry+0x08 == ruler_id.
 // The council_instance at *(alive_data+0x4E8) also stores this ID at instance+0x04,
@@ -5064,7 +5091,7 @@ namespace held_title_refs {
 // RECOMMENDED: Direct DB lookup by ruler char_id, bypassing council_instance entirely.
 // =============================================================================
 namespace council_type_obj {
-    constexpr size_t RULER_CHAR_ID      = 0x08;   // CONFIRMED: uint32, ruler character ID (DB match key)
+    constexpr size_t RULER_CHAR_ID      = 0x08;  // LOW: uint32, ruler character ID (DB match key); the database it is read from was the one of the activities; no source says what +0x08 of a council object is
     // NOTE: Previously mislabeled as TYPE_ID. The "council_type_id" IS the ruler's char ID.
     // The old RULER_CHAR_ID at +0x3A0 was WRONG -- that offset is an allocator/sentinel ptr.
     constexpr size_t POSITION_TRACKER   = 0x1B8;  // MEDIUM: ptr to position assignment tracker — may be wrong, see POSITION_ARRAY_PTR at 0x3C0
@@ -5114,7 +5141,7 @@ namespace pos_tracker {
 // =============================================================================
 namespace council_assign {
     constexpr size_t ASSIGN_ID          = 0x10;   // CONFIRMED: uint32, assignment match key
-    constexpr size_t INTERMEDIATE_PTR   = 0x18;   // CONFIRMED: ptr to intermediate obj
+    constexpr size_t INTERMEDIATE_PTR   = 0x18;  // MEDIUM: ptr to intermediate obj; two builds' records agree on place and width; what the object is rests on a sentence
     constexpr size_t ASSIGNED_CHAR_ID   = 0x38;   // CONFIRMED: uint32, assigned councillor char ID
 }
 
@@ -5123,7 +5150,7 @@ namespace council_assign {
 // Position type with name string (e.g. "councillor_chancellor").
 // =============================================================================
 namespace council_pos_type {
-    constexpr size_t NAME_KEY           = 0x10;   // CONFIRMED: std::string, e.g. "councillor_chancellor"
+    constexpr size_t NAME_KEY           = 0x10;  // MEDIUM (cited, not read again): std::string, e.g. "councillor_chancellor"
 }
 // The council task type (a council position's current task, *(pos_obj +
 // COUNCIL_POS_CURRENT_TASK), key at db_object::NAME_KEY) and its position type.
@@ -5167,10 +5194,10 @@ namespace election_state {
 
 // SVoteEntry (12 bytes): stored in election_state::VOTE_ARRAY
 namespace vote_entry {
-    constexpr size_t VOTER_CHAR_REF      = 0x00;   // HIGH: int32, who is voting
-    constexpr size_t CANDIDATE_CHAR_REF  = 0x04;   // HIGH: int32, who they vote for
-    constexpr size_t VOTE_WEIGHT         = 0x08;   // HIGH: int32, vote score/weight
-    constexpr size_t STRIDE              = 0x0C;   // 12 bytes per entry
+    constexpr size_t VOTER_CHAR_REF      = 0x00;  // MEDIUM (cited, not read again): int32, who is voting
+    constexpr size_t CANDIDATE_CHAR_REF  = 0x04;  // MEDIUM (cited, not read again): int32, who they vote for
+    constexpr size_t VOTE_WEIGHT         = 0x08;  // MEDIUM (cited, not read again): int32, vote score/weight
+    constexpr size_t STRIDE              = 0x0C;  // MEDIUM (cited, not read again): 12 bytes per entry
 }
 
 // =============================================================================
@@ -5190,7 +5217,7 @@ namespace realm_law_entry {
     constexpr size_t ON_PASS_SCOPE       = 0x138;  // HIGH: std::string, on_pass scope (e.g. "crown_authority_0:on_pass")
     constexpr size_t CAN_KEEP_SOURCE     = 0x4E0;  // HIGH: std::string, can_keep source file
     constexpr size_t CAN_KEEP_SCOPE      = 0x4F8;  // HIGH: std::string, can_keep scope (e.g. "crown_authority_0:can_keep")
-    constexpr size_t SUCCESSION_RULES    = 0xB08;  // HIGH: SSuccessionRule (6 bytes: order, traversal, gender, rank, division, faith)
+    constexpr size_t SUCCESSION_RULES    = 0xB08;  // MEDIUM (cited, not read again): SSuccessionRule (6 bytes: order, traversal, gender, rank, division, faith)
 }
 
 // CLawGroup struct (describes a law category, e.g. "crown_authority")
@@ -5205,7 +5232,7 @@ namespace law_group {
     constexpr size_t MEMBER_LAW_ARRAY    = 0x48;   // HIGH: CLaw** array of member laws (ordered by level)
     constexpr size_t MEMBER_CAPACITY     = 0x50;   // HIGH: uint32
     constexpr size_t MEMBER_COUNT        = 0x54;   // HIGH: uint32
-    constexpr size_t DEFAULT_LAW_NAME    = 0x60;   // HIGH: std::string, default law for this group
+    constexpr size_t DEFAULT_LAW_NAME    = 0x60;  // MEDIUM (cited, not read again): std::string, default law for this group
 }
 
 // RealmLawDB global structure (after deref from REALM_LAW_DB global)
@@ -5237,8 +5264,8 @@ namespace title_realm_laws {
 // =============================================================================
 namespace title_obj {
     constexpr size_t TITLE_ID           = 0x10;   // HIGH: uint32, title ID (verify on lookup)
-    constexpr size_t TITLE_DISPLAY_NAME = 0x58;   // HIGH: std::string (GCC SSO), custom/localized display name
-    constexpr size_t TITLE_TYPE_PTR     = 0x178;  // HIGH: ptr, title definition/type
+    constexpr size_t TITLE_DISPLAY_NAME = 0x58;  // MEDIUM (cited, not read again): std::string (GCC SSO), custom/localized display name
+    constexpr size_t TITLE_TYPE_PTR     = 0x178;  // MEDIUM (cited, not read again): ptr, title definition/type
     // Tier accessed via: *(*(title+TITLE_TYPE_PTR) + TITLE_TYPE_TIER)
     constexpr size_t TITLE_TYPE_TIER    = 0x54;   // HIGH: int32 on type ptr (1=barony,2=county,3=duchy,4=kingdom,5=empire)
     // CORRECTED: the AUTHORITATIVE de-jure parent title ID is at
@@ -5251,11 +5278,14 @@ namespace title_obj {
     // kingdom→empire). 0x230 was previously mislabeled HIGH and silently returned the wrong
     // duchy for the conquest/de-jure queries. — HIGH (core-dump + engine-decompile verified)
     constexpr size_t DE_JURE_PARENT     = 0x250;  // HIGH: uint32, AUTHORITATIVE de jure parent title ID
+    constexpr size_t CAPITAL_COUNTY     = 0x22C;  // MEDIUM (cited, not read again): uint32, the title's own (de jure) capital county (2026-06-25 dump: a county on 18122 of 18136 titles; e_great_liao -> c_LIAO_linhuang).
+                                                  //   0x06120400 lets a second move of the realm capital go to the primary title's, and to no other (loc SET_REALM_CAPITAL_PREFERRED_CAPITAL)
     constexpr size_t DE_FACTO_PARENT    = 0x230;  // MEDIUM: uint32, de-facto/holding hierarchy parent (NOT de-jure)
     constexpr size_t SUB_TITLE_ARRAY    = 0x258;  // HIGH: ptr, sub-title ID (uint32) array (= de-jure CHILDREN; decompile-verified in CheckDynastyPartitionPermission FUN_061ccbd0 reads *(title+600)=0x258, also is_in_dejure_domain + de_jure_match) — re_dejure_meter_and_mint.md
     constexpr size_t SUB_TITLE_COUNT    = 0x264;  // HIGH: int32, de-jure children count (decompile-verified, same 3 functions) — re_dejure_meter_and_mint.md
     constexpr size_t HOLDER_CHAR_ID     = 0x270;  // HIGH: uint32, holder character ID (-1=none)
-    constexpr size_t DESIGNATED_HEIR_ID = 0x274;  // HIGH: int32, designated heir char ID (-1=none)
+    // (DESIGNATED_HEIR_ID 0x274 deleted: all ones on the four titles looked at of the two rulers who have designated an heir in the 1066 dump;
+    // the heir stands in the ruler's realm, title_realm::DESIGNATED_HEIR_REF)
     constexpr size_t HOLDER_FLAG        = 0x278;  // MEDIUM: byte, title status flag
     constexpr size_t ELECTION_STATE_PTR = 0x280;  // HIGH: CSuccessionElectionState* (all titles, zero counts if non-elective)
 
@@ -5275,16 +5305,18 @@ namespace title_obj {
     // at char+0x1B8 +0x200, each CLaw* + realm_law_entry::SUCCESSION_RULES 0xB08).
     constexpr size_t SUCC_LAW_VECTOR_DATA  = 0x380;  // HIGH: ptr → CTitleSuccessionLaw*[] (8-byte stride), 0=none (CPdxVector data)
     constexpr size_t SUCC_LAW_VECTOR_COUNT = 0x38C;  // HIGH: int32, # title-scoped succession laws (0=use realm law). WAS SUCC_HAS_CUSTOM_RULES.
-    constexpr size_t SUCC_LAW_RULE_AT_ELEM = 0xB08;  // HIGH: SSuccessionRule VALUE carried by each law element (matches realm_law_entry::SUCCESSION_RULES)
+    constexpr size_t SUCC_LAW_RULE_AT_ELEM = 0xB08;  // MEDIUM (cited, not read again): SSuccessionRule VALUE carried by each law element (matches realm_law_entry::SUCCESSION_RULES)
     // SSuccessionRule VALUE-struct sub-offsets — apply to a RESOLVED/MERGED rule
     // struct (init_succession_rule_from_title output) OR to (law_element + 0xB08) /
     // (CLaw* + 0xB08). DO NOT read these directly at title+0x38x.
-    constexpr size_t SUCC_RULE_ORDER       = 0x00;  // byte: 0=inheritance, 1=election, 2=appointment, 8=noble_family, 9=unset
-    constexpr size_t SUCC_RULE_TRAVERSAL   = 0x01;  // byte: 0=children, 3=unset
-    constexpr size_t SUCC_RULE_GENDER      = 0x02;  // byte: 0=male_only, 1=male_pref, 2=equal, 3=female_pref, 4=female_only, 5=unset
-    constexpr size_t SUCC_RULE_RANK        = 0x03;  // byte: 0=confederate_partition, 1=regular_partition, 2=unset
-    constexpr size_t SUCC_RULE_DIVISION    = 0x04;  // byte: 0=single_heir, 1=partition, 2=unset
-    constexpr size_t SUCC_RULE_FAITH_REQ   = 0x06;  // byte: 0-2=requirement levels, 3=unset
+    constexpr size_t SUCC_RULE_ORDER       = 0x00;  // MEDIUM (cited, not read again): byte: 0=inheritance, 1=election, 2=appointment, 8=noble_family, 9=unset
+    constexpr size_t SUCC_RULE_TRAVERSAL   = 0x01;  // MEDIUM (cited, not read again): byte: 0=children, 3=unset
+    constexpr size_t SUCC_RULE_GENDER      = 0x02;  // MEDIUM (cited, not read again): byte: 0=male_only, 1=male_pref, 2=equal, 3=female_pref, 4=female_only, 5=unset
+    constexpr size_t SUCC_RULE_RANK        = 0x03;  // MEDIUM (cited, not read again): byte: 0=oldest, 1=youngest, 2=unset (HIGH: every law in the dumps). Not the kind of partition: see CREATE_TITLES, MINIMUM_SHARE
+    constexpr size_t SUCC_RULE_DIVISION    = 0x04;  // MEDIUM (cited, not read again): byte: 0=single_heir, 1=partition, 2=unset
+    constexpr size_t SUCC_RULE_FAITH_REQ   = 0x05;  // MEDIUM (cited, not read again): byte: 0-2=requirement levels, 3=unset (HIGH; was recorded as 0x06)
+    constexpr size_t SUCC_RULE_CREATE_TITLES = 0x06;  // MEDIUM (cited, not read again): bool: create_primary_tier_titles, only the confederate partition law sets it (HIGH)
+    constexpr size_t SUCC_RULE_MINIMUM_SHARE = 0x60;  // MEDIUM (cited, not read again): int64 fixed point: primary_heir_minimum_share, 50000 under high partition (HIGH)
     // DEPRECATED ALIASES (raw title+0x38x reads are WRONG — see correction above).
     // Retained only so existing call sites compile; every reader should migrate to
     // the SUCC_LAW_* vector walk + realm-law fallback (re_per_title_succession.md).
@@ -5313,15 +5345,17 @@ namespace title_obj {
     constexpr size_t TITLE_PRIMARY_FLAG_2C   = 0x2C; // MEDIUM: byte, if set AND primary heir ineligible → direct GrantTitle (R-partition-2)
     constexpr size_t TITLE_SKIP_FLAG_2D      = 0x2D; // MEDIUM: byte, if set title excluded from distribution loop entirely (R-partition-2)
     constexpr size_t TITLE_PARTITION_FLAG_31  = 0x31; // MEDIUM: byte, if set title excluded from tier-loop unassigned collection (R-partition-2)
-    constexpr size_t TITLE_CONTESTED_FLAG    = 0x318; // MEDIUM: byte, title involved in war/claim — excluded from title-heir pair building (R-partition-2)
+    constexpr size_t COUNTY_CAPITAL_FLAG     = 0x318; // MEDIUM (cited, not read again): byte, 1 on the barony that is its county's capital (0x0611fe70 refuses CANT_SET_REALM_CAPITAL_COUNTY_CAPITAL
+                                                      //   without it; 2026-06-25 dump: 3476 of 11297 baronies, exactly one per county that has baronies, 0 on every other tier)
+    constexpr size_t TITLE_CONTESTED_FLAG    = 0x318; // WRONG (the same byte as COUNTY_CAPITAL_FLAG): read as "title involved in war/claim" from the partition code alone
 
     // R-partition-2: Dynasty partition permission law (used by CheckDynastyPartitionPermission)
     constexpr size_t TITLE_REALM_LAW_PTR     = 0x178; // HIGH: ptr to realm/law data struct (R-partition-2)
     // At *(title+0x178)+0x54: partition law value (1=blocked, 2=leaf-only, 3-6=recursive check)
 
     // CLandedTitle de jure hierarchy (used by partition for scoring)
-    constexpr size_t DE_JURE_CHILDREN_COUNT  = 0x264; // MEDIUM: int32, de jure children count
-    constexpr size_t DE_JURE_CHILDREN_ARRAY  = 0x258; // MEDIUM: ptr to uint32[] de jure child title IDs
+    constexpr size_t DE_JURE_CHILDREN_COUNT  = 0x264;  // HIGH: int32, de jure children count; the game's own script reads it: the list DejureTitleHolder
+    constexpr size_t DE_JURE_CHILDREN_ARRAY  = 0x258;  // HIGH: ptr to uint32[] de jure child title IDs; the game's own script reads it: the list DejureTitleHolder
 
     // Succession heir list (cached on each title object)
     constexpr size_t SUCCESSION_HEIRS      = 0x290;  // HIGH: uint32[] array of ordered heir character refs (packed TPdxRef, mask 0xFFFFFF). The line AS OF ITS LAST REBUILD (stale across births: re_per_title_succession.md section 8); read it only through query_handlers.cpp title_line()
@@ -5354,11 +5388,11 @@ namespace title_obj {
     constexpr size_t TITLE_HOLDER_HISTORY_CAP   = 0x2C8;  // HIGH: int32, capacity
     constexpr size_t TITLE_HOLDER_HISTORY_COUNT = 0x2CC;  // HIGH: int32, entry count
     constexpr size_t TITLE_HOLDER_HISTORY_ALLOC = 0x2D0;  // HIGH: ptr to CPdxAllocator
-    constexpr size_t THHE_STRIDE          = 0x18;  // HIGH: CTitleHolderHistoryEntry size
-    constexpr size_t THHE_TYPE            = 0x08;  // HIGH offset; values MEDIUM (a seated game's 1096 save, causes read beside each): 0=conquest, 2=conquest_claim, 4=inheritance (was read "grant"), 6=destroyed, 7=created, 10=revoked; 20=succession unseen. re/findings/re_title_history_type.md
-    constexpr size_t THHE_CHAR_REF        = 0x0C;  // HIGH: uint32 char TPdxRef (&0xFFFFFF)
-    constexpr size_t THHE_DAYCOUNT        = 0x10;  // HIGH: uint32 internal day count
-    constexpr size_t THHE_PACKED_DATE     = 0x14;  // HIGH: uint32 (year<<16)|(month<<8)|day, month and day ZERO-based (4 conquests against war_history dates, each read a month and a day early)
+    constexpr size_t THHE_STRIDE          = 0x18;  // MEDIUM (cited, not read again): CTitleHolderHistoryEntry size
+    constexpr size_t THHE_TYPE            = 0x08;  // HIGH: the kind of the entry; 4,503 entries of 545 titles beside the save of 1098.10.10: each number has one word of the save's and each word one number (bridge/include/title_history.h type_name)
+    constexpr size_t THHE_CHAR_REF        = 0x0C;  // MEDIUM (cited, not read again): uint32 char TPdxRef (&0xFFFFFF)
+    constexpr size_t THHE_DAYCOUNT        = 0x10;  // MEDIUM (cited, not read again): uint32 internal day count
+    constexpr size_t THHE_PACKED_DATE     = 0x14;  // MEDIUM (cited, not read again): uint32 (year<<16)|(month<<8)|day, month and day ZERO-based (4 conquests against war_history dates, each read a month and a day early)
 
     // title+0x428 is a SENTINEL on CLandedTitle, NOT county data!
     // County data lives on CProvince objects at province+0x428.
@@ -5378,7 +5412,7 @@ namespace title_obj {
 // Navigation: county_title → barony (sub_title[0]) → province (barony+0x490) → county_data (province+0x428)
 // =============================================================================
 namespace county {
-    constexpr size_t COUNTY_TITLE_ID    = 0x18;   // HIGH: uint32 (mask 0xFFFFFF), back-reference to this CCountyData's
+    constexpr size_t COUNTY_TITLE_ID    = 0x18;  // MEDIUM (cited, not read again): uint32 (mask 0xFFFFFF), back-reference to this CCountyData's
                                                    //   county title id. Core-dump verified: 400/400 counties
                                                    //   read back their own tid at +0x18 with no false match in the first
                                                    //   0x60 bytes. Lets a CCountyData* (e.g. a neighbor from NEIGHBOR_ARRAY)
@@ -5392,10 +5426,10 @@ namespace county {
                                                    //   adjacency is the reachability signal — re_conquest_targets_query.md)
     constexpr size_t NEIGHBOR_COUNT     = 0x4C;   // HIGH: int32, count of neighboring counties
 
-    constexpr size_t FAITH_ID           = 0x208;  // HIGH: uint32, faith DB ID (verified: deserialized then looked up in g_FaithDB)
+    constexpr size_t FAITH_ID           = 0x208;  // MEDIUM (cited, not read again): uint32, faith DB ID (verified: deserialized then looked up in g_FaithDB)
                                                    //   the 1097 dump validated — c_middlesex/c_essex/etc.
                                                    //   read faith 23 = "catholic" via FAITH_DB(0x0bedad78)+faith::FAITH_KEY(0x98).
-    constexpr size_t CULTURE_ID         = 0x20C;  // HIGH: uint32, culture DB ID (was MEDIUM-HIGH; deserialized
+    constexpr size_t CULTURE_ID         = 0x20C;  // MEDIUM (cited, not read again): uint32, culture DB ID (was MEDIUM-HIGH; deserialized
                                                    //   via FUN_05b40f90, tag 0x27f4). Core-dump validated: counties read culture
                                                    //   229/231 varying per county; resolve via CULTURE_INDEXED_DB(0x0beda7a8), then
                                                    //   culture::NAME (+0x260, display) / culture::SCRIPT_KEY (+0x1C8, key) — culture_names
@@ -5414,8 +5448,8 @@ namespace county {
 // Slot array: *(province+0x1F8+0x18), count: province+0x1F8+0x24, stride 0x10
 // =============================================================================
 namespace building_type {
-    constexpr size_t NAME_PTR           = 0x10;   // HIGH: char*, e.g. "castle_01", "temple_02"
-    constexpr size_t LEVEL              = 0x30;   // HIGH: int32, building level (the type IS the level)
+    constexpr size_t NAME_PTR           = 0x10;  // MEDIUM (cited, not read again): char*, e.g. "castle_01", "temple_02"
+    constexpr size_t LEVEL              = 0x30;  // LOW: int32, building level (the type IS the level); the finding says only 'runtime-verified' and names no comparison
     constexpr size_t CONSTRUCTION_DAYS  = 0x48;   // HIGH: int32, days to build (FUN_0611da40 stores it *100000 at the slot's +0x88; dump: castle_0N 1825, barracks_01 1095). Read as a "category" at first
     constexpr size_t MODIFIER_GROUP     = 0x60;   // MEDIUM: ptr, modifier group descriptor
     // (SCRIPTED_VALUE_1..3 at 0xC0 / 0x120 / 0x180, "cost slot" indices, deleted in
@@ -5462,11 +5496,11 @@ namespace trait_descriptor {
 //   verify: *(element + title_obj::TITLE_ID) == id
 // =============================================================================
 namespace title_db {
-    constexpr size_t ARRAY_PTR          = 0x20;   // ptr to element array
-    constexpr size_t ARRAY_COUNT        = 0x2C;   // int32, element count
-    constexpr size_t ELEMENT_STRIDE     = 0x10;   // stride between elements
-    constexpr size_t ELEMENT_PTR_OFFSET = 0x08;   // offset to ptr within element
-    constexpr size_t ID_VERIFY_OFFSET   = 0x10;   // where to verify title ID on resolved ptr
+    constexpr size_t ARRAY_PTR          = 0x20;  // HIGH: ptr to element array; the look-up by id inside every script trigger that resolves one reads it; the same on 60 databases
+    constexpr size_t ARRAY_COUNT        = 0x2C;  // HIGH: int32, element count; the look-up by id inside every script trigger that resolves one reads it; the same on 60 databases
+    constexpr size_t ELEMENT_STRIDE     = 0x10;  // MEDIUM (cited, not read again): stride between elements
+    constexpr size_t ELEMENT_PTR_OFFSET = 0x08;  // HIGH: offset to ptr within element; the look-up by id inside every script trigger that resolves one reads it; the same on 60 databases
+    constexpr size_t ID_VERIFY_OFFSET   = 0x10;  // HIGH: where to verify title ID on resolved ptr; the look-up by id inside every script trigger that resolves one reads it; the same on 60 databases
 }
 
 // =============================================================================
@@ -5476,8 +5510,8 @@ namespace title_db {
 // std::string layout (GCC libstdc++ SSO): _M_p at +0, length at +8, local_buf at +16
 // =============================================================================
 namespace db_object {
-    constexpr size_t NAME_KEY           = 0x10;   // HIGH: std::string starts here (_M_p)
-    constexpr size_t NAME_LENGTH        = 0x18;   // HIGH: std::string _M_string_length
+    constexpr size_t NAME_KEY           = 0x10;  // MEDIUM (cited, not read again): std::string starts here (_M_p)
+    constexpr size_t NAME_LENGTH        = 0x18;  // MEDIUM (cited, not read again): std::string _M_string_length
 }
 
 // =============================================================================
@@ -5496,19 +5530,19 @@ namespace interaction_db {
 // Option (send_option / CB option) fields within interaction definition
 // =============================================================================
 namespace interaction_def {
-    constexpr size_t OPTION_ARRAY_PTR     = 0x2530; // ptr: array of option entries (each 0x7D0 = 2000 bytes)
-    constexpr size_t OPTION_COUNT         = 0x253C; // int32: number of options in the array
+    constexpr size_t OPTION_ARRAY_PTR     = 0x2530;  // MEDIUM (cited, not read again): ptr: array of option entries (each 0x7D0 = 2000 bytes)
+    constexpr size_t OPTION_COUNT         = 0x253C;  // MEDIUM (cited, not read again): int32: number of options in the array
     constexpr size_t IS_SINGLE_SELECT     = 0x2A36; // byte: 0=multi-select (send_options checkboxes), non-0=single-select (CB radio buttons)
     constexpr size_t HAS_ON_AUTO_ACCEPT   = 0x2A32; // byte: secondary validation flag (0 for all tested interactions)
     constexpr size_t BYPASS_DUP_CHECK     = 0x2A39; // HIGH: byte, nonzero=skip the duplicate-interaction guard at funcs::INTERACTION_HAS_NO_DUPLICATE
     constexpr size_t REQUIRES_VALIDATION  = 0x2A3E; // byte: non-0 if FullValidation required after option change
 
     // Option entry layout (0x7D0 = 2000 bytes per option, at OPTION_ARRAY_PTR + index * 0x7D0)
-    constexpr size_t OPT_IS_VALID         = 0x000;  // trigger block (0xE0 bytes): base validity check
-    constexpr size_t OPT_IS_SHOWN         = 0x0E0;  // trigger block (0xE0 bytes): visibility check
+    constexpr size_t OPT_IS_VALID         = 0x000;  // MEDIUM: trigger block (0xE0 bytes): base validity check; each block records the script file and line it came from and the key was read there, but no count of options is on record
+    constexpr size_t OPT_IS_SHOWN         = 0x0E0;  // MEDIUM: trigger block (0xE0 bytes): visibility check; each block records the script file and line it came from and the key was read there, but no count of options is on record
     constexpr size_t OPT_STARTS_ENABLED   = 0x1C0;  // trigger block: starts_enabled (only if OPT_HAS_STARTS_ENABLED != 0)
     constexpr size_t OPT_HAS_STARTS_ENABLED = 0x21C; // int32: if 0, skip starts_enabled evaluation
-    constexpr size_t OPT_FAILURES_ONLY    = 0x2A0;  // trigger block: is_valid_showing_failures_only
+    constexpr size_t OPT_FAILURES_ONLY    = 0x2A0;  // MEDIUM: trigger block: can_be_changed (the option's own key; the read refuses on it, so an option the window would not let a player change is not sent); each block records the script file and line it came from and the key was read there, but no count of options is on record
     // HIGH (re_interactions.md §2): NOT a hash. It is the id of the option's
     // `flag = <name>` in the scope-name registry (globals::SCOPE_NAME_REGISTRY): the scope
     // setup (INTERACTION_FLAG_RESET_AND_SCOPE_SETUP, FUN_06b3f5a0) publishes each option's
@@ -5516,9 +5550,9 @@ namespace interaction_def {
     // (the 867 dump): arrange_marriage_interaction's six options read 0xd6 0x1d 0x31 0x2061
     // 0x3f55 0x4166 = grand_wedding_promise, matrilineal, hook, piety_cost_reduction,
     // influence_send_option, herd_send_option through the registry, in script order.
-    constexpr size_t OPT_FLAG_NAME_ID     = 0x3A8;  // uint32: scope-name id of the option's flag
+    constexpr size_t OPT_FLAG_NAME_ID     = 0x3A8;  // MEDIUM (cited, not read again): uint32: scope-name id of the option's flag
     constexpr size_t OPT_LOC_KEY          = 0x380;  // HIGH: std::string, the option's `localization` key (MATRILINEAL_OFFER, MARRIAGE_HOOK) — dump, all six arrange_marriage options
-    constexpr size_t OPT_STRIDE           = 0x7D0;  // 2000 bytes per option entry
+    constexpr size_t OPT_STRIDE           = 0x7D0;  // MEDIUM (cited, not read again): 2000 bytes per option entry
 
     // Known send_option flags for release_from_prison_interaction (index order from game scripts):
     //   0: demand_conversion
@@ -5633,7 +5667,7 @@ namespace interaction_def {
     // sanity ping (sigsetjmp catches vtable corruption); they do NOT filter invalid interactions.
     // Distinct from `interaction_cmd::VTABLE_IS_VALID` which names the same numeric offset but
     // applies to the CSendCharacterInteractionCommand wrapper from BUILD_SEND_INTERACTION_CMD.
-    constexpr size_t VTABLE_IS_VALID      = 0x38;   // HIGH: vtable[7], trivial "return 1" stub
+    constexpr size_t VTABLE_IS_VALID      = 0x38;  // MEDIUM (cited, not read again): vtable[7], trivial "return 1" stub
 }
 
 // =============================================================================
@@ -5908,20 +5942,20 @@ namespace interaction_ctx {
     // not built yet, and CTX_INIT faulted growing a scope list whose allocator was
     // still null (FUN_07551a70, rdi = 0: gift_interaction 9870 -> 8834, the first
     // direct dispatch on a freshly loaded 867 save).
-    constexpr size_t TLS_GUARD_FS_OFFSET    = 0x3740;  // HIGH: uint8 guard, 0 = context not constructed on this thread
-    constexpr size_t TLS_CONTEXT_FS_OFFSET  = 0x3a78;  // HIGH: the CInteractionEvalContext itself (not a pointer to it)
-    constexpr size_t INTERACTION_TYPE_PTR   = 0x000;  // ptr: CCharacterInteractionType
-    constexpr size_t SCOPE_LIST             = 0x008;  // SSavedEventTarget-based scope
-    constexpr size_t ACTOR_CHAR_REF         = 0x2D8;  // uint32: actor character packed ref (param_1[0x5b])
-    constexpr size_t TARGET_CHAR_REF        = 0x2DC;  // uint32: target/recipient char ref (0xFFFFFFFF = none)
+    constexpr size_t TLS_GUARD_FS_OFFSET    = 0x3740;  // MEDIUM (cited, not read again): uint8 guard, 0 = context not constructed on this thread
+    constexpr size_t TLS_CONTEXT_FS_OFFSET  = 0x3a78;  // MEDIUM (cited, not read again): the CInteractionEvalContext itself (not a pointer to it)
+    constexpr size_t INTERACTION_TYPE_PTR   = 0x000;  // MEDIUM (cited, not read again): ptr: CCharacterInteractionType
+    constexpr size_t SCOPE_LIST             = 0x008;  // MEDIUM (cited, not read again): SSavedEventTarget-based scope
+    constexpr size_t ACTOR_CHAR_REF         = 0x2D8;  // MEDIUM (cited, not read again): uint32: actor character packed ref (param_1[0x5b])
+    constexpr size_t TARGET_CHAR_REF        = 0x2DC;  // MEDIUM (cited, not read again): uint32: target/recipient char ref (0xFFFFFFFF = none)
     // NOTE: For declare_war, 0x2DC is OVERLOADED as CB_OPTION_INDEX.
     // InteractionCmd__SelectCBOption(06b3f0f0) writes the CB type identifier here,
     // then ValidateScopes rebuilds cmd+0x330 from the selected option.
     // The target char is set separately via SET_TARGET_AND_SEC_RECIP(06a3f210).
     constexpr size_t CB_OPTION_INDEX        = 0x2DC;  // uint32: CB option index for declare_war (same offset as TARGET_CHAR_REF)
-    constexpr size_t SECONDARY_ACTOR_REF    = 0x2E0;  // uint32: WAR_TARGET char ref (scope key "war_target") — for marriage: secondary actor
+    constexpr size_t SECONDARY_ACTOR_REF    = 0x2E0;  // MEDIUM (cited, not read again): uint32: WAR_TARGET char ref (scope key "war_target") — for marriage: secondary actor
     constexpr size_t WAR_TARGET_REF         = 0x2E0;  // alias: same offset, used for declare_war (defender char ref)
-    constexpr size_t SECONDARY_RECIPIENT_REF = 0x2E4; // uint32: CLAIMANT char ref (scope key "claimant") — for marriage: secondary recipient
+    constexpr size_t SECONDARY_RECIPIENT_REF = 0x2E4;  // MEDIUM (cited, not read again): uint32: CLAIMANT char ref (scope key "claimant") — for marriage: secondary recipient
     constexpr size_t CLAIMANT_REF           = 0x2E4;  // alias: same offset, used for declare_war (who holds the claim)
     constexpr size_t TERTIARY_REF           = 0x2E8;  // uint32: tertiary character ref
     // 0x2F0 is the interaction's TARGET SCOPE OBJECT (16 bytes: u16 scope type at +0x2F0,
@@ -5935,15 +5969,15 @@ namespace interaction_ctx {
     // through funcs::INTERACTION_CTX_SET_TARGET_OBJECT. These reads refute the earlier reading
     // of 0x2F0 as EVAL_FLAGS_PTR (a bool array); the Windows layout map keys on
     // INTERACTION_CTX_TARGET_SCOPE_TYPE, so that name is gone.
-    constexpr size_t TARGET_SCOPE_TYPE      = 0x2F0;  // HIGH: u16 scope type (0 = no target, 4 = character, 5 = title (scope_value_type::TITLE), 0x10 = war)
-    constexpr size_t TARGET_SCOPE_VALUE     = 0x2F8;  // HIGH: u64 value (war: the full war id, generation in the top byte; title: the title's full id)
-    constexpr uint16_t SCOPE_TYPE_WAR       = 0x10;   // HIGH: FUN_05f0efd0 tags the war scope 0x10 (FUN_0758ae90(scope, 0x10))
+    constexpr size_t TARGET_SCOPE_TYPE      = 0x2F0;  // MEDIUM (cited, not read again): u16 scope type (0 = no target, 4 = character, 5 = title (scope_value_type::TITLE), 0x10 = war)
+    constexpr size_t TARGET_SCOPE_VALUE     = 0x2F8;  // MEDIUM (cited, not read again): u64 value (war: the full war id, generation in the top byte; title: the title's full id)
+    constexpr uint16_t SCOPE_TYPE_WAR       = 0x10;  // MEDIUM (cited, not read again): FUN_05f0efd0 tags the war scope 0x10 (FUN_0758ae90(scope, 0x10))
     // Send_option / CB option selection state:
-    constexpr size_t OPTION_SELECTION_PTR   = 0x300;  // ptr: byte array (1 byte per option, 0=off 1=on)
-    constexpr size_t OPTION_SELECTION_COUNT = 0x30C;  // int32: number of options in selection array
+    constexpr size_t OPTION_SELECTION_PTR   = 0x300;  // MEDIUM (cited, not read again): ptr: byte array (1 byte per option, 0=off 1=on)
+    constexpr size_t OPTION_SELECTION_COUNT = 0x30C;  // MEDIUM (cited, not read again): int32: number of options in selection array
     constexpr size_t OPTION_SELECTION_CAP   = 0x308;  // int32: capacity of selection array (param_1[0x61])
     constexpr size_t EVAL_SLOT_CAPACITY     = 0x310;  // int32: slot capacity (allocator ptr at 0x310)
-    constexpr size_t SCRIPTED_DATA_PTR      = 0x330;  // CCasusBelli sub-object for war commands (filled by WAR_ATTACH_STATE + WAR_ATTACH_CB)
+    constexpr size_t SCRIPTED_DATA_PTR      = 0x330;  // MEDIUM (cited, not read again): CCasusBelli sub-object for war commands (filled by WAR_ATTACH_STATE + WAR_ATTACH_CB)
     // cmd+0x330 sub-object layout (CCasusBelli-like, 0x30+ bytes):
     //   +0x00: (padding/unused)
     //   +0x08: uint64 cb_type_ref       — CB type pointer (written by WAR_ATTACH_STATE)
@@ -5961,9 +5995,9 @@ namespace interaction_ctx {
 // value (re_interactions.md §3).
 // =============================================================================
 namespace scope_value {
-    constexpr size_t TYPE  = 0x00;  // HIGH: uint16, a scope_value_type tag
-    constexpr size_t VALUE = 0x08;  // HIGH: uint64 (an id zero-extended, or a bool)
-    constexpr size_t SIZE  = 0x10;  // HIGH
+    constexpr size_t TYPE  = 0x00;  // MEDIUM (cited, not read again): uint16, a scope_value_type tag
+    constexpr size_t VALUE = 0x08;  // MEDIUM (cited, not read again): uint64 (an id zero-extended, or a bool)
+    constexpr size_t SIZE  = 0x10;  // MEDIUM (cited, not read again)
 }
 
 // =============================================================================
@@ -5993,12 +6027,12 @@ namespace scope_name_registry {
 namespace special_data {
     constexpr uintptr_t GRANT_TITLES_OFFER_VTABLE = 0x0bb566c0;  // HIGH: image 0xbc566c0 (typeinfo 17CGrantTitlesOffer)
     constexpr uintptr_t REVOKE_TITLE_VTABLE       = 0x0bbd3550;  // HIGH: image 0xbcd3550 (typeinfo 12CRevokeTitle)
-    constexpr size_t OFFER_DATA       = 0x08;  // HIGH: u32* title ids
-    constexpr size_t OFFER_CAPACITY   = 0x10;  // HIGH: int32
-    constexpr size_t OFFER_COUNT      = 0x14;  // HIGH: int32
-    constexpr size_t OFFER_ALLOCATOR  = 0x18;  // HIGH: allocator object*
-    constexpr size_t ALLOCATOR_VT_ALLOC = 0x10;  // HIGH: (alloc, count, elem_size) -> ptr (SELECT_OPTION's resize)
-    constexpr size_t REVOKE_TITLE_ID  = 0x08;  // HIGH: u32 title id
+    constexpr size_t OFFER_DATA       = 0x08;  // MEDIUM (cited, not read again): u32* title ids
+    constexpr size_t OFFER_CAPACITY   = 0x10;  // MEDIUM (cited, not read again): int32
+    constexpr size_t OFFER_COUNT      = 0x14;  // MEDIUM (cited, not read again): int32
+    constexpr size_t OFFER_ALLOCATOR  = 0x18;  // MEDIUM (cited, not read again): allocator object*
+    constexpr size_t ALLOCATOR_VT_ALLOC = 0x10;  // MEDIUM (cited, not read again): (alloc, count, elem_size) -> ptr (SELECT_OPTION's resize)
+    constexpr size_t REVOKE_TITLE_ID  = 0x08;  // MEDIUM (cited, not read again): u32 title id
 }
 
 // =============================================================================
@@ -6016,8 +6050,8 @@ namespace add_title_law_cmd {
     constexpr size_t ACTOR_ID   = 0x24;  // HIGH: uint32 full character id
     constexpr size_t LAW_INDEX  = 0x28;  // HIGH: int32, index into REALM_LAW_DB (CLaw+0x08)
     constexpr size_t SIZE       = 0x30;  // HIGH: clone allocates 0x30
-    constexpr size_t VT_IS_VALID = 7;    // HIGH: vtable slot
-    constexpr size_t VT_CLONE    = 9;    // HIGH: vtable slot
+    constexpr size_t VT_IS_VALID = 7;  // MEDIUM (cited, not read again): vtable slot
+    constexpr size_t VT_CLONE    = 9;  // MEDIUM (cited, not read again): vtable slot
 }
 
 // =============================================================================
@@ -6047,16 +6081,16 @@ namespace casus_belli {
 // Accessed via CASUS_BELLI_DB (+0x88 = array of ptrs, +0x94 = count)
 // =============================================================================
 namespace cb_type {
-    constexpr size_t DB_INDEX           = 0x08;   // HIGH: uint32, database index/ID
+    constexpr size_t DB_INDEX           = 0x08;  // LOW: uint32, database index/ID; a sentence only
     constexpr size_t NAME_STR           = 0x10;   // HIGH: std::string, CB type PDX name (e.g. "claim_cb", "humiliation_cb"). SSO layout: data_ptr / length / capacity / inline (validated across 22 distinct CB types in 867+1097 dumps).
-    constexpr size_t SUB_OBJ_PTR        = 0x30;   // HIGH: ptr to CCasusBelliGroup (see cb_group namespace) — shared across all CBs in same script `group = …`
+    constexpr size_t SUB_OBJ_PTR        = 0x30;  // MEDIUM (cited, not read again): ptr to CCasusBelliGroup (see cb_group namespace) — shared across all CBs in same script `group = …`
     // Group layout now formalized in cb_group namespace; legacy notes:
     //   group+0x30  = CBType** array of sibling CBs in same group
     //   group+0x3C  = uint32 count
     //   group+0x48  = is_valid trigger (Gate 1 — was previously the *(cb+0x30)+0x48 indirection)
     //   group+0x208 = disabled flag (was mislabeled as ai_only; actually DLC/content-gate disable)
     //   group+0x209 = ai_allowed flag (was documented as "another flag" at +0x20a)
-    constexpr size_t ALLOWED_FOR_CHAR   = 0x38;   // HIGH: trigger, allowed_for_character (attacker scope) — Gate 2 (runtime-verified)
+    constexpr size_t ALLOWED_FOR_CHAR   = 0x38;  // MEDIUM (cited, not read again): trigger, allowed_for_character (attacker scope) — Gate 2 (runtime-verified)
     constexpr size_t VALID_TO_START_ATK = 0x118;  // HIGH: trigger, valid_to_start (attacker scope) — Gate 3, GUI-only (corrected from prior mislabel as ALLOWED_AGAINST)
     constexpr size_t ALLOWED_AGAINST    = 0x1F8;  // HIGH: trigger, allowed_against_character (defender scope) — Gate 4 (corrected from prior mislabel as VALID_TO_START_ATK)
     constexpr size_t VALID_TO_START_DEF = 0x2D8;  // HIGH: trigger, valid_to_start (defender scope) — Gate 5, GUI-only
@@ -6065,10 +6099,10 @@ namespace cb_type {
     constexpr size_t CAN_USE_TRIGGER    = 0x578;  // HIGH: trigger, can_use (claim validation for title-targeted CBs) (Phase 9)
     constexpr size_t IS_VASSAL_TRIGGER  = 0x658;  // HIGH: trigger, is_vassal_of_attacker check (vassal-only CB gate) (Phase 9)
     constexpr size_t VASSAL_CB_FLAG     = 0x6B4;  // HIGH: int32, 0=check FLAGS_1700 bit 6, !=0=evaluate IS_VASSAL_TRIGGER (Phase 9)
-    constexpr size_t TARGET_MODE        = 0x738;  // HIGH: int32, CB target mode (0=none, 6=claim, other=title)
+    constexpr size_t TARGET_MODE        = 0x738;  // MEDIUM (cited, not read again): int32, CB target mode (0=none, 6=claim, other=title)
     constexpr size_t TIER_CAP           = 0x73C;  // HIGH: byte, max title tier for title-targeted CBs (0=any,1=barony..6=empire) (Phase 9)
     constexpr size_t TIER_CAP_FLAG      = 0x73D;  // HIGH: byte, enables per-tier filtering when !=0 (Phase 9)
-    constexpr size_t ENABLED_FLAG       = 0x73E;  // HIGH: byte, CB enabled (!=0)
+    constexpr size_t ENABLED_FLAG       = 0x73E;  // MEDIUM (cited, not read again): byte, the file's `ai` key (0 on independence_war and hungarian_migration_cb, the two with `ai = no`): the AI's filter, not a player's
     constexpr size_t VTS_CONDITION_ARRAY = 0x820; // HIGH: valid-to-start condition array
     constexpr size_t VTS_CHECK_COUNT    = 0x87C;  // HIGH: int32, valid-to-start check count
     constexpr size_t FLAGS_1700         = 0x1700; // HIGH: byte, flags (bit 6 = vassal-only when VASSAL_CB_FLAG==0) (Phase 9)
@@ -6108,10 +6142,10 @@ namespace cb_type {
 // =============================================================================
 namespace cb_group {
     constexpr size_t MEMBERS_ARR   = 0x30;   // HIGH: CBType** array of member CBs (runtime-verified)
-    constexpr size_t MEMBERS_COUNT = 0x3C;   // HIGH: uint32 count of member CBs
-    constexpr size_t IS_VALID      = 0x48;   // HIGH: inline trigger — group-level is_valid (Gate 1)
+    constexpr size_t MEMBERS_COUNT = 0x3C;  // MEDIUM (cited, not read again): uint32 count of member CBs
+    constexpr size_t IS_VALID      = 0x48;  // MEDIUM (cited, not read again): inline trigger — group-level is_valid (Gate 1)
                                               // Resolves the *(cb+0x30)+0x48 indirection documented before.
-    constexpr size_t DISABLED_FLAG = 0x208;  // HIGH: byte — set=group disabled (DLC/content gate)
+    constexpr size_t DISABLED_FLAG = 0x208;  // MEDIUM (cited, not read again): byte — set=group disabled (DLC/content gate)
     constexpr size_t AI_ALLOWED    = 0x209;  // MEDIUM: byte — AI-filter bit (checked only under mode=2)
     constexpr size_t STAGE2_FLAG   = 0x20A;  // MEDIUM: byte — second outer-trigger gate paired with DISABLED_FLAG
                                               // in AI_CB_EVALUATE_ALL Stage 2 (line 359 of decomp:
@@ -6188,7 +6222,7 @@ namespace faction_v2 {
     constexpr size_t TYPE_PTR           = 0x18;   // HIGH: ptr, CFactionType*
     constexpr size_t DISCONTENT         = 0x20;   // HIGH: int64, fixed-point / 100,000 (current discontent)
     constexpr size_t POWER_RATIO        = 0x28;   // HIGH: int64, fp/100k, faction_power/(liege-faction)*100 (from CalcPowerRatio)
-    constexpr size_t SCRIPT_VALUE_F38   = 0x30;   // HIGH: int64, fp/100k, eval of CFactionType+0xF38
+    constexpr size_t POWER_THRESHOLD    = 0x30;   // HIGH: int64, fp/100k, the power this faction needs before its discontent rises (the type's power_threshold, evaluated for this faction; the factions window's "Threshold"). Set with POWER_RATIO when the faction is made or loaded (FUN_05f8ae50) and at each monthly commit from +0xA0. Sources: decompile/objdump (the getter 0x5e8b560 is the script value faction_power_threshold, 0x4f7b82d, and what the over-the-threshold trigger compares POWER_RATIO with, 0x45b7370..0x45b7383); two dumps, 270 factions of 9 types with the values 0, 60, 65, 70, 75, 80 and 100: 264 equal to what the files give from other fields, 2 inside its range, 4 off as a value worked out earlier would be (re_factions.md)
     constexpr size_t TARGET_CHAR_REF    = 0x38;   // HIGH: uint32, target character (liege) ref
     constexpr size_t LEADER_CHAR_REF    = 0x3C;   // HIGH: uint32, faction leader ref (0xFFFFFFFF = none)
     constexpr size_t CHAR_MEMBERS_PTR   = 0x40;   // HIGH: ptr, CPdxArray<SFactionCharMember> data
@@ -6196,32 +6230,34 @@ namespace faction_v2 {
     constexpr size_t COUNTY_MEMBERS_PTR = 0x58;   // HIGH: ptr, CPdxArray<SFactionCountyMember> data
     constexpr size_t COUNTY_MEMBERS_COUNT = 0x64; // HIGH: int32, county member count (stride=0x18)
     constexpr size_t TICK_SLOT          = 0x70;   // HIGH: int32, monthly tick slot index (0-29)
-    constexpr size_t COOLDOWN_DATE      = 0x74;   // HIGH: CDate (8 bytes: int32 ticks, then cached d/m/y; compare the int32 only), cooldown after demand press (press body FUN_05f8d900 writes now + cooldown); "never" = SENTINEL_DATE
+    constexpr size_t COOLDOWN_DATE      = 0x74;  // MEDIUM (cited, not read again): CDate (8 bytes: int32 ticks, then cached d/m/y; compare the int32 only), cooldown after demand press (press body FUN_05f8d900 writes now + cooldown); "never" = SENTINEL_DATE
     constexpr size_t PREV_ULT_DATE      = 0x7C;   // HIGH: CDate, the saved ultimatum date: the save writer (FUN_05f8a580) serializes it, FactionTick copies it to +0xB0 each tick, and in play only the ctor and the tick commit (FUN_05f8d3e0, the "never" date) write it (objdump of 0x05e80000-0x05eb0000); so +0xB0 is re-armed every tick (re_factions.md §7)
     constexpr size_t WAR_REF            = 0x84;   // HIGH: uint32, the faction's war: the war's full handle (generation byte | WAR_DB slot), 0xFFFFFFFF = none. The game's "faction is in war" (CAN_FIRE_ULTIMATUM FUN_05f8ca90, FactionTick FUN_05f8c910): slot = WAR_DB[ref & 0xFFFFFF], the war only when its WAR_ID == ref (else the null war), at war = its IsValid. A war that ended leaves the ref until the tick commit (FUN_05f8d3e0) clears it. One reading: bridge faction_war.h (re_factions.md section 8)
-    constexpr size_t BASE_DISCONTENT    = 0x90;   // HIGH: int64, fp/100k, clamped discontent [0, threshold]
-    constexpr size_t POWER_RATIO_CACHED = 0x98;   // HIGH: int64, fp/100k, CalcPowerRatio result (set in tick)
-    constexpr size_t SCRIPT_VALUE_A0    = 0xA0;   // HIGH: int64, fp/100k, eval of CFactionType+0xF38 (set in tick)
-    constexpr size_t ULTIMATUM_PROGRESS = 0xA8;   // HIGH: int64, fp/100k, 0=none, 10000000=100.0; the AI leader presses at the tick commit (FUN_05f8d3e0) when rand%100 < this/100000: his chance per faction tick (re_factions.md §7)
-    constexpr size_t ULTIMATUM_FIRE_DATE = 0xB0;  // HIGH: CDate (8 bytes: int32 ticks, then cached d/m/y; FactionTick compares the int32 only), written each tick: tomorrow + ULTIMATUM_DELAY_DAYS while discontent is full and CAN_FIRE_ULTIMATUM holds, else "never" = SENTINEL_DATE (the 867 dump: all 36 factions); no due date, the next tick writes it again from PREV_ULT_DATE (re_factions.md §7)
+    constexpr size_t SPECIAL_CHARACTER_REF = 0x88; // HIGH: uint32, the faction's special character, full ref (generation byte | CHARACTER_DB slot), 0xFFFFFFFF = none: the claimant a claimant_faction presses for (the save writes it as `special_character`). Three sources: the 1097 dump's 41 claimant factions resolve it to a character in 41/41, and that character holds an explicit claim (core_data CLAIMS_ARRAY) on the SPECIAL_TITLE_ID title in 39/41 (the other 2: no explicit claim; an inherited claim the game computes, not stored); the saves write `special_character` on claimant, escalated peasant and peasant factions and the dump carries a character here on exactly those types; the 867 dump against its own save: 0xFFFFFFFF on all 36 factions, and the save writes no `special_character` on any. Read by the bridge for query_factions and query_faction_threat (re_factions.md section 9). Also the character SHOULD_PRESS_DEMAND's player check reads
+    constexpr size_t SPECIAL_TITLE_ID   = 0x8C;   // HIGH: uint32, the faction's special title id (LANDED_TITLE_DB), 0xFFFFFFFF = none: the title a claimant_faction claims (the save writes it as `special_title`). Three sources: the 1097 dump, 41/41 claimant factions: the title resolves and its holder (title_obj::HOLDER_CHAR_ID) is the faction's target (TARGET_CHAR_REF); the saves write `special_title` on claimant and escalated peasant factions only, and the dump's peasant factions read 0xFFFFFFFF here; the 867 dump against its own save: 0xFFFFFFFF on all 36, no `special_title` in the save (re_factions.md section 9)
+    constexpr size_t BASE_DISCONTENT    = 0x90;  // MEDIUM (cited, not read again): int64, fp/100k, the tick's scratch copy of DISCONTENT, 0 until the faction's first tick after a load, like the two below (5 of 112 factions, 1098.10.10): read DISCONTENT
+    constexpr size_t POWER_RATIO_CACHED = 0x98;   // HIGH: int64, fp/100k, CalcPowerRatio result (set in tick, committed to POWER_RATIO); 0 until the faction's first tick after a load (262 of 270 factions of two dumps): read POWER_RATIO
+    constexpr size_t POWER_THRESHOLD_CACHED = 0xA0; // HIGH: int64, fp/100k, the tick's scratch copy of POWER_THRESHOLD (FactionTick writes it, the commit copies it to +0x30); 0 until the faction's first tick after a load
+    constexpr size_t ULTIMATUM_PROGRESS = 0xA8;  // MEDIUM (cited, not read again): int64, fp/100k, 0=none, 10000000=100.0; the AI leader presses at the tick commit (FUN_05f8d3e0) when rand%100 < this/100000: his chance per faction tick (re_factions.md §7)
+    constexpr size_t ULTIMATUM_FIRE_DATE = 0xB0;  // MEDIUM (cited, not read again): CDate (8 bytes: int32 ticks, then cached d/m/y; FactionTick compares the int32 only), written each tick: tomorrow + ULTIMATUM_DELAY_DAYS while discontent is full and CAN_FIRE_ULTIMATUM holds, else "never" = SENTINEL_DATE (the 867 dump: all 36 factions); no due date, the next tick writes it again from PREV_ULT_DATE (re_factions.md §7)
     constexpr size_t WAR_INACTIVE_FLAG  = 0xB8;   // HIGH: bool, FactionTick (FUN_05f8c910): WAR_REF set and its war no longer valid (the null war); the commit (FUN_05f8d3e0) then writes WAR_REF = 0xFFFFFFFF. A per-tick scratch value, not read by the bridge (faction_war.h reads the war itself)
     constexpr size_t SHOULD_PRESS_DEMAND = 0xB9;  // MEDIUM: bool, NOT "should press": FactionTick stores FUN_05fa42a0 here, true when a player is concerned (the target, the leader or the character at +0x88 is a player, or a player's realm step is the target; FUN_06884e80 = the game state's player list); the tick commit copies it to +0xC1. Name kept for the Windows layout mapping (ck3_offsets_win.h names it). Not read by the bridge (decompile, re_factions.md section 8)
-    constexpr size_t DISABLED_FLAG      = 0xC0;   // HIGH: bool, skip tick processing if set
+    constexpr size_t DISABLED_FLAG      = 0xC0;  // MEDIUM (cited, not read again): bool, skip tick processing if set
     constexpr size_t AT_WAR_FLAG        = 0xC1;   // MEDIUM: bool, NOT at war (was graded HIGH "faction currently at war"): the tick commit (FUN_05f8d3e0) copies +0xB9 here, the "a player is concerned" flag; the 867 dump (observer, no player): 0 on all 36 factions; a live faction run: 0 for faction 95 at war (war 51) while the game refused its press "while the faction is in war". Name kept for the Windows layout mapping (ck3_offsets_win.h names it); the bridge does not read it: a faction's war is WAR_REF resolved (faction_war.h, re_factions.md section 8)
 
     // SFactionCharMember offsets (stride = 0x20)
     namespace char_member {
         constexpr size_t CHAR_REF       = 0x08;   // HIGH: uint32, member character ref
         constexpr size_t FACTION_ID     = 0x0C;   // HIGH: uint32, owning faction ID
-        constexpr size_t IS_INVALIDATED = 0x10;   // HIGH: bool, skip if true
-        constexpr size_t STRIDE         = 0x20;   // 32 bytes per member
+        constexpr size_t IS_INVALIDATED = 0x10;  // MEDIUM (cited, not read again): bool, skip if true
+        constexpr size_t STRIDE         = 0x20;  // MEDIUM (cited, not read again): 32 bytes per member
     }
 
     // SFactionCountyMember offsets (stride = 0x18)
     namespace county_member {
-        constexpr size_t TITLE_REF      = 0x08;   // HIGH: uint32, county title ref
-        constexpr size_t IS_INVALIDATED = 0x0C;   // HIGH: bool, skip if true
-        constexpr size_t STRIDE         = 0x18;   // 24 bytes per member
+        constexpr size_t TITLE_REF      = 0x08;  // MEDIUM (cited, not read again): uint32, county title ref
+        constexpr size_t IS_INVALIDATED = 0x0C;  // MEDIUM (cited, not read again): bool, skip if true
+        constexpr size_t STRIDE         = 0x18;  // MEDIUM (cited, not read again): 24 bytes per member
     }
 
     // CFactionType script block offsets (relative to faction_type_ptr)
@@ -6229,7 +6265,7 @@ namespace faction_v2 {
         constexpr size_t ULTIMATUM_PROGRESS_SCRIPT = 0xD70; // HIGH: CModValue, ultimatum progress rate
         constexpr size_t DISCONTENT_PER_TICK       = 0xDD0; // HIGH: CModValue, discontent change per tick
         constexpr size_t COUNTY_MILITARY_SCRIPT    = 0xE30; // HIGH: CModValue, county military contribution
-        constexpr size_t CACHED_SCRIPT_VALUE       = 0xF38; // MEDIUM: CModValue, stored at faction+0xA0
+        constexpr size_t POWER_THRESHOLD_SCRIPT    = 0xF38; // HIGH: CModValue, power_threshold (its result is faction_v2::POWER_THRESHOLD: objdump 0x5e8b13b, and the values above)
         constexpr size_t IS_COUNTY_FACTION         = 0xFEE; // HIGH: bool, county-based faction
         // re_faction_join_create.md — write side
         constexpr size_t CREATABLE_FLAG            = 0xFEB; // HIGH: bool, ruler-creatable (gated in FACTION_CAN_CREATE)
@@ -6254,8 +6290,8 @@ namespace faction_write {
     // Create-or-join in one call: allocs+inits a CFaction if none of `type`
     // targets `liege`, else just adds actor via JoinFaction. Returns CFaction*
     // (or NULL_FACTION_SENTINEL on rejection). Models CCreateFactionCommand.
-    constexpr uintptr_t GET_OR_CREATE_AND_JOIN  = 0x05e9c920; // HIGH: CFaction*(FactionMgr*, CFactionType*, CChar* actor, CChar* liege) (FUN_05f9c920)
-    constexpr uintptr_t GET_FACTION_MANAGER     = 0x05f60240; // HIGH: FactionMgr*(GameState* gsr) → *(gsr+0xa0)+0x17918 (FUN_06060240)
+    constexpr uintptr_t GET_OR_CREATE_AND_JOIN  = 0x05e9c920;  // MEDIUM (cited, not read again): CFaction*(FactionMgr*, CFactionType*, CChar* actor, CChar* liege) (FUN_05f9c920)
+    constexpr uintptr_t GET_FACTION_MANAGER     = 0x05f60240;  // MEDIUM (cited, not read again): FactionMgr*(GameState* gsr) → *(gsr+0xa0)+0x17918 (FUN_06060240)
     // FACTION_CAN_CREATE argument order corrected: the
     // call site in GET_OR_CREATE_AND_JOIN (FUN_05f9c920) passes (type, actor, liege,
     // &reason) — its own args are (mgr, type, actor, liege) and the liege is the one it
@@ -6268,14 +6304,14 @@ namespace faction_write {
     // {1,1,1,1,1} and no reason; it runs the join-eligibility core (FUN_05fa2fd0,
     // shared with FACTION_CAN_JOIN), FUN_05fa3530 (flags[0]) and FACTION_CAN_CREATE
     // (flags[1]). A std::string* reason gets the engine's text (re_factions.md §1).
-    constexpr uintptr_t FACTION_CAN_CREATE_AS_COMMAND = 0x05ea3460; // HIGH: bool(CChar* actor, CChar* liege, CFactionType*, const uint8_t flags[5], std::string* reason_or_0) (FUN_05fa3460)
+    constexpr uintptr_t FACTION_CAN_CREATE_AS_COMMAND = 0x05ea3460;  // MEDIUM (cited, not read again): bool(CChar* actor, CChar* liege, CFactionType*, const uint8_t flags[5], std::string* reason_or_0) (FUN_05fa3460)
     // ctx is a 5-byte check-flags block; the join_faction effect (FUN_05065360)
     // passes {1,1,1,1,1}. reason_out: std::string* (same append path).
-    constexpr uintptr_t FACTION_CAN_JOIN        = 0x05ea3640; // HIGH: bool(CChar* actor, CFaction*, const uint8_t flags[5], std::string* reason_or_0) (FUN_05fa3640)
+    constexpr uintptr_t FACTION_CAN_JOIN        = 0x05ea3640;  // MEDIUM (cited, not read again): bool(CChar* actor, CFaction*, const uint8_t flags[5], std::string* reason_or_0) (FUN_05fa3640)
     // Corrected (re_factions.md §1): the return is a BOOL in the low byte
     // (`found != end`); the upper bytes are the array end pointer's, so a caller that
     // reads it as a pointer sees every character as a member (a faction test run).
-    constexpr uintptr_t FACTION_IS_MEMBER       = 0x05e8c4d0; // HIGH: bool(CFaction*, CChar*) — matches char+0x18 against the +0x40/+0x4c member array (FUN_05f8c4d0)
+    constexpr uintptr_t FACTION_IS_MEMBER       = 0x05e8c4d0;  // MEDIUM (cited, not read again): bool(CFaction*, CChar*) — matches char+0x18 against the +0x40/+0x4c member array (FUN_05f8c4d0)
     constexpr uintptr_t FACTION_ALLOC           = 0x05e9e690; // MEDIUM: {CFaction*,tickslot}(mgr+0x20+8) — empty alloc (FUN_05f9e690)
     constexpr uintptr_t FACTION_INIT            = 0x05e8a480; // MEDIUM: void(CFaction*, CFactionType*, u32 target_ref, int slot) (FUN_05f8a480)
 
@@ -6284,7 +6320,7 @@ namespace faction_write {
     constexpr size_t    MGR_FROM_GS_OFF2        = 0x17918;    // HIGH: +0x17918 → FactionManager
 
     // Null-CFaction sentinel returned by faction lookups / failed create
-    constexpr uintptr_t NULL_FACTION_SENTINEL   = 0x0bf087d0; // HIGH: _DAT_0c0087d0 - 0x100000
+    constexpr uintptr_t NULL_FACTION_SENTINEL   = 0x0bf087d0; // HIGH: the slot that holds its address (0x5e9ca36 loads it), not the object
 
     // JoinFaction (= faction_funcs::JOIN_FACTION 0x05e8db50) clarified signature:
     //   void Faction_AddMember(CFaction* f, u32 char_ref, int title_or_neg1,
@@ -6294,16 +6330,16 @@ namespace faction_write {
 
     // Default claimant data the join_faction effect passes to JOIN_FACTION
     // (FUN_05065360: Faction_AddMember(f, char_ref, -1, 0xc1e95b8, 0)).
-    constexpr uintptr_t JOIN_DEFAULT_CLAIMANT_DATA = 0x0c0e95b8; // HIGH: address passed as arg 4 (image 0x0c1e95b8)
+    constexpr uintptr_t JOIN_DEFAULT_CLAIMANT_DATA = 0x0c0e95b8;  // MEDIUM (cited, not read again): address passed as arg 4 (image 0x0c1e95b8)
 
     // LEAVE (re_factions.md §2). CLeaveFactionCommand vtable (image
     // 0x0bc17b50; typeinfo 0x0bc17ef8): slot 7 (CanExecute, FUN_05f99820) resolves the
     // faction (cmd+0x20) and the character (cmd+0x24) and returns
     // FACTION_CAN_LEAVE(f, char, 0); Execute (FUN_05f99720) calls
     // FACTION_REMOVE_MEMBER(GET_FACTION_MANAGER(gsr), f, char_ref, *LEAVE_REASON_VALUE, 0).
-    constexpr uintptr_t FACTION_CAN_LEAVE       = 0x05e8c6a0; // HIGH: bool(CFaction*, CChar*, std::string* reason_or_0) (FUN_05f8c6a0)
-    constexpr uintptr_t FACTION_REMOVE_MEMBER   = 0x05e9bfd0; // HIGH: void(FactionMgr*, CFaction*, u32 char_ref, u64 reason_value, bool* destroyed_or_0) (FUN_05f9bfd0); destroys the faction when it empties
-    constexpr uintptr_t LEAVE_REASON_VALUE      = 0x0bed8830; // HIGH: the 8-byte VALUE at this global is arg 4 (Execute and GetOrCreate's destroy path both pass _DAT_0bfd8830)
+    constexpr uintptr_t FACTION_CAN_LEAVE       = 0x05e8c6a0;  // MEDIUM (cited, not read again): bool(CFaction*, CChar*, std::string* reason_or_0) (FUN_05f8c6a0)
+    constexpr uintptr_t FACTION_REMOVE_MEMBER   = 0x05e9bfd0;  // MEDIUM (cited, not read again): void(FactionMgr*, CFaction*, u32 char_ref, u64 reason_value, bool* destroyed_or_0) (FUN_05f9bfd0); destroys the faction when it empties
+    constexpr uintptr_t LEAVE_REASON_VALUE      = 0x0bed8830;  // MEDIUM (cited, not read again): the 8-byte VALUE at this global is arg 4 (Execute and GetOrCreate's destroy path both pass _DAT_0bfd8830)
 
     // PRESS DEMAND (re_factions.md §3). CFactionPressDemandCommand vtable (image
     // 0x0bc17e08; typeinfo 0x0bc17f40): CanExecute (FUN_05f9a0f0) is
@@ -6311,7 +6347,7 @@ namespace faction_write {
     // FACTION_PRESS_DEMAND(f), which re-checks CAN_FIRE_ULTIMATUM and then runs the
     // demand (FUN_05f8d900). CAN_FIRE_ULTIMATUM's second argument is a std::string*
     // reason (same append path as CAN_CREATE).
-    constexpr uintptr_t FACTION_PRESS_DEMAND    = 0x05e8d8e0; // HIGH: void(CFaction*) (FUN_05f8d8e0), self-gating
+    constexpr uintptr_t FACTION_PRESS_DEMAND    = 0x05e8d8e0;  // MEDIUM (cited, not read again): void(CFaction*) (FUN_05f8d8e0), self-gating
 
     // The AI's own join and create posts. HIGH, mechanical + decompile:
     // typeinfo 0x0bb17ee0 "19CJoinFactionCommand" / 0x0bb17f28 "21CCreateFactionCommand" (name pointers at +8 read
@@ -6341,10 +6377,10 @@ namespace faction_funcs {
     constexpr uintptr_t ADD_DISCONTENT       = 0x05e8d710;  // HIGH: void(faction, delta) → clamps ≥ 0
     constexpr uintptr_t CALC_DISCONTENT_DELTA = 0x05e8b3d0; // HIGH: int64(faction) → script eval per tick
     constexpr uintptr_t FACTION_TICK         = 0x05e8c910;  // HIGH: void(faction) → monthly update + ultimatum check
-    constexpr uintptr_t CAN_FIRE_ULTIMATUM   = 0x05e8ca90;  // HIGH: bool(faction, debug_out)
+    constexpr uintptr_t CAN_FIRE_ULTIMATUM   = 0x05e8ca90;  // MEDIUM (cited, not read again): bool(faction, debug_out)
     constexpr uintptr_t CALC_ULT_PROGRESS    = 0x05e8bc50;  // HIGH: int64(faction) → ultimatum countdown progress
     constexpr uintptr_t UPDATE_LEADER        = 0x05e8b920;  // HIGH: void(faction) → re-elect leader
-    constexpr uintptr_t JOIN_FACTION         = 0x05e8db50;  // HIGH: void(faction, char_ref, ...) → add member
+    constexpr uintptr_t JOIN_FACTION         = 0x05e8db50;  // MEDIUM (cited, not read again): void(faction, char_ref, ...) → add member
     constexpr uintptr_t FACTION_MGR_TICK     = 0x05e9b0d0;  // HIGH: void(mgr) → monthly slot iteration
     constexpr uintptr_t TRIGGER_FACTION_POWER = 0x045b85b0; // HIGH: float(faction_ref) → faction/liege (0.0-1.0)
     constexpr uintptr_t TRIGGER_FACTION_RATIO = 0x045b86e0; // HIGH: int64(faction_ref) → faction/balance fp/100k
@@ -6355,17 +6391,17 @@ namespace faction_funcs {
 // Faction global constants
 namespace faction_globals {
     constexpr uintptr_t ULTIMATUM_DELAY_DAYS = 0x0c2aca08;  // HIGH: int32=90, days before ultimatum fires
-    constexpr uintptr_t SENTINEL_DATE        = 0x0c293778;  // HIGH: CDate, int32 43808760 (0001.01.01) then 0x00010000; "never" date for cooldown/ultimatum. Compare the int32: the 8 bytes as int64 never equal a field (FactionTick FUN_05f8c910; the 867 dump)
+    constexpr uintptr_t SENTINEL_DATE        = 0x0c293778;  // MEDIUM (cited, not read again): CDate, int32 43808760 (0001.01.01) then 0x00010000; "never" date for cooldown/ultimatum. Compare the int32: the 8 bytes as int64 never equal a field (FactionTick FUN_05f8c910; the 867 dump)
 }
 
 // Decision Hash Table (at *(DECISION_DB + 0x1b0)) -- same layout as interaction HT
 namespace decision_ht {
-    constexpr size_t TABLE_OFFSET       = 0x1b0;
-    constexpr size_t CAPACITY_OFFSET    = 0x1bc;
+    constexpr size_t TABLE_OFFSET       = 0x1b0;  // HIGH (the look-up by script key inside IsCharacterInteractionValid, HasFocus and 60 more triggers reads it)
+    constexpr size_t CAPACITY_OFFSET    = 0x1bc;  // HIGH (the look-up by script key inside IsCharacterInteractionValid, HasFocus and 60 more triggers reads it)
     constexpr size_t LOCK_FLAG_OFFSET   = 0xf10;
     constexpr size_t LOCK_OFFSET        = 0xed0;
     constexpr size_t SENTINEL_OFFSET    = 0x1c0;
-    constexpr size_t ENTRY_SIZE         = 0x18;
+    constexpr size_t ENTRY_SIZE         = 0x18;  // MEDIUM (cited, not read again)
 }
 
 // =============================================================================
@@ -6377,14 +6413,14 @@ namespace decision_ht {
 namespace decision_type {
     constexpr size_t NAME              = 0x010;   // HIGH: std::string (db_object universal)
     constexpr size_t COOLDOWN_PTR      = 0x1b8;   // HIGH: ptr, if non-zero → FUN_068ba0d0 cooldown check
-    constexpr size_t IS_SHOWN          = 0x688;   // HIGH: CAndTrigger (0xE0B), is_shown/is_available
-    constexpr size_t COST_TRIGGER      = 0x768;   // HIGH: CAndTrigger (0xE0B), cost prerequisites
-    constexpr size_t IS_VALID          = 0x848;   // HIGH: CAndTrigger (0xE0B), is_valid prerequisites
-    constexpr size_t AI_POTENTIAL      = 0xa08;   // HIGH: CAndTrigger (0xE0B), ai_potential
+    constexpr size_t IS_SHOWN          = 0x688;  // MEDIUM (cited, not read again): CAndTrigger (0xE0B), is_shown/is_available
+    constexpr size_t COST_TRIGGER      = 0x768;  // MEDIUM (cited, not read again): CAndTrigger (0xE0B), cost prerequisites
+    constexpr size_t IS_VALID          = 0x848;  // MEDIUM (cited, not read again): CAndTrigger (0xE0B), is_valid prerequisites
+    constexpr size_t AI_POTENTIAL      = 0xa08;  // MEDIUM (cited, not read again): CAndTrigger (0xE0B), ai_potential
     constexpr size_t AI_WILL_DO        = 0xae8;   // HIGH: CModValue, ai_will_do (fixed-point /100000)
-    constexpr size_t CAN_TAKE_FALLBACK = 0xb78;   // HIGH: CScriptedCost (0xE0B), can-take fallback
-    constexpr size_t CAN_TAKE_PRIMARY  = 0x1628;  // HIGH: CScriptedCost (0xA80B), can-take primary
-    constexpr size_t CUSTOM_VALIDATOR  = 0x20d8;  // MEDIUM: ptr, additional validator callback
+    constexpr size_t CAN_TAKE_FALLBACK = 0xb78;  // MEDIUM (cited, not read again): CScriptedCost (0xE0B), can-take fallback
+    constexpr size_t CAN_TAKE_PRIMARY  = 0x1628;  // MEDIUM (cited, not read again): CScriptedCost (0xA80B), can-take primary
+    constexpr size_t CUSTOM_VALIDATOR  = 0x20d8;  // MEDIUM (cited, not read again): ptr, additional validator callback
 }
 
 // CAndTrigger internal structure (RTTI: 11CAndTrigger)
@@ -6406,11 +6442,11 @@ namespace and_trigger {
 // 10-slot math expression evaluator for resource costs
 // Children are CJominiSimpleScriptMath / CJominiConditionalScriptMath
 namespace scripted_cost {
-    constexpr size_t SLOT_BASE         = 0x30;   // HIGH: first slot offset from object base
-    constexpr size_t SLOT_STRIDE       = 0x108;  // HIGH: bytes per slot
+    constexpr size_t SLOT_BASE         = 0x30;  // MEDIUM (cited, not read again): first slot offset from object base
+    constexpr size_t SLOT_STRIDE       = 0x108;  // MEDIUM (cited, not read again): bytes per slot
     constexpr size_t NUM_SLOTS         = 10;     // HIGH: always 10 slots
-    constexpr size_t SLOT_COUNT        = 0xC8;   // HIGH: uint32, entry count within slot
-    constexpr size_t SLOT_DEFAULT      = 0xA0;   // HIGH: int64, default return value
+    constexpr size_t SLOT_COUNT        = 0xC8;  // MEDIUM (cited, not read again): uint32, entry count within slot
+    constexpr size_t SLOT_DEFAULT      = 0xA0;  // MEDIUM (cited, not read again): int64, default return value
     constexpr size_t SLOT_SUB_TRIGGER  = 0xB0;   // HIGH: ptr, single sub-trigger
     constexpr size_t SLOT_TRIGGER_LIST = 0xC0;   // HIGH: ptr, trigger list object
     constexpr size_t MULTIPLY_FLAG     = 0xAA8;  // HIGH: byte, apply fixed-point rounding
@@ -6436,20 +6472,72 @@ namespace decision_funcs {
     constexpr uintptr_t CHECK_COST        = 0x06cee080;  // HIGH: bool(decision, scopes, ?, failures)
     constexpr uintptr_t GET_AI_WILL_DO    = 0x06cee2f0;  // HIGH: int(decision, scopes) → score/100000
     constexpr uintptr_t CHECK_CAN_TAKE    = 0x04cd2ca0;  // HIGH: void(char, decision, result, scopes)
-    constexpr uintptr_t BUILD_SCOPES      = 0x06ce9d90;  // HIGH: void(scope_ctx, character)
+    constexpr uintptr_t BUILD_SCOPES      = 0x06ce9d90;  // MEDIUM (cited, not read again): void(scope_ctx, character)
+}
+
+// The script trigger `is_ai` (CIsAITrigger), the one leaf every `is_ai = yes/no` of the script goes
+// through (re/findings/re_asked_as_played.md section 1).
+namespace is_ai_trigger {
+    constexpr uintptr_t VTABLE      = 0x0bcb1f00;  // MEDIUM (cited, not read again): function base of CIsAITrigger's one vtable. Three sources: re/rtti/rtti_vtables.csv, the typeinfo name "12CIsAITrigger" at [vtable-8] in the 867 dump, and a CIsAITrigger object carrying it inside seduce's `allow` in the same dump
+    constexpr size_t    SLOT_LEAF   = 0xE0;        // MEDIUM (cited, not read again): vtable slot of the leaf; EVALUATE_SLOT (+0xD0, 0x0656cd30) calls *0xe0(vtable) and compares with the script's yes/no (objdump), and the slot reads LEAF in the dump
+    constexpr uintptr_t LEAF        = 0x0675cea0;  // MEDIUM (cited, not read again): uint8(this, void** args): args[0] = scope value {u16 type @0, u32 id @8}; character of it (0x05e6f7e0), then 0x06784eb0 (valid, alive and a human player's), returned xor 1. objdump + the dump's slot
+}
+
+// A decision taken as the player's window takes it. Read in the binary (objdump).
+namespace decision_order {
+    constexpr uintptr_t CTOR          = 0x066cc8c0;  // MEDIUM (cited, not read again): void(cmd, u32 full character id, CDecisionType*, picks**): stores EXECUTE_DECISION_CMD_VTABLE, id @+0x20, decision @+0x28, and MOVES *picks to +0x30
+    constexpr uintptr_t DTOR          = 0x066cca80;  // MEDIUM (cited, not read again): void(cmd): frees the picks at +0x30, then the base. In place
+    constexpr uintptr_t CAN_EXECUTE   = 0x066ccdf0;  // MEDIUM (cited, not read again): bool(cmd, std::string* why), vtable slot 7: alive, is_shown, the cooldown, is_valid, the price. Asks neither ai_potential nor ai_will_do (AI_TRY_DECISION_CORE does)
+    constexpr uintptr_t EXECUTE       = 0x066cd1b0;  // MEDIUM (cited, not read again): void(cmd), vtable slot +0x98: picks into the scope, price, cooldown and the effect, all in the call (0x06cee4c0)
+    constexpr uintptr_t AI_PICKS      = 0x06ced7c0;  // MEDIUM (cited, not read again): picks**(picks** out, CDecisionType*, CCharacter*): the picks the game's AI would take in the decision's window; null for a decision without one
+    constexpr size_t    CMD_SIZE      = 0x38;        // HIGH: ctor's last field is +0x30
+    // The window's own part: *(decision + decision_type::CUSTOM_VALIDATOR) + 0x40, of one of two classes in a loaded game
+    // (59 decisions this one, 9 another; 361 none).
+    constexpr size_t    WINDOW_CONTROLLER   = 0x40;        // MEDIUM (cited, not read again): ptr
+    constexpr uintptr_t OPTION_LIST_VTABLE  = 0x0bd7b660;  // MEDIUM (cited, not read again): decision_option_list_controller; its AI_PICKS part 0x06ce3f40 saves yes for one item, the highest ai_chance of those open, and no for the rest
+    constexpr size_t    ITEMS_ARRAY   = 0x18;        // MEDIUM (cited, not read again): item[] (OPTION_LIST only)
+    constexpr size_t    ITEMS_COUNT   = 0x24;        // MEDIUM (cited, not read again): int32
+    constexpr size_t    ITEM_STRIDE   = 0x300;       // MEDIUM (cited, not read again)
+    constexpr size_t    ITEM_NAME     = 0x000;       // MEDIUM (cited, not read again): u32 id in the scope-name registry (the item's `value`)
+    constexpr size_t    ITEM_IS_SHOWN = 0x018;       // MEDIUM (cited, not read again): trigger block, asked by the AI's pick
+    constexpr size_t    ITEM_IS_VALID = 0x0f8;       // MEDIUM (cited, not read again): trigger block, asked by the AI's pick; the order's own check asks neither
+    constexpr size_t    PICKS_SCOPES  = 0x20;        // MEDIUM (cited, not read again): the picks object's saved scopes
+    constexpr int       PICK_TYPE     = 2;           // MEDIUM (cited, not read again): SCOPE_OBJ_SET_TYPE's argument for a yes/no, as 0x06ce3f40 sets each pick
+}
+
+// The saved scopes of a scope object (`save_scope_as`): an array of {u32 name id, scope value @+8}, 0x18 each.
+namespace saved_scopes {
+    constexpr size_t    IN_SCOPE_OBJECT = 0x18;      // MEDIUM (cited, not read again): where a CScopeObject holds them (AI_SCOPE_FROM_CHAR's body)
+    constexpr size_t    ARRAY  = 0x00;               // MEDIUM (cited, not read again): ptr
+    constexpr size_t    COUNT  = 0x0C;               // MEDIUM (cited, not read again): int32
+    constexpr uintptr_t SET    = 0x0744e540;         // MEDIUM (cited, not read again): void(scopes, u32 name id, scope value*): writes over an equal name, else appends (0x07451a70 grows it)
+    constexpr uintptr_t INTERN = 0x080f0a00;         // MEDIUM (cited, not read again): u32(SCOPE_NAME_REGISTRY, {const char*, int32 len}*): the name's id, made when new; takes the registry's lock itself
+}
+
+// The event manager's queue. Read in the binary (objdump), its state in a loaded game.
+namespace event_queue {
+    constexpr size_t    MANAGER_IN_STATE = 0x2f280;  // MEDIUM (cited, not read again): *(GAME_STATE_ROOT)+0xa0 deref'd, + this
+    constexpr size_t    FAN_OUT   = 0x1e80;          // MEDIUM (cited, not read again): byte, bit 0: the daily fan-out is on; events fired then are kept in per-thread lists (read: 0)
+    constexpr size_t    RUNS      = 0x1eb8;          // MEDIUM (cited, not read again): byte: undelayed events run in the call that fires them (read: 1)
+    constexpr uintptr_t SERIAL    = 0x0c5aad70;      // MEDIUM (cited, not read again): global byte, set by 0x075d8381, cleared by 0x075d8431: the main thread's part of the tick (read: 1); asked with RUNS before an event runs at once
+    constexpr uintptr_t ENQUEUE   = 0x07446dd0;      // MEDIUM (cited, not read again): void(mgr, entry*): copies the entry (0x188) into the queue; the one caller is FIRE 0x07446b10, for an event that waits
+    constexpr uintptr_t RUN_DUE   = 0x07446d40;      // MEDIUM (cited, not read again): void(mgr, entry*): a due entry's trigger, then the event (trigger, immediate, the AI's pick and its option in the one call)
+    constexpr size_t    ENTRY_EVENT = 0x00;          // HIGH: CEvent*, null for an on_action put off (those are opened by the fan-out's threads, 0x074479b0, not by RUN_DUE)
+    constexpr size_t    ENTRY_SCOPE = 0x10;          // MEDIUM (cited, not read again): the event's CScopeObject (0x168)
+    constexpr uintptr_t EXECUTE_OPTION = 0x07436e40; // MEDIUM (cited, not read again): void(CEvent*, CScopeObject*, int option): after AI_PICK_EVENT_OPTION in the same call (0x05e5cf43, 0x05e5cf58)
 }
 
 // Universal trigger evaluation functions
 namespace trigger_eval_funcs {
-    constexpr uintptr_t SCRIPT_TRIGGER_EVALUATOR = 0x07528500;  // HIGH: bool(trigger_block, scope_ctx) — Ghidra: ScriptTriggerEvaluator (renamed from EVALUATE)
+    constexpr uintptr_t SCRIPT_TRIGGER_EVALUATOR = 0x07528500;  // MEDIUM (cited, not read again): bool(trigger_block, scope_ctx) — Ghidra: ScriptTriggerEvaluator (renamed from EVALUATE)
     constexpr uintptr_t EVAL_WITH_DIAG     = 0x07528bc0;  // HIGH: uint32(trigger, scope_obj, diag_obj) — eval with diagnostic target
-    constexpr uintptr_t EVAL_WITH_FAILURES = 0x0753ddc0;  // HIGH: void(result**, trigger_block, scopes)
+    constexpr uintptr_t EVAL_WITH_FAILURES = 0x0753ddc0;  // MEDIUM (cited, not read again): void(result**, trigger_block, scopes)
     constexpr uintptr_t FORMAT_FAILURES    = 0x0753dfe0;  // MEDIUM: void(result**, loc_key, failures)
     constexpr uintptr_t INIT_DIAG_OBJ     = 0x07538fc0;  // HIGH: void(diag_obj) — init 0xD8-byte diagnostic object
     constexpr uintptr_t RECORD_FAILURE     = 0x07539310;  // HIGH: void(diag_obj, trigger, scope) — record failure + clear fresh flag
     constexpr uintptr_t INIT_EVAL_CTX     = 0x0744fe70;  // HIGH: void(eval_ctx*, scope_obj) — init two typed arrays + scope ref
     constexpr uintptr_t BUILD_TYPED_SCOPE = 0x07451620;  // HIGH: scope*(buf, scope_obj, eval_ctx*) — 40-byte typed scope wrapper
-    constexpr uintptr_t IS_EMPTY           = 0x06a8f650;  // HIGH: bool(scripted_cost) — all sub-counts=0
+    constexpr uintptr_t IS_EMPTY           = 0x06a8f650;  // MEDIUM (cited, not read again): bool(scripted_cost) — all sub-counts=0
     // DIAG_OBJECT_DTOR was 0x04a5b060 (a recorded entry subtracted 0x1000000, not 0x100000),
     // which is image 0x4b5b060, mid FUN_04b5af30 (a sort helper): every failure-key extraction jumped
     // there, wrote into its caller's frame and SIGSEGVed at 0x4a5b0d3 (bridge.log 24130, r14 =
@@ -6458,8 +6546,8 @@ namespace trigger_eval_funcs {
     // (image) is a 537-byte entry whose first store is the diag vtable trigger_diag::VTABLE. The
     // bridge resolves it through bridge/include/diag_dtor.h, which re-reads that call at runtime and
     // refuses on disagreement. Text is file-backed, not in the core dump; the binary is the witness.
-    constexpr uintptr_t DIAG_OBJECT_DTOR  = 0x0595b060;  // HIGH: void(diag_obj) — destroy (not free) the 0xD8 diag object allocated by EVAL_WITH_FAILURES; Ghidra FUN_05a5b060 (image 0x5a5b060 = header + 0x100000); 3 sources: the engine call at EVAL_WITH_FAILURES+0x3b, Ghidra entry 537 B, the vtable store
-    constexpr uintptr_t EVAL_WITH_FAILURES_DTOR_CALL = 0x3b;  // HIGH: byte offset in EVAL_WITH_FAILURES of its `call rel32` to DIAG_OBJECT_DTOR (objdump 0x753ddfb)
+    constexpr uintptr_t DIAG_OBJECT_DTOR  = 0x0595b060;  // MEDIUM (cited, not read again): void(diag_obj) — destroy (not free) the 0xD8 diag object allocated by EVAL_WITH_FAILURES; Ghidra FUN_05a5b060 (image 0x5a5b060 = header + 0x100000); 3 sources: the engine call at EVAL_WITH_FAILURES+0x3b, Ghidra entry 537 B, the vtable store
+    constexpr uintptr_t EVAL_WITH_FAILURES_DTOR_CALL = 0x3b;  // MEDIUM (cited, not read again): byte offset in EVAL_WITH_FAILURES of its `call rel32` to DIAG_OBJECT_DTOR (objdump 0x753ddfb)
 }
 
 // Diagnostic record (0xD8-byte) field layout, populated by EVAL_WITH_FAILURES
@@ -6486,7 +6574,7 @@ namespace trigger_struct {
     // script files.
     constexpr size_t TOKEN_ID          = 0x08;   // HIGH: u32
     constexpr size_t SOURCE_FILE_LEN   = 0x18;   // HIGH: u64
-    constexpr size_t SOURCE_LINE       = 0x20;   // HIGH: int32
+    constexpr size_t SOURCE_LINE       = 0x20;   // MEDIUM (cited, not read again): int32
     constexpr size_t SOURCE_FILE       = 0x10;   // HIGH: char*, debug source file path
     constexpr size_t LABEL             = 0x28;   // HIGH: char*, debug trigger label (e.g., "declare_war_interaction:is_shown")
     constexpr size_t TRIGGER_ID        = 0x40;   // MEDIUM: uint64, unique trigger identifier
@@ -6538,7 +6626,7 @@ namespace event_sys {
 
     // Functions referenced by event commands
     constexpr uintptr_t EVENT_QUEUE_FUNC      = 0x05e5bb30;  // ref'd by event_queue cmd
-    constexpr uintptr_t AI_EVENT_OPTION_EVAL  = 0x05e4d570;  // refs EVENT_OPTION_AI_CHANCE string
+    constexpr uintptr_t AI_EVENT_OPTION_EVAL  = 0x05e4d570;  // MEDIUM (cited, not read again): refs EVENT_OPTION_AI_CHANCE string
 
     // Event queue accessor
     constexpr uintptr_t EVENT_QUEUE_ACCESSOR  = 0x05f61a40;  // fn(buf, game_state_root)
@@ -6547,8 +6635,8 @@ namespace event_sys {
     constexpr size_t EVENT_OPTIONS_ARRAY      = 0x1b0;
 
     // Event manager globals (aliases from globals:: namespace for convenience)
-    constexpr uintptr_t EVENT_MANAGER         = 0x0bf542c0;  // = globals::EVENT_MANAGER
-    constexpr uintptr_t EVENT_QUEUE_MUTEX     = 0x0c28e628;  // = globals::EVENT_QUEUE_MUTEX
+    constexpr uintptr_t EVENT_MANAGER         = 0x0bf542c0;  // HIGH: = globals::EVENT_MANAGER; the program fills this place in the constructor of CEventManager
+    constexpr uintptr_t EVENT_QUEUE_MUTEX     = 0x0c28e628;  // MEDIUM (cited, not read again): = globals::EVENT_QUEUE_MUTEX
     constexpr uintptr_t AI_EVAL_ENABLED_FLAG  = 0x0c5ce5f0;  // = globals::AI_EVENT_EVAL_FLAG
 
     // LEGACY offsets (were applied to SPlayerEventData directly — WRONG)
@@ -6559,8 +6647,8 @@ namespace event_sys {
     constexpr size_t EVENT_SCOPE_TYPE         = 0x278;  // DEPRECATED: use CEVENT_STATE
 
     // CONFIRMED: Pending event queue offsets (relative to queue object)
-    constexpr size_t EVENT_LIST_PTR           = 0x1ed8; // ptr: array of SPlayerEventData* (8 bytes each)
-    constexpr size_t EVENT_LIST_COUNT         = 0x1ee4; // uint32: event count
+    constexpr size_t EVENT_LIST_PTR           = 0x1ed8;  // MEDIUM (cited, not read again): ptr: array of SPlayerEventData* (8 bytes each)
+    constexpr size_t EVENT_LIST_COUNT         = 0x1ee4;  // MEDIUM (cited, not read again): uint32: event count
     constexpr size_t EVENT_QUEUE_NEXT_ID      = 0x1ef0; // uint32: next event instance ID counter
 
     // Event queue access path (corrected):
@@ -6569,26 +6657,26 @@ namespace event_sys {
     //   queue     = subsys + EVENT_QUEUE_OFFSET
     //   array     = *(queue + EVENT_LIST_PTR)
     //   count     = *(queue + EVENT_LIST_COUNT)
-    constexpr size_t GAME_STATE_SUBSYS_PTR    = 0xa0;    // *(game_root + 0xa0) -> subsystem base
-    constexpr size_t EVENT_QUEUE_OFFSET       = 0x2f280; // subsys + this = event queue object
+    constexpr size_t GAME_STATE_SUBSYS_PTR    = 0xa0;  // MEDIUM (cited, not read again): *(game_root + 0xa0) -> subsystem base
+    constexpr size_t EVENT_QUEUE_OFFSET       = 0x2f280;  // MEDIUM (cited, not read again): subsys + this = event queue object
 
     // SPlayerEventData fields (0x1C8 bytes per entry)
     // These are on the queue entry, NOT on CEvent
-    constexpr size_t SPEVENT_STRING1_PTR      = 0x168;  // ptr: string1
+    constexpr size_t SPEVENT_STRING1_PTR      = 0x168;  // LOW: ptr: string1; the finding says only 'bridge verified', which is our own code
     constexpr size_t SPEVENT_STRING1_LEN      = 0x170;  // size_t: string1 length
-    constexpr size_t SPEVENT_STRING2_PTR      = 0x188;  // ptr: string2
+    constexpr size_t SPEVENT_STRING2_PTR      = 0x188;  // LOW: ptr: string2; the finding says only 'bridge verified', which is our own code
     constexpr size_t SPEVENT_STRING2_LEN      = 0x190;  // size_t: string2 length
     constexpr size_t SPEVENT_EXPIRY_DATE      = 0x1a8;  // int64: expiry date
-    constexpr size_t SPEVENT_EVENT_DEF        = 0x1b0;  // CEvent*: pointer to event definition
-    constexpr size_t SPEVENT_CHAR_ID          = 0x1b8;  // int32: target character ID
-    constexpr size_t SPEVENT_INSTANCE_ID      = 0x1bc;  // int32: unique instance ID
+    constexpr size_t SPEVENT_EVENT_DEF        = 0x1b0;  // LOW: CEvent*: pointer to event definition; the finding says only 'bridge verified', which is our own code
+    constexpr size_t SPEVENT_CHAR_ID          = 0x1b8;  // LOW: int32: target character ID; the finding says only 'bridge verified', which is our own code
+    constexpr size_t SPEVENT_INSTANCE_ID      = 0x1bc;  // LOW: int32: unique instance ID; the finding says only 'bridge verified', which is our own code
     constexpr size_t SPEVENT_FIRE_FLAG        = 0x1c0;  // byte: fire flag
 
     // CEvent fields (on definition object, accessed via *(SPlayerEventData + SPEVENT_EVENT_DEF))
-    constexpr size_t CEVENT_OPTIONS_ARRAY     = 0x1b0;  // ptr: option pointer array
-    constexpr size_t CEVENT_OPTION_COUNT      = 0x1bc;  // int32: option count
-    constexpr size_t CEVENT_NARRATIVE_FLAG    = 0x271;  // byte: narrative event flag
-    constexpr size_t CEVENT_STATE             = 0x278;  // int: 1=player, 2=pending
+    constexpr size_t CEVENT_OPTIONS_ARRAY     = 0x1b0;  // MEDIUM (cited, not read again): ptr: option pointer array
+    constexpr size_t CEVENT_OPTION_COUNT      = 0x1bc;  // MEDIUM (cited, not read again): int32: option count
+    constexpr size_t CEVENT_NARRATIVE_FLAG    = 0x271;  // LOW: byte: narrative event flag; a function of the game tests the byte; that it marks a narrative event is our word for it
+    constexpr size_t CEVENT_STATE             = 0x278;  // LOW: int: 1=player, 2=pending; the finding says only 'bridge verified', which is our own code
 
     // CONFIRMED: Event option struct offsets
     constexpr size_t OPTION_SCRIPT_BLOCK      = 0x28;   // block: ai_chance script value block
@@ -6606,11 +6694,11 @@ namespace event_sys {
     // its ONLY caller — then executes the returned option index (FUN_07536e40). The
     // picker walks event+0x1b0/+0x1bc, gates each option on EVENT_OPTION_IS_AVAILABLE,
     // weighs it with AI_CHANCE_COMPUTE and returns a weighted-random index, or -1.
-    constexpr uintptr_t AI_PICK_EVENT_OPTION  = 0x074378d0;  // HIGH: u32(CEvent*, scope_ctx*, int rng, u32 flag) → option index or 0xFFFFFFFF (FUN_075378d0, decompiled)
-    constexpr uintptr_t EVENT_OPTION_IS_AVAILABLE = 0x07445ac0; // HIGH: bool(option*, scope_ctx*, u32 flag) (FUN_07545ac0, the picker's own gate)
-    constexpr size_t SCOPE_CTX_TYPE           = 0x0;    // HIGH: int16, 4 = character (FUN_05f72a60)
-    constexpr size_t SCOPE_CTX_REF            = 0x8;    // HIGH: u32 character ref when SCOPE_CTX_TYPE == 4
-    constexpr int16_t SCOPE_CTX_CHARACTER     = 4;      // HIGH: the character tag
+    constexpr uintptr_t AI_PICK_EVENT_OPTION  = 0x074378d0;  // MEDIUM (cited, not read again): u32(CEvent*, scope_ctx*, int rng, u32 flag) → option index or 0xFFFFFFFF (FUN_075378d0, decompiled)
+    constexpr uintptr_t EVENT_OPTION_IS_AVAILABLE = 0x07445ac0;  // MEDIUM (cited, not read again): bool(option*, scope_ctx*, u32 flag) (FUN_07545ac0, the picker's own gate)
+    constexpr size_t SCOPE_CTX_TYPE           = 0x0;  // MEDIUM (cited, not read again): int16, 4 = character (FUN_05f72a60)
+    constexpr size_t SCOPE_CTX_REF            = 0x8;  // MEDIUM (cited, not read again): u32 character ref when SCOPE_CTX_TYPE == 4
+    constexpr int16_t SCOPE_CTX_CHARACTER     = 4;  // MEDIUM (cited, not read again): the character tag
     // An option's `name = KEY` loc key: key = std::string at
     // *(*(*(option + OPTION_DESC_HOLDER)) + OPTION_DESC_FIRST_ENTRY) + OPTION_ENTRY_KEY.
     // option+0x10 → holder; *holder = CJominiEventOption::CEventOptionDesc (vtable
@@ -6619,7 +6707,7 @@ namespace event_sys {
     // .2001 read FACTION_DEMAND_ACCEPT, FACTION_DEMAND_BRIBE_CO_EMPEROR,
     // FACTION_DEMAND_REFUSE in file order.
     constexpr size_t OPTION_DESC_HOLDER       = 0x10;   // MEDIUM (one dump, 9 options)
-    constexpr size_t OPTION_DESC_FIRST_ENTRY  = 0x20;   // MEDIUM
+    constexpr size_t OPTION_DESC_FIRST_ENTRY  = 0x20;  // LOW (one decompile, not checked against a text on the screen)
     constexpr size_t OPTION_ENTRY_KEY         = 0x30;   // MEDIUM: std::string
     // A DYNAMIC option name (`name = { text = { first_valid = { triggered_desc = {...} desc = KEY } } }`,
     // faction_demand.1001's refuse option) is a composite entry with no key at +0x30: its alternatives
@@ -6666,20 +6754,18 @@ namespace event_sys {
 // =============================================================================
 namespace alliance {
     // --- CActiveRelation alliance fields ---
-    constexpr size_t REASON_ARRAY       = 0x88;   // HIGH: SAllianceReason[] (stride 0x10)
+    constexpr size_t REASON_ARRAY       = 0x88;  // MEDIUM (cited, not read again): SAllianceReason[] (stride 0x10)
     constexpr size_t REASON_COUNT       = 0x94;   // HIGH: int32, alliance count (non-zero = allied)
     constexpr size_t BROKEN_FLAG        = 0x189;  // HIGH: byte, "alliance broken" flag
 
     // --- SAllianceReason entry (stride 0x10) ---
-    constexpr size_t REASON_ENTRY_SIZE  = 0x10;   // HIGH: bytes per SAllianceReason
+    constexpr size_t REASON_ENTRY_SIZE  = 0x10;  // MEDIUM (cited, not read again): bytes per SAllianceReason
     constexpr size_t REASON_VTABLE      = 0x00;   // HIGH: ptr, vtable
-    constexpr size_t REASON_CHAR_REF_1  = 0x08;   // HIGH: char ref (first "allied through" character)
-    constexpr size_t REASON_CHAR_REF_2  = 0x0C;   // HIGH: char ref (second "allied through" character)
+    constexpr size_t REASON_CHAR_REF_1  = 0x08;  // MEDIUM (cited, not read again): char ref (first "allied through" character)
+    constexpr size_t REASON_CHAR_REF_2  = 0x0C;  // MEDIUM (cited, not read again): char ref (second "allied through" character)
 
-    // --- Forced allies (per-character fast path) ---
-    // Access: *(*(char + character::TITLE_DATA) + FORCED_ALLY_ARRAY)
-    // CPdxArray<uint32> of forced ally character IDs, binary-searched by IsAlliedTo
-    constexpr size_t FORCED_ALLY_ARRAY  = 0x20;   // HIGH: sorted CPdxArray<uint32> at *(char+0x1A0)+0x20
+    // A spouse (family::SPOUSE_ARRAY) and a betrothed are allies too: IsAlliedTo (0x06750c50) asks for
+    // them first, then for the relation's alliance.
 
     // --- Alliance reason enum values ---
     constexpr int REASON_MARRIAGE              = 0;
@@ -6721,9 +6807,9 @@ namespace alliance {
 // =============================================================================
 namespace interaction_cmd {
     constexpr size_t VTABLE_DTOR            = 0x00;   // HIGH: vtable[0] = non-deleting destructor
-    constexpr size_t VTABLE_DELETING_DTOR   = 0x08;   // HIGH: vtable[1] = deleting destructor
-    constexpr size_t VTABLE_IS_VALID        = 0x38;   // HIGH: vtable[7] = is_valid check
-    constexpr size_t VTABLE_CLONE           = 0x48;   // HIGH: vtable[9] = clone function
+    constexpr size_t VTABLE_DELETING_DTOR   = 0x08;  // MEDIUM (cited, not read again): vtable[1] = deleting destructor
+    constexpr size_t VTABLE_IS_VALID        = 0x38;  // MEDIUM (cited, not read again): vtable[7] = is_valid check
+    constexpr size_t VTABLE_CLONE           = 0x48;  // MEDIUM (cited, not read again): vtable[9] = clone function
     constexpr size_t CMD_BUF_SIZE           = 0x380;  // stack allocation size for cmd_buf (16-byte aligned)
 }
 
@@ -6737,17 +6823,17 @@ namespace dispatch_mgr {
     // in an observer game. When set, GameCommandDispatch WITHOUT flag bit0 destroys any command
     // lacking flags 6/8 and returns 0.
     constexpr size_t GATE_BYTE              = 0x25A;  // HIGH: uint8, dispatch gate field
-    constexpr size_t THREAD_FN              = 0x78;   // HIGH: session-thread loop fn ptr (globals::SESSION_THREAD_FN_SLOT)
-    constexpr size_t THREAD_ARG             = 0x80;   // HIGH: its argument (= the session; dump)
+    constexpr size_t THREAD_FN              = 0x78;  // MEDIUM (cited, not read again): session-thread loop fn ptr (globals::SESSION_THREAD_FN_SLOT)
+    constexpr size_t THREAD_ARG             = 0x80;  // MEDIUM (cited, not read again): its argument (= the session; dump)
     constexpr size_t THREAD_STOP            = 0x88;   // HIGH: u8, loop exits when bit0 set
     constexpr size_t MODE_BYTE              = 0x250;  // HIGH: u8 session mode (0 local; globals::COMMAND_DISPATCH_GATE)
-    constexpr size_t EXEC_MUTEX             = 0x260;  // HIGH: pthread_mutex_t around ProcessCommandQueue
+    constexpr size_t EXEC_MUTEX             = 0x260;  // MEDIUM (cited, not read again): pthread_mutex_t around ProcessCommandQueue
     constexpr size_t LOCAL_PEER_ID          = 0x404;  // MEDIUM: u32 stamped into cmd+0x0C by GameCommandDispatch (re_game_command_dispatch.md: "seq_counter")
-    constexpr size_t THREAD_STARTED         = 0x408;  // HIGH: u8 latch set by CSession_Init
+    constexpr size_t THREAD_STARTED         = 0x408;  // MEDIUM (cited, not read again): u8 latch set by CSession_Init
     constexpr size_t REPLAY_COMMANDS        = 0x40A;  // MEDIUM: u8 replay-recorded-commands phase
-    constexpr size_t EXECUTE_COMMANDS       = 0x40B;  // HIGH: u8, 1 = execute queued commands ("Setting execute commands: yes"); dump 1
+    constexpr size_t EXECUTE_COMMANDS       = 0x40B;  // MEDIUM (cited, not read again): u8, 1 = execute queued commands ("Setting execute commands: yes"); dump 1
     constexpr size_t QUEUE_PTR              = 0x3E8;  // HIGH: ptr, command queue
-    constexpr size_t RECORDER_PTR           = 0x3F0;  // HIGH: ptr, command recorder (null to bypass replay log)
+    constexpr size_t RECORDER_PTR           = 0x3F0;  // MEDIUM (cited, not read again): ptr, command recorder (null to bypass replay log)
 }
 
 // =============================================================================
@@ -6770,12 +6856,13 @@ namespace dispatch_mgr {
 // 1088.01.27, and live run dbg-long1 reproduced it (93,662 [D] lines in
 // debug.log + 6,293 in message.log; logger and sink levels unchanged).
 namespace nlog {
-    constexpr uintptr_t LEVEL_MSG_COUNTERS = 0x0c767024;  // int32[6], .bss — HIGH (decompile of the
+    constexpr uintptr_t LEVEL_MSG_COUNTERS = 0x0c767024;  // MEDIUM (cited, not read again): int32[6], .bss — HIGH (decompile of the
                                                           // reader/incrementer/wrapper + live read: DEBUG
                                                           // counter == 100000 when debug.log went dark)
-    constexpr int LEVEL_DEBUG = 1;
-    constexpr int LEVEL_INFO  = 2;
-    constexpr int LEVEL_MSG_CAP = 100000;                 // HIGH: `if (count < 100000)` in the wrapper
+    constexpr int LEVEL_DEBUG = 1;  // MEDIUM (cited, not read again)
+    constexpr int LEVEL_INFO  = 2;  // MEDIUM (cited, not read again)
+    constexpr int LEVEL_ERROR = 4;  // HIGH: an error.log that stopped held 100,004 [E] lines
+    constexpr int LEVEL_MSG_CAP = 100000;  // MEDIUM (cited, not read again): `if (count < 100000)` in the wrapper
 }
 
 namespace console_handlers {
@@ -6839,7 +6926,7 @@ namespace console_handlers {
     // the finding that the console has no effect handler (it searched "\0effect\0"; the
     // name is tail-merged into a longer literal). The bridge calls CMD_EFFECT only
     // (do_script_action, fixed templates: bridge/include/script_templates.h).
-    constexpr uintptr_t CMD_EFFECT             = 0x040f59a0;  // HIGH (registration lea + decompile string "effect console command" + live): effect <script...>; args joined by " "
+    constexpr uintptr_t CMD_EFFECT             = 0x040f59a0;  // MEDIUM (cited, not read again): ompile string "effect console command" + live): effect <script...>; args joined by " "
     constexpr uintptr_t CMD_RUN                = 0x040f5f50;  // HIGH (registration lea + decompile "No such file in run/" + live): run <name>; reads run/<name>.txt, argc must be 1
     constexpr uintptr_t CMD_TRIGGER            = 0x040f61f0;  // HIGH (registration lea + decompile "Trigger returned: TRUE/FALSE"): trigger <script...>; rooted on the PLAYER character (an observer game has none: FALSE for everything, live)
     constexpr uintptr_t SCRIPT_EFFECT_EXECUTE  = 0x040f52d0;  // MEDIUM (one decompile, callees not all read): the core CMD_EFFECT and CMD_RUN share (parse, root = player char else the first character, execute); not called by the bridge
@@ -6889,7 +6976,7 @@ namespace start_activity_cmd {
     constexpr uintptr_t EXECUTE         = 0x05a9b650;  // HIGH: vt2[1] FUN_05b9b650(this=cmd+0x18) -> FUN_05ba9910(activity mgr, plan)
     constexpr uintptr_t CLONE           = 0x05a9fa40;  // HIGH: vt[9] FUN_05b9fa40: operator new(0x500)
     constexpr size_t    SIZE            = 0x500;       // HIGH: clone's allocation
-    constexpr size_t    PLAN            = 0x20;        // HIGH: the plan (0x4e0 bytes) embedded at cmd+0x20
+    constexpr size_t    PLAN            = 0x20;  // MEDIUM (cited, not read again): the plan (0x4e0 bytes) embedded at cmd+0x20
     // The AI's post (FUN_04da9f40, the HostActivities pass): plan built, PLAN_VALIDATE(plan, 0),
     // CTOR, vt[9] clone, GameCommandDispatch(&mgr, &clone, 7, 0) when (gate & 0xfd) == 0.
 }
@@ -6898,8 +6985,8 @@ namespace activity_plan {
     constexpr uintptr_t VALIDATE        = 0x05a71ba0;  // HIGH: FUN_05b71ba0(plan, std::string* why) -> bool (INVALID_ACTIVITY_* keys, then the cost FUN_06b8f850)
     constexpr uintptr_t COPY            = 0x04187bb0;  // HIGH: FUN_04287bb0(dst, src) deep copy
     constexpr uintptr_t COST            = 0x05ab9690;  // HIGH: FUN_05bb9690(out cost[10], plan); checked by FUN_06b8f850 like a law's price
-    constexpr size_t TYPE            = 0x000;  // HIGH: CActivityType*
-    constexpr size_t HOST            = 0x008;  // HIGH: u32 host character full id
+    constexpr size_t TYPE            = 0x000;  // MEDIUM (cited, not read again): CActivityType*
+    constexpr size_t HOST            = 0x008;  // MEDIUM (cited, not read again): u32 host character full id
     constexpr size_t HOST_INTENT     = 0x010;  // HIGH: intent ptr (non-default needs feature flag 0xb)
     constexpr size_t START_DATE      = 0x020;  // HIGH: int date (INVALID_ACTIVITY_IN_THE_PAST when < today)
     constexpr size_t OPTIONS         = 0x030;  // MEDIUM: PDX array of 16 B {category, option*}; count +0x3c; option+0xf0 = its trigger
@@ -6934,20 +7021,21 @@ namespace activity_type {
 // The interaction buffer (interaction_ctx) is copied whole to cmd+0x20, so cmd field = 0x20 + ctx field.
 // =============================================================================
 namespace send_interaction_cmd {
-    constexpr size_t    SIZE              = 0x368;  // HIGH: clone FUN_0619c2e0 operator new(0x368)
-    constexpr size_t    CTX               = 0x020;  // HIGH: interaction_deep_copy(cmd+0x20, buf) in the ctor and the clone
-    constexpr size_t    INTERACTION_TYPE  = 0x020;  // HIGH: CCharacterInteractionType* (ctx+0x0); its key std::string at itype+0x10 (dump: adopt_interaction, call_ally_interaction, ...)
+    constexpr size_t    SIZE              = 0x368;  // MEDIUM (cited, not read again): clone FUN_0619c2e0 operator new(0x368)
+    constexpr size_t    CTX               = 0x020;  // MEDIUM (cited, not read again): interaction_deep_copy(cmd+0x20, buf) in the ctor and the clone
+    constexpr size_t    INTERACTION_TYPE  = 0x020;  // MEDIUM (cited, not read again): CCharacterInteractionType* (ctx+0x0); its key std::string at itype+0x10 (dump: adopt_interaction, call_ally_interaction, ...)
     constexpr size_t    ACTOR             = 0x2f8;  // HIGH: u32 actor full id (ctx+0x2d8)
-    constexpr size_t    RECIPIENT         = 0x2fc;  // HIGH: u32 recipient (ctx+0x2dc)
+    constexpr size_t    RECIPIENT         = 0x2fc;  // MEDIUM (cited, not read again): u32 recipient (ctx+0x2dc)
     constexpr size_t    SECONDARY_ACTOR   = 0x300;  // HIGH: u32 (ctx+0x2e0; war_target for wars)
     constexpr size_t    SECONDARY_RECIPIENT = 0x304; // HIGH: u32 (ctx+0x2e4)
-    constexpr size_t    TARGET_SCOPE_TYPE = 0x310;  // HIGH: u16 (ctx+0x2f0; 0x10 = war)
-    constexpr size_t    TARGET_SCOPE_VALUE = 0x318; // HIGH: u64 (ctx+0x2f8)
+    constexpr size_t    TARGET_SCOPE_TYPE = 0x310;  // MEDIUM (cited, not read again): u16 (ctx+0x2f0; 0x10 = war)
+    constexpr size_t    TARGET_SCOPE_VALUE = 0x318;  // MEDIUM (cited, not read again): u64 (ctx+0x2f8)
     constexpr size_t    AI_ACCEPT         = 0x358;  // HIGH: int64 fp, GET_AI_ACCEPT_SCORE at construction
     constexpr size_t    AI_ACCEPT_RECIPIENT = 0x360; // HIGH: int64 fp, GET_AI_ACCEPT_NEGOT_SCORE at construction
     constexpr uintptr_t CTOR              = 0x0609b410;  // HIGH: BuildSendCmdFromBuf (image 0x619b410)
     constexpr uintptr_t EXECUTE           = 0x0609b800;  // HIGH: secondary vt slot 1 (image 0x619b800)
     constexpr uintptr_t CAN_EXECUTE       = 0x0609b8c0;  // HIGH: vt[7] -> InteractionTrySend(cmd+0x20)
+    constexpr uintptr_t EXECUTE_TRY_SEND_RET = 0x061e8057;  // MEDIUM (cited, not read again): where Execute's own InteractionTrySend(cmd+0x20) returns: 0x0609b800 -> 0x0609b560 -> 0x061e8030, call at +0x22 (objdump)
 }
 
 // =============================================================================
@@ -6958,7 +7046,7 @@ namespace add_lifestyle_perk_cmd {
     constexpr uintptr_t VTABLE2      = 0x0bc98378;  // HIGH: @cmd+0x18 (slot 1 = Execute FUN_067ca010)
     constexpr uintptr_t CTOR         = 0x066c9f50;  // HIGH: FUN_067c9f50(cmd, u32 char full id, CLifestylePerk*)
     constexpr uintptr_t CAN_EXECUTE  = 0x066ca090;  // HIGH: vt[7] FUN_067ca090(cmd, why): a focus (SELECT_PERK_NO_LIFESTYLE_FOCUS), >= 1 point in the perk's lifestyle (PERK_POINTS_NEEDED), alive, FUN_06b81250(perk, char, 0) (prerequisites/can-pick)
-    constexpr uintptr_t EXECUTE      = 0x066ca010;  // HIGH: AddPerkToCharacter(char, perk, flag) then AddLifestyleXP(char, lifestyle, -1 point x lifestyle+0x130 x 100000)
+    constexpr uintptr_t EXECUTE      = 0x066ca010;  // HIGH: AddPerkToCharacter(char, perk, flag) then AddLifestyleXP(char, lifestyle, -1 point x lifestyle+0x130 x 100000). Secondary vt[1], this = cmd+0x18, the one the queue calls; primary vt[19] 0x066c9f90(cmd) is the same body. The point is spent here, no check: CanExecute first
     // Execute's argument is the SECONDARY sub-object, cmd+0x18 (it reads the
     // char id at +0x8 = cmd+0x20 and the perk at +0x10 = cmd+0x28) — HIGH. CanExecute(cmd, why) accepts why = 0
     // (the AI's own call FUN_04dbc620 passes 0) and tests every condition before answering. Can-pick
@@ -6967,7 +7055,7 @@ namespace add_lifestyle_perk_cmd {
     constexpr uintptr_t CLONE        = 0x066dad50;  // HIGH: vt[9], operator new(0x30)
     constexpr size_t    SIZE         = 0x30;   // HIGH
     constexpr size_t    CHAR_ID      = 0x20;   // HIGH: u32 full id
-    constexpr size_t    PERK         = 0x28;   // HIGH: CLifestylePerk*
+    constexpr size_t    PERK         = 0x28;  // MEDIUM (cited, not read again): CLifestylePerk*
     constexpr uintptr_t AI_PICK_POST = 0x04cbc620;  // HIGH: FUN_04dbc620(seed, char): weighted pick FUN_06b7e520(perk db, char, 1, rand), CanExecute, clone, GameCommandDispatch(.., 7, 0); called by the AI Lifestyles pass FUN_04dbc3b0
 }
 namespace set_character_focus_cmd {
@@ -6979,8 +7067,54 @@ namespace lifestyle_data {   // on core_data (*(char+0x1a8)); offsets already in
     // +0x214) are {SLifestyle*, int64 fp UNSPENT xp}; points available = floor(xp) / lifestyle+0x130
     // (1000 for all six lifestyles in the dump). Focus: core+0x280 -> CActiveFocus, +0x8 SFocusType*,
     // key std::string at +0x10, its SLifestyle* at +0x718 (FUN_067f48d0).
-    constexpr size_t LIFESTYLE_XP_PER_POINT = 0x130;  // HIGH: int32 on SLifestyle
+    constexpr size_t LIFESTYLE_XP_PER_POINT = 0x130;  // MEDIUM (cited, not read again): int32 on SLifestyle
     constexpr size_t FOCUS_TYPE_LIFESTYLE   = 0x718;  // HIGH: SLifestyle* on SFocusType
+}
+// The character's localized-text store (the vanilla text-entry widget's
+// `key`, read by [Char.GetLocalizedText('k')]; written by the demo's
+// demo_letter_text). re/findings/re_localized_text_store.md §1 and §7 (lane
+// game-text, 2026-12-11: objdump of the md5-checked binary; no Ghidra server
+// was available on this host). Linux ELF, bridge offsets (image VA - 0x100000).
+namespace localized_text {
+    // void SetLocalizedText(CCharacter*, std::string* key, std::string* text):
+    // INSERT-OR-ASSIGN into *(*(char+0x1A8)+0x250), MOVING both strings out of
+    // the caller's objects (each is left empty, its SSO buffer in place); the map
+    // (0x20 B, operator new from libstdc++.so.6) is allocated on first use; a
+    // null core (+0x1A8) is a silent no-op. HIGH: two callers pass exactly this,
+    // CSaveEnteredTextCommand's execute (0x066d3ba0: two std::string locals moved
+    // out of the command, then this, then operator delete of both) and the
+    // copy_localized_text effect's execute (0x04ebd590: copies key + the source's
+    // value into two locals, then this); the insert 0x067d4550 -> 0x064fcd00
+    // swaps a found key's value in (assign) else emplaces.
+    constexpr uintptr_t SET_FN    = 0x06664650;  // MEDIUM (cited, not read again) (two callers + disassembly)
+    // const std::string* GetLocalizedText(CCharacter*, const char* key, u32 len):
+    // a static empty string when DEAD_FLAG (+0x19C) is set or nothing is stored;
+    // else the value in the alive map, then the dead map (char+0x190). HIGH (the
+    // copy effect calls it with (ptr, u32 len) and tests ->size() != 0).
+    constexpr uintptr_t GET_FN    = 0x06664900;  // MEDIUM (cited, not read again)
+    // void RemoveLocalizedText(CCharacter*, const char* key, u32 len): erases the
+    // key from both maps, freeing a map that becomes empty. HIGH (the
+    // remove_localized_text effect's execute 0x04ebd2b0 tail-calls it with (ptr, u32 len)).
+    constexpr uintptr_t REMOVE_FN = 0x06664840;  // MEDIUM (cited, not read again)
+    constexpr size_t ALIVE_MAP_ON_CORE = 0x250;  // HIGH: map* on core data (*(char+0x1A8))
+    constexpr size_t DEAD_MAP_ON_CHAR  = 0x190;  // HIGH: map* on the character (store_localized_text_in_death)
+    constexpr size_t BUCKET_STRIDE     = 0x48;   // MEDIUM: key std::string +0x08, value +0x28 (static; no stored text in any dump)
+}
+// The engine's scoped game-state guard (the console `effect` command and 540+
+// other sites take it around game-state work). ctor wrapper (guard*, int mode,
+// const char* where): mode 2 = exclusive; if this thread already holds the game
+// state (TLS byte fs:-0x2e0f) it takes nothing, else GameStateAcquisitionMutex,
+// GameStateMutex and a third lock at [0x075f7e70()+0x1f8], marks the TLS byte,
+// releases the acquisition mutex. dtor (guard*) undoes exactly what the ctor
+// took. The guard object is 0x48 bytes on the caller's stack (fields to +0x41).
+// HIGH: the console effect FUN_041f52d0 (bridge 0x040f52d0) calls
+// ctor(rsp+0x1a0, 2, "console_command_implementation.cpp:488"), runs the effect
+// (0x0740aaf0), then dtor(rsp+0x1a0) (also on its unwind path).
+namespace game_state_guard {
+    constexpr uintptr_t CTOR_FN    = 0x075fbbf0;  // HIGH (re_console_call_frame_deadlock.md): (guard*, int mode, const char* where) -> ctor 0x075fbc00(guard, mode, mode==2, where)
+    constexpr uintptr_t DTOR_FN    = 0x075fbd20;  // HIGH (re_console_call_frame_deadlock.md): (guard*)
+    constexpr size_t    SIZE       = 0x48;        // HIGH: last field +0x41 (u8)
+    constexpr int       MODE_WRITE = 2;           // HIGH: the console effect's mode
 }
 
 } // namespace ck3
@@ -7036,9 +7170,9 @@ namespace script_debug {
 // HIGH confidence — source path strings + field validation in decompilation
 // =============================================================================
 namespace opinion_modifier {
-    constexpr size_t NAME_KEY           = 0x10;   // HIGH: undefined8, name key/hash
+    constexpr size_t NAME_KEY           = 0x10;  // MEDIUM (cited, not read again): undefined8, name key/hash
     // +0x30..0x47: undocumented fields (std::string padding, etc.)
-    constexpr size_t REASON_FLAGS       = 0x48;   // HIGH: uint16, EOpinionFlag bitmask (Phase 31 RE)
+    constexpr size_t REASON_FLAGS       = 0x48;  // MEDIUM (cited, not read again): uint16, EOpinionFlag bitmask (Phase 31 RE)
     //   Bit 0 (0x01) = imprisonment_reason  (has_imprisonment_reason trigger)
     //   Bit 1 (0x02) = banish_reason        (has_banish_reason trigger)
     //   Bit 2 (0x04) = execute_reason       (has_execute_reason trigger)
@@ -7051,7 +7185,7 @@ namespace opinion_modifier {
     constexpr size_t OPINION_VALUE      = 0x58;   // HIGH: int32, base opinion value (verified: FUN_06b8d950)
     constexpr size_t DECAY_DELAY        = 0x5C;   // HIGH: int32, decay delay days
     constexpr size_t MONTHLY_CHANGE     = 0x60;   // HIGH: int64, monthly change rate (fixed-point)
-    constexpr size_t IS_DECAYING        = 0x68;   // HIGH: byte, 1=decaying modifier
+    constexpr size_t IS_DECAYING        = 0x68;  // HIGH (read again in ACTIVE_OPINION_SUM): byte, 1=decaying modifier
     constexpr size_t IS_GROWING         = 0x69;   // HIGH: byte, 1=growing modifier
     constexpr size_t HAS_MIN_MAX        = 0x6A;   // HIGH: byte, 1=uses min/max bounds
     constexpr size_t HAS_MAX            = 0x6B;   // HIGH: byte, 1=has max bound
@@ -7065,12 +7199,12 @@ namespace opinion_modifier {
 
     // EOpinionFlag enum values (bitmask, used as template param for CHasOpinionFlagTrigger)
     // These match the bit positions in REASON_FLAGS at +0x48
-    constexpr uint16_t FLAG_IMPRISONMENT_REASON  = 0x01;
-    constexpr uint16_t FLAG_BANISH_REASON        = 0x02;
-    constexpr uint16_t FLAG_EXECUTE_REASON       = 0x04;
-    constexpr uint16_t FLAG_REVOKE_TITLE_REASON  = 0x08;
-    constexpr uint16_t FLAG_DIVORCE_REASON       = 0x10;
-    constexpr uint16_t FLAG_OBEDIENCE_REASON     = 0x20;
+    constexpr uint16_t FLAG_IMPRISONMENT_REASON  = 0x01;  // HIGH (the program registers the trigger has_imprisonment_reason with the class of this bit)
+    constexpr uint16_t FLAG_BANISH_REASON        = 0x02;  // HIGH (the program registers the trigger has_banish_reason with the class of this bit)
+    constexpr uint16_t FLAG_EXECUTE_REASON       = 0x04;  // MEDIUM (cited, not read again)
+    constexpr uint16_t FLAG_REVOKE_TITLE_REASON  = 0x08;  // HIGH (the program registers the trigger has_revoke_title_reason with the class of this bit)
+    constexpr uint16_t FLAG_DIVORCE_REASON       = 0x10;  // HIGH (the program registers the trigger has_divorce_reason with the class of this bit)
+    constexpr uint16_t FLAG_OBEDIENCE_REASON     = 0x20;  // HIGH (the program registers the trigger has_obedience_reason with the class of this bit)
 }
 
 // =============================================================================
@@ -7080,11 +7214,16 @@ namespace opinion_modifier {
 // =============================================================================
 namespace active_opinion {
     constexpr size_t MODIFIER_PTR       = 0x08;   // HIGH: ptr to COpinionModifier* (via DB)
-    constexpr size_t START_DATE         = 0x10;   // HIGH: int32, date when modifier was applied
-    constexpr size_t END_DATE           = 0x18;   // HIGH: int32, date when modifier expires
-    constexpr size_t CURRENT_VALUE      = 0x20;   // HIGH: int32, duration/decay progress
-    constexpr size_t CURRENT_OPINION    = 0x24;   // HIGH: int32, current effective opinion value
-    constexpr size_t BASE_OPINION       = 0x28;   // HIGH: int32, original opinion value
+    constexpr size_t START_DATE         = 0x10;  // HIGH: int32, the day it was made (read in ACTIVE_OPINION_SUM; the save's start_date)
+    constexpr size_t END_DATE           = 0x18;  // HIGH: int32, the day it ends (read in the same function; the save's expiration_date)
+    constexpr size_t CURRENT_VALUE      = 0x20;   // MISNOMER, kept for the Windows probe records: DAYS below
+    constexpr size_t CURRENT_OPINION    = 0x24;   // MISNOMER, kept likewise: VALUE_AT_START below
+    constexpr size_t BASE_OPINION       = 0x28;   // MISNOMER, kept likewise: MODIFY below
+    // What the three are, by the save (1098.10.10: value on 24 of 24 reasons read; modify 0 and days never above 0 on all 91,043)
+    // and by FUN_062c5750, which works today's value out of them: bridge/include/opinion_value.h.
+    constexpr size_t DAYS               = CURRENT_VALUE;     // HIGH: int32, `days`: > 0 when `modify` fades over the term
+    constexpr size_t VALUE_AT_START     = CURRENT_OPINION;   // HIGH: int32, `value`: what it was worth when it was made
+    constexpr size_t MODIFY             = BASE_OPINION;      // HIGH: int32, `modify`: what a growing one grows to
     // Game uses fixed-point /100000 arithmetic internally for decay calculations
 }
 
@@ -7093,12 +7232,12 @@ namespace active_opinion {
 // Looked up via globals::INNOVATION_TYPE_DB hash table
 // =============================================================================
 namespace innovation_type {
-    constexpr size_t NAME_KEY           = 0x10;   // HIGH: std::string, innovation name/key
+    constexpr size_t NAME_KEY           = 0x10;  // MEDIUM (cited, not read again): std::string, innovation name/key
     constexpr size_t TYPE_ENUM          = 0x30;   // HIGH: int32, innovation type (3=invalid)
-    constexpr size_t ERA_INDEX          = 0x34;   // HIGH: int32, culture era index
+    // (ERA_INDEX 0x34 deleted: no era index lies there; in three dumps it matches neither the game files' eras nor the culture's entries)
     constexpr size_t CAN_ADVANCE        = 0x38;   // HIGH: scripted trigger section
     constexpr size_t DB_INDEX           = 0x08;   // HIGH: int32, database index (used as array index)
-    constexpr size_t ERA_REF            = 0x1F8;  // MEDIUM: ptr, culture era reference
+    constexpr size_t ERA_REF            = 0x1F8;  // HIGH: ptr, the era's type, one of the culture's own culture_era::ERA_TYPE_PTR; the game's trigger IsFromEra goes through it; dumps 867, 1066, 1097: 79,596 of 79,596 innovations name the era of common/culture/innovations
 }
 
 // =============================================================================
@@ -7112,12 +7251,12 @@ namespace innovation_instance {
     constexpr size_t VTABLE              = 0x00;   // HIGH: vtable ptr
     constexpr size_t CULTURE_REF         = 0x08;   // HIGH: ptr/ref, back-reference to owning culture
     constexpr size_t INNOVATION_TYPE_PTR = 0x10;   // HIGH: CCultureInnovationType* — the type definition
-    constexpr size_t SPREAD_PROGRESS     = 0x18;   // HIGH: int64, 0-10000000 (10M = 100% complete)
-    constexpr size_t EXPOSURE_COUNT      = 0x28;   // HIGH: int32, neighbor cultures with this innovation (core verified)
-    constexpr size_t CURRENT_COUNT       = 0x2C;   // HIGH: int32, compared vs effective spread rate (decompile)
+    constexpr size_t SPREAD_PROGRESS     = 0x18;  // MEDIUM (cited, not read again): int64, 0-10000000 (10M = 100% complete)
+    constexpr size_t EXPOSURE_COUNT      = 0x28;  // MEDIUM: int32, neighbor cultures with this innovation (core verified); the monthly spread function reads it and a finding says what it counts; not compared with a window
+    constexpr size_t CURRENT_COUNT       = 0x2C;  // MEDIUM (cited, not read again): int32, compared vs effective spread rate (decompile)
     constexpr size_t MODIFIER_DATA       = 0x70;   // MEDIUM: modifier/effect data block
     constexpr size_t MODIFIER_CONTAINER  = 0xD8;   // MEDIUM: modifier container
-    constexpr size_t STRIDE              = 0x210;  // HIGH: stride between instances (528 bytes)
+    constexpr size_t STRIDE              = 0x210;  // MEDIUM (cited, not read again): stride between instances (528 bytes)
     // (ARRAY_COUNT 110 deleted: the count is per culture and read from culture::INNOVATION_COUNT; Franconian holds 108)
 }
 
@@ -7129,14 +7268,16 @@ namespace innovation_instance {
 // =============================================================================
 namespace culture_era {
     constexpr size_t VTABLE              = 0x00;   // HIGH: vtable ptr (core verified)
-    constexpr size_t ERA_TYPE_PTR        = 0x08;   // HIGH: ptr, culture era type ("culture_era_tribal" etc.) (verified)
+    constexpr size_t ERA_TYPE_PTR        = 0x08;  // HIGH: ptr, culture era type ("culture_era_tribal" etc.); dumps 867, 1066, 1097: the innovations' eras point at it (innovation_type::ERA_REF)
     constexpr size_t PREV_ERA_PTR        = 0x10;   // HIGH: ptr, previous era entry (NULL for era[0]) (verified)
     constexpr size_t ERA_REF             = 0x20;   // HIGH: ref, culture object reference
     constexpr size_t FASCINATION_PROGRESS = 0x28;  // HIGH: int64, 0-10000000 (10M = 100%) (verified)
     constexpr size_t INNOVATION_LIST_PTR = 0x38;   // HIGH: ptr, era's innovation instance list (core verified)
-    constexpr size_t INNOVATION_TOTAL    = 0x40;   // HIGH: int32, total innovations in this era (verified)
-    constexpr size_t INNOVATION_CURRENT  = 0x44;   // MEDIUM: int32, innovations discovered in this era
-    constexpr size_t STRIDE              = 0x58;   // HIGH: stride between era entries (88 bytes)
+    constexpr size_t INNOVATION_CAPACITY = 0x40;   // HIGH: int32, slots allocated for the list
+    // HIGH: int32, the era's innovations. Three dumps, 737 cultures: 38, 23, 23 and 24 by era, which add up to the
+    // culture's own innovation count (108) every time; the capacities (42, 28, 28, 28) never do.
+    constexpr size_t INNOVATION_TOTAL    = 0x44;
+    constexpr size_t STRIDE              = 0x58;  // MEDIUM (cited, not read again): stride between era entries (88 bytes)
 }
 
 // =============================================================================
@@ -7152,15 +7293,15 @@ namespace culture {
     //   NAME (+0x260) is the localized display name ("English","Anglo-Saxon","Norse") —
     //     returned by GetCultureNameString @ 0x05c188b0 (LEA RAX,[RDI+0x260]; RET).
     // Resolve a culture obj by key by scanning CULTURE_INDEXED_DB (hash_map) and matching +0x1C8.
-    constexpr size_t SCRIPT_KEY         = 0x1C8;  // HIGH: std::string, scripted culture key (core-dump verified)
-    constexpr size_t NAME               = 0x260;  // HIGH: std::string, localized display name (GetCultureNameString)
+    constexpr size_t SCRIPT_KEY         = 0x1C8;  // MEDIUM (cited, not read again): std::string, scripted culture key (core-dump verified)
+    constexpr size_t NAME               = 0x260;  // MEDIUM (cited, not read again): std::string, localized display name (GetCultureNameString)
 
     // Innovation progress tracking
     // NOTE: culture+0x598 was previously labeled FASCINATION_PTR (CCultureInnovationType*).
     // core dump shows it equals ERA_ENTRIES_PTR — it's the era base, NOT a fascination type.
     // CultureAddFascinationProgress (0x05d20a90) uses it only as a non-null guard.
     constexpr size_t ERA_BASE_PTR       = 0x598;  // HIGH: ptr, era entries base (= ERA_ENTRIES_PTR) (corrected)
-    constexpr size_t RESEARCH_SPEED_MOD = 0x5AC;  // HIGH: int32, research speed modifier (fixed-point /100000) (verified)
+    constexpr size_t COUNTY_COUNT       = 0x5AC;  // HIGH: int32, how many counties the culture has: the script's number_of_counties returns it (the array is at +0x5A0)
     constexpr size_t ERA_ENTRIES_PTR    = 0x5B8;  // HIGH: ptr, CultureEraEntry array (stride=0x58)
     constexpr size_t ERA_ENTRIES_COUNT  = 0x5C4;  // HIGH: int32, number of era entries (= 4) (verified)
     constexpr size_t INNOVATION_ARRAY   = 0x5D0;  // HIGH: ptr, CCultureInnovation flat array base (stride=0x210)
@@ -7188,8 +7329,8 @@ namespace culture {
     //     / set_bonus_fascination_innovation) — distinct from the primary for ~85% of cultures.
     // The old labels FASCIN_CANDIDATE_1(=BONUS 0x6D8) / FASCIN_CANDIDATE_3(=PRIMARY 0x6F0) were
     // swapped relative to intent; aliases kept below for compatibility.
-    constexpr size_t BONUS_FASCINATION_PTR = 0x6D8;  // HIGH: ptr, CCultureInnovationType* BONUS-marker fascination
-    constexpr size_t FASCINATION_PTR       = 0x6F0;  // HIGH: ptr, CCultureInnovationType* PRIMARY/ACTIVE fascination
+    constexpr size_t BONUS_FASCINATION_PTR = 0x6D8;  // HIGH: ptr, CCultureInnovationType* BONUS-marker fascination (the save's spread_marker); dumps 867 and 1066 against their saves: 369 of 369, the empty type where the save has none
+    constexpr size_t FASCINATION_PTR       = 0x6F0;  // HIGH: ptr, CCultureInnovationType* PRIMARY/ACTIVE fascination (the save's fascination_marker); dumps 867 and 1066 against their saves: 480 of 480, the empty type where the save has none
     constexpr size_t FASCIN_CANDIDATE_1 = 0x6D8;  // DEPRECATED alias of BONUS_FASCINATION_PTR
     constexpr size_t FASCIN_CANDIDATE_3 = 0x6F0;  // DEPRECATED alias of FASCINATION_PTR
     constexpr size_t REFORM_TYPE        = 0x6EC;  // MEDIUM: int32, reformation_type enum (token 0x31ba)
@@ -7216,7 +7357,7 @@ namespace faith {
     constexpr size_t FAITH_TEMPLATE     = 0x20;   // HIGH: ptr to CFaithTemplate (RTTI verified: 14CFaithTemplate)
 
     // Comprehensive struct layout from core dump + decompilation
-    constexpr size_t FAITH_KEY          = 0x98;   // HIGH: std::string, faith key ("catholic", "theravada", etc.)
+    constexpr size_t FAITH_KEY          = 0x98;  // MEDIUM (cited, not read again): std::string, faith key ("catholic", "theravada", etc.)
     constexpr size_t DISPLAY_NAME       = 0xC0;   // HIGH: std::string, localized display name ("Catholicism"; the 867 dump: 140/140)
     constexpr size_t DISPLAY_NAME_ALT   = 0xF0;   // MED: std::string, alternate display name
     constexpr size_t ADHERENT_NAME      = 0x120;  // HIGH: std::string, adherent singular ("Catholic")
@@ -7240,10 +7381,10 @@ namespace faith {
     constexpr size_t DOCTRINE_PARAMS_2_DATA     = 0x3B0;  // MED: inline STokenParameter[4] entries
     // Modifier definitions array
     constexpr size_t MODIFIER_DEFS_ARRAY        = 0x460;  // MED: ptr to STokenParameter array
-    constexpr size_t MODIFIER_DEFS_COUNT        = 0x468;  // MED: uint32, count (3 observed for Catholic)
+    constexpr size_t MODIFIER_DEFS_COUNT        = 0x46C;  // MED: uint32 (+0x468 is the capacity; they differ in 30 of 140 faiths)
     // CModifierInstance* arrays (active modifiers on faith, 1 per faith at 867 start)
     constexpr size_t ACTIVE_MODS_ARRAY_1        = 0x478;  // MED: ptr to CModifierInstance* array
-    constexpr size_t ACTIVE_MODS_COUNT_1        = 0x480;  // MED: uint32, count (1 at game start for all faiths)
+    constexpr size_t ACTIVE_MODS_COUNT_1        = 0x484;  // LOW: uint32, by the array rule only (+0x480 is the capacity; always equal where looked at)
     // County follower count — used by fervor size adjustment and conversion tracking
     constexpr size_t NUM_COUNTY_FOLLOWERS        = 0x4c8;  // HIGH: int32, counties following this faith (decompile-verified)
                                                             //   Catholic=443, Tengri=365, Orthodox=170 at 867 start
@@ -7251,15 +7392,15 @@ namespace faith {
 
     // Great Holy War references
     constexpr size_t GHW_REFS_ARRAY             = 0x4F8;  // MED: ptr to TPdxRef<CGreatHolyWar> array
-    constexpr size_t GHW_REFS_COUNT             = 0x500;  // MED: uint32, count (6 for Catholic at 867 start)
+    constexpr size_t GHW_REFS_COUNT             = 0x504;  // MED: uint32 (+0x500 is the capacity; they differ in 139 of 140 faiths)
     // Fervor changelog (tooltip history entries)
-    constexpr size_t FERVOR_CHANGELOG_PTR       = 0x548;  // MED: ptr to pair<CJominiHistoricalDate, CUnsynchedVariable<CString>>[]
-    constexpr size_t FERVOR_CHANGELOG_COUNT     = 0x558;  // MED: uint32, number of entries (lo32)
+    constexpr size_t FERVOR_CHANGELOG_PTR       = 0x550;  // MED (array at 0x550, 0x558, 0x55C): ptr to pair<CJominiHistoricalDate, CUnsynchedVariable<CString>>[]
+    constexpr size_t FERVOR_CHANGELOG_COUNT     = 0x55C;  // MED: uint32, number of entries (+0x558 is the capacity)
                                                            //   Entries expire after FERVOR_CHANGELOG_DURATION (10 years)
 
     constexpr size_t DOCTRINE_CONTAINER = 0x278;  // HIGH: CFaithDoctrineContainer vtable ptr
     constexpr size_t DOCTRINE_ARRAY     = 0x280;  // HIGH: ptr to CFaithDoctrine* array (core dump)
-    constexpr size_t DOCTRINE_COUNT     = 0x288;  // HIGH: uint32, number of doctrines (28 for Catholic)
+    constexpr size_t DOCTRINE_COUNT     = 0x28C;  // MEDIUM: uint32, number of doctrines (27 for Catholic; +0x288 is the capacity, 28; they differ in 111 of 140 faiths)
 
     // AddDoctrine (FUN_052ac290) accesses:
     //   faith+0x108: pointer (possibly doctrine_container_ptr or alternate DB)
@@ -7313,7 +7454,7 @@ namespace faith_template {
     constexpr size_t ADJECTIVE          = 0x90;   // HIGH: std::string, adjective ("Catholic")
     constexpr size_t PLURAL             = 0xF0;   // HIGH: std::string, plural ("Catholics")
     constexpr size_t HOLY_SITE_ARRAY    = 0x200;  // HIGH: ptr to CFaithHolySiteTemplate* array
-    constexpr size_t HOLY_SITE_COUNT    = 0x208;  // HIGH: uint32, number of holy sites (6 for Catholic)
+    constexpr size_t HOLY_SITE_COUNT    = 0x20C;  // MEDIUM: uint32, number of holy sites (typically 5; +0x208 is the capacity, 6)
     constexpr size_t RELIGION_TEMPLATE  = 0x468;  // HIGH: ptr to CReligionTemplate (RTTI verified)
     // Catholic holy sites: jerusalem, rome, cologne, santiago, kent
 }
@@ -7393,25 +7534,37 @@ namespace regiment {
 
     // 7 SMaAChunk sub-objects (stride 0x24, starting at +0x14)
     // Each chunk: +0x00=allocated_count(int32), +0x04=current_count(int32), +0x18=status_flag(int32)
-    constexpr size_t CHUNK_BASE         = 0x14;   // HIGH: first SMaAChunk
-    constexpr size_t CHUNK_STRIDE       = 0x24;   // HIGH: bytes per chunk (7 total)
-    constexpr size_t CHUNK_COUNT        = 7;      // HIGH: number of chunks per regiment
+    constexpr size_t CHUNK_BASE         = 0x14;  // MEDIUM (cited, not read again): first SMaAChunk
+    constexpr size_t CHUNK_STRIDE       = 0x24;  // MEDIUM (cited, not read again): bytes per chunk (7 total)
+    constexpr size_t CHUNK_COUNT        = 7;  // MEDIUM (cited, not read again): number of chunks per regiment
 
     constexpr size_t MAA_TYPE_PTR       = 0x110;  // HIGH: CMenAtArmsType*, MaA type pointer
     constexpr size_t MAX_COUNT          = 0x120;  // HIGH: int32, max regiment size (MaxSize)
-    constexpr size_t SOURCE_FLAG        = 0x130;  // HIGH: int32, 1=active troops (affects cost calc path)
+    constexpr size_t SOURCE_FLAG        = 0x130;  // HIGH: int32, the save's `source`: 0 none written, 1 event, 2 hired, 3 garrison, 4 herd; dumps 867 and 1066: 34,335 of 34,335
 
-    // Stationing/location: landed-title ID where this MaA regiment is stationed.
-    // Resolve via LANDED_TITLE_DB (ad_db_lookup). HIGH — the 1097 dump:
-    // distinct-owner regiments resolved cleanly to titles (Deheubarth duchy, Steyr barony,
-    // Dundee barony, ...); ref 881 (Steyr) is well outside the troop-count range, ruling
-    // out a count-field false positive. Duplicate copy at +0x160 (same value).
-    constexpr size_t STATION_TITLE_ID   = 0x15c;  // HIGH: uint32, stationed holding/title ID (TPdxRef, mask 0xFFFFFF)
+    // Where it stands: the province of the holding a garrison or levy belongs to, or a regiment of men-at-arms is
+    // stationed in; the province with the id 0 when nowhere. The save's `origin`. (STATION_TITLE_ID 0x15c deleted: a
+    // number of men lies there, and it was looked up as a title.)
+    constexpr size_t PROVINCE_PTR       = 0x118;  // HIGH: CProvince*; dumps 867 and 1066 against their saves: 26,346 of 26,346 regiments with an origin point at that province, 7,989 of 7,989 without one at province 0; the station command writes it
     // The owner. FUN_0635c620 (image; CAddMAAToRegimentCommand's Execute calls it for the character it charges)
     // returns *(int*)(reg+0x124) unless it is -1, then the holder (title+0x270) of the title at +0x128. MEDIUM-HIGH: one
     // decompile of the getter and its caller; live, the owner read the watched ruler (bridge/include/ai_veto.h)
-    constexpr size_t OWNER_CHAR_ID      = 0x124;  // int32 character full id, -1 when a title owns the regiment
+    constexpr size_t OWNER_CHAR_ID      = 0x124;  // HIGH: int32 character full id, -1 when a title owns the regiment; the game's own script reads it: MaaHasOwnershipTrigger
     constexpr size_t OWNER_TITLE_ID     = 0x128;  // uint32 landed title full id (read when OWNER_CHAR_ID is -1)
+}
+
+// A group of special soldiers, an entry of title_realm::EVENT_TROOPS
+namespace event_troop {
+    constexpr size_t NAME               = 0x00;   // HIGH: std::string, the group's name; dumps 1066 and 867: all 62 as in the save
+    constexpr size_t REGIMENT_IDS       = 0x20;   // HIGH: CPdxArray<uint32> REGIMENT_DB ids; dumps 1066 and 867: all 62 as in the save
+    constexpr size_t STRIDE             = 0x38;   // HIGH: bytes of one group; the same reading
+}
+
+// A holy order, an entry of globals::HOLY_ORDER_DB
+namespace holy_order {
+    constexpr size_t TITLE_ID           = 0x20;   // HIGH: u32, the order's own title, its head holds it; dump 1097: 4 of 4 are the titles of orders
+    constexpr size_t REGIMENT_IDS       = 0x40;   // HIGH: CPdxArray<uint32>; dump 1097: 14 of 14 ids are regiments with the source "hired", owned by the head of the order
+    constexpr size_t HIRED_BY           = 0x58;   // HIGH: u32 character id, -1 when nobody; dump 1097: the two set are the two rulers whose title_realm::HOLY_ORDERS_PTR names the order
 }
 
 // =============================================================================
@@ -7419,7 +7572,7 @@ namespace regiment {
 // globals::MERC_COMPANY_DB (hash_map; entry = the 0x70-byte node, id @ +0x10).
 // Evidence: the 867 start dump (867.01.01), all 551 nodes:
 // HOME_COUNTY resolves to a tier-2 LANDED_TITLE_DB entry 551/551 (c_fante,
-// c_begho, ...); CAPTAIN_CHAR_ID resolves to a CHARACTER_DB entry 551/551;
+// c_begho, ...); TITLE_ID (+0x28) was taken for a captain, for it also names a character 551/551;
 // REGIMENT_IDS/COUNT resolve 1528/1528 ids in REGIMENT_DB (first regiment has
 // an empty MaA key = the levy block, the rest are MaA types such as
 // light_horsemen / pikemen_unit). HIRED_BY: Ghidra, FUN_062772f0 (the
@@ -7432,9 +7585,10 @@ namespace regiment {
 // =============================================================================
 namespace merc_company {
     constexpr size_t HOME_COUNTY_ID     = 0x20;   // MEDIUM: u32 county title id (dump 551/551; FUN_06277980 reads it as the hire-range origin)
-    constexpr size_t CAPTAIN_CHAR_ID    = 0x28;   // MEDIUM: u32 captain character id (dump 551/551)
+    constexpr size_t TITLE_ID           = 0x28;   // HIGH: u32, the company's own title (x_mc_*), whose holder leads it: the save's `title` on 573 of 573 companies, 1098.10.10. It was named CAPTAIN_CHAR_ID
     constexpr size_t REGIMENT_IDS       = 0x30;   // MEDIUM: ptr to u32[] REGIMENT_DB ids (FUN_06278d70 passes company+0x30 to the cost calc)
-    constexpr size_t REGIMENT_COUNT     = 0x38;   // MEDIUM: u32 count of REGIMENT_IDS (capacity at +0x3c)
+    constexpr size_t REGIMENT_CAPACITY  = 0x38;   // HIGH: u32, slots allocated for REGIMENT_IDS
+    constexpr size_t REGIMENT_COUNT     = 0x3c;   // HIGH: u32 count of REGIMENT_IDS: the game's cost calc (FUN_06108e60), given company+0x30, bounds its walk by +0xc of it
     constexpr size_t HIRED_BY           = 0x48;   // MEDIUM: u32, -1 = not under contract (decompile: FUN_062772f0); otherwise the hirer, unobserved
     constexpr size_t CULTURE            = 0x1c;   // MEDIUM: u32 culture id; two decompiles compare it with the hirer's culture (FUN_06277980 hire radius, FUN_06278d70 price flag; re_military_levers.md 4); dump 867: 551 companies, 206 distinct values 0..241, up to 9 per value
 }
@@ -7456,7 +7610,7 @@ namespace army_regiment {
     constexpr size_t ID                 = 0x10;   // HIGH: uint32, ref ID (DB verification key, == Army+0x18 entry)
     constexpr size_t MEN_CURRENT        = 0x38;   // HIGH: int32, CURRENT (alive) soldiers in this regiment
     constexpr size_t MEN_MAX            = 0x3c;   // HIGH: int32, MAX soldiers (full establishment)
-    constexpr size_t TYPE_PTR           = 0x18;   // HIGH: CMenAtArmsType* (FUN_063146f0 reads its siege tier; 1097 dump: the type's NAME_KEY reads light_footmen, onager, mangonel ...)
+    constexpr size_t TYPE_PTR           = 0x18;  // MEDIUM (cited, not read again): CMenAtArmsType* (FUN_063146f0 reads its siege tier; 1097 dump: the type's NAME_KEY reads light_footmen, onager, mangonel ...)
     constexpr size_t MORALE_A           = 0x40;   // MEDIUM: fixed-point (serialized tag 0x2915, FUN_0827a490)
     constexpr size_t MORALE_B           = 0x48;   // MEDIUM: fixed-point (serialized tag 0x383f)
     constexpr size_t COMMANDER_OR_REF1  = 0x140;  // MEDIUM: int32 ref (serialized tag 0x296a, always present)
@@ -7470,9 +7624,9 @@ namespace army_regiment {
 // Each 0x24 bytes, represents a troop deployment slot.
 // =============================================================================
 namespace maa_chunk {
-    constexpr size_t ALLOCATED_COUNT    = 0x00;   // HIGH: int32, allocated troop count
-    constexpr size_t CURRENT_COUNT      = 0x04;   // HIGH: int32, current/secondary count
-    constexpr size_t STATUS_FLAG        = 0x18;   // HIGH: int32, if==3 AND current==0 -> use allocated
+    constexpr size_t ALLOCATED_COUNT    = 0x00;  // MEDIUM (cited, not read again): int32, allocated troop count
+    constexpr size_t CURRENT_COUNT      = 0x04;  // MEDIUM (cited, not read again): int32, current/secondary count
+    constexpr size_t STATUS_FLAG        = 0x18;  // MEDIUM (cited, not read again): int32, if==3 AND current==0 -> use allocated
     // IsEmpty: *chunk == 0
     // GetCurrentCount: if (status != 3 || current != 0) return current; else return allocated
 }
@@ -7483,8 +7637,8 @@ namespace maa_chunk {
 // Inherits from CJominiScriptDbObject (name at +0x10).
 // =============================================================================
 namespace maa_type {
-    constexpr size_t DB_ID              = 0x08;   // HIGH: u32 MaA-type DB id (0..108); recruit ctor reads *(obj+8). Core-dump verified.
-    constexpr size_t NAME_KEY           = 0x10;   // HIGH: std::string, MaA type name (e.g. "pikemen")
+    constexpr size_t DB_ID              = 0x08;  // MEDIUM (cited, not read again): u32 MaA-type DB id (0..108); recruit ctor reads *(obj+8). Core-dump verified.
+    constexpr size_t NAME_KEY           = 0x10;  // MEDIUM (cited, not read again): std::string, MaA type name (e.g. "pikemen")
     // Upfront recruit buy_cost (int64 fixed-point /100000). HIGH — core-dump verified
     // (build e61ff264) across types: huscarl 115.2, landsknecht 90, longbowmen 66,
     // goedendag 45, gendarme 240, praetorian 180, cataphract 260 — exact CK3 vanilla
@@ -7644,8 +7798,8 @@ namespace active_secret {
     constexpr size_t TARGET_DATA        = 0x30;   // HIGH: uint64, char ID for character-targeted secrets
     constexpr size_t OWNER_CHAR_ID      = 0x38;   // HIGH: uint32, owning character (set by FUN_06429450)
     constexpr size_t KNOWER_ARRAY       = 0x40;   // HIGH: ptr, packed knower entries (char IDs + metadata)
-    constexpr size_t KNOWER_COUNT       = 0x48;   // HIGH: uint32, number of knowers
-    constexpr size_t KNOWER_CAPACITY    = 0x4C;   // HIGH: uint32, knower array capacity
+    constexpr size_t KNOWER_COUNT       = 0x4C;   // HIGH: uint32, number of knowers (dumps: ids past it, up to the capacity, are left-overs)
+    constexpr size_t KNOWER_CAPACITY    = 0x48;   // HIGH: uint32, knower array capacity
     constexpr size_t PARTICIPANT_LIST   = 0x58;   // MEDIUM: ptr, participant entries
     constexpr size_t PARTICIPANT_COUNT  = 0x60;   // MEDIUM: uint32, number of participants
     constexpr size_t FLAGS              = 0xA0;   // MEDIUM: uint16, 0 in early-game samples
@@ -7727,10 +7881,17 @@ namespace pdx_array {
     constexpr size_t COUNT                       = 0x0C;   // HIGH: uint32, current element count
     constexpr size_t ALLOCATOR_PTR               = 0x10;   // HIGH: pointer to allocator vtable
     constexpr size_t HEADER_SIZE                 = 0x18;   // total size of array header
-    constexpr size_t CB_OPTION_ENTRY_STRIDE      = 0x98;   // HIGH: each CB option entry is 0x98 bytes
-    // Allocator vtable used for CB option entry arrays (Ghidra 0x0b9a24a0 - 0x100000)
-    // CDynArray allocator obj = single pointer to this vtable; vtable[2](+0x10)=alloc, vtable[3](+0x18)=free
-    constexpr uintptr_t CB_OPTION_ALLOCATOR_VTABLE = 0x0a9a24a0;  // HIGH: allocator vtable for CB option CDynArray
+    constexpr size_t CB_OPTION_ENTRY_STRIDE      = 0x98;  // LOW: each CB option entry is 0x98 bytes; a sentence only
+    // One option as CB_VALIDITY_CHECK appends it. Claim wars: one per claimant (the attacker, his direct vassals and his
+    // courtiers), the titles whose is_allowed_claim_title holds, then those where it does not. Others: one per title.
+    constexpr size_t CB_OPTION_CLAIMANT          = 0x00;  // MEDIUM (cited, not read again): uint32 character id, 0xFFFFFFFF when not a claim war (written at 0x06cc8530, 0x06ccf4f1)
+    constexpr size_t CB_OPTION_TITLES            = 0x08;  // MEDIUM (cited, not read again): CPdxArray<uint32> of the titles allowed now (0x06cc8485, 0x06ccf4e0)
+    constexpr size_t CB_OPTION_TITLES_REFUSED    = 0x50;   // HIGH: CPdxArray<uint32> of the claimed titles refused now (0x06cc8480)
+    // The allocator object (ALLOCATOR_PTR) is one vtable pointer: [2](+0x10) alloc(this, bytes, align), [3](+0x18)
+    // free(this, p, align), called by the growth at 0x06cd2c90 and 0x06cd4de0. The bridge passes its own
+    // (bridge/include/cb_option_list.h). 0x0a9a24a0, once named here as that vtable and graded HIGH, was WRONG: it lies in
+    // .gcc_except_table (0x0a4a1608 + 0x11a9bf8), and a crash dump shows the game jumping through its bytes. The game's own
+    // callers (0x052a17ef, 0x05fcf379) use CPdxHybridInlineBufferAllocator<SValidCasusBelliConfig,256>, vtable 0x0ba301e0.
 }
 
 // Each named count/capacity pair follows the CPdxArray rule above.
@@ -7748,6 +7909,11 @@ static_assert(ck3::title_obj::TITLE_HOLDER_HISTORY_CAP - ck3::title_obj::TITLE_H
               "title_obj holder history: a CPdxArray's capacity is at +8");
 static_assert(culture::INNOVATION_COUNT - culture::INNOVATION_ARRAY == pdx_array::COUNT,
               "culture innovations: a CPdxArray's count is at +0xC");
+static_assert(ck3::army_obj::REG_COUNT - ck3::army_obj::REG_VEC == pdx_array::COUNT,
+              "an army's regiments are counted by the array's count, not its capacity");
+static_assert(ck3::army_obj::REG_CAPACITY - ck3::army_obj::REG_VEC == pdx_array::CAPACITY, "the army's regiment array");
+static_assert(culture_era::INNOVATION_TOTAL - culture_era::INNOVATION_LIST_PTR == pdx_array::COUNT, "an era's innovations are counted by the array's count");
+static_assert(::merc_company::REGIMENT_COUNT - ::merc_company::REGIMENT_IDS == pdx_array::COUNT, "a company's regiments are counted by the array's count");
 static_assert(ck3::building_db::ENTRY_LIVE_COUNT - ck3::building_db::ENTRY_TABLE == pdx_array::COUNT,
               "building_db: a CPdxArray's count is at +0xC");
 static_assert(ck3::building_db::ENTRY_CAPACITY - ck3::building_db::ENTRY_TABLE == pdx_array::CAPACITY,
@@ -7764,20 +7930,23 @@ static_assert(ck3::funcs::FRONT_BUF_COUNT - ck3::funcs::FRONT_BUF_BEGIN == pdx_a
 // =============================================================================
 namespace dynasty_obj {
     constexpr size_t ID                  = 0x10;   // HIGH: uint32, dynasty ID (DB lookup validates *(obj+0x10)==id)
-    constexpr size_t NAME                = 0x80;   // HIGH: std::string, dynasty name (Dynasty_GetName returns obj+0x80)
+    constexpr size_t NAME                = 0x80;  // MEDIUM (cited, not read again): std::string, dynasty name (Dynasty_GetName returns obj+0x80)
     constexpr size_t HEAD_CHAR_ID        = 0xCC;   // MEDIUM-HIGH: uint32, dynasty head character ID
     constexpr size_t CUSTOM_NAME         = 0x110;  // LOW (was MEDIUM): NOT a std::string here — a 0x20-byte string at +0x110 would
                                                    //   overlap HOUSES_ARRAY (+0x118) and HOUSES_COUNT (+0x124); in the 867 dump all
                                                    //   12,025 dynasties hold an image pointer at +0x110 and a heap pointer at +0x118, and
                                                    //   none reads as a string. No bridge code reads it.
     constexpr size_t HOUSES_ARRAY        = 0x118;  // MEDIUM-HIGH: ptr, array of dynasty house objects
-    constexpr size_t HOUSES_COUNT        = 0x124;  // MEDIUM-HIGH: int32, number of houses in dynasty
+    constexpr size_t HOUSES_COUNT        = 0x124;  // HIGH: int32, number of houses in dynasty
     constexpr size_t HAS_CUSTOM_NAME     = 0x130;  // LOW (was MEDIUM): its pairing with CUSTOM_NAME is refuted (above); 0 in all 12,025
                                                    //   dynasties of the 867 dump. No bridge code reads it.
     constexpr size_t RENOWN_CURRENT      = 0x150;  // HIGH: int64 /100000, the dynasty's SPENDABLE renown: the interaction cost gate FUN_06b8f850 slot 3 compares the price with FUN_05eaa430 = *(dyn+0x150) (decompile); core dump 867: +0x150 <= +0x158 in all 12,025 dynasties, below it in 1,043 (spent renown); a live read agrees
-    constexpr size_t PRESTIGE            = 0x158;  // HIGH: int64, fixed-point /100000, dynasty renown ACCUMULATED (never spent down; FUN_05eaa440 computes the renown LEVEL from it and PRESTIGE_LEVEL +0x160; a price is paid from RENOWN_CURRENT +0x150)
-    constexpr size_t PRESTIGE_LEVEL      = 0x160;  // HIGH: uint32, dynasty prestige level (0-10)
-    constexpr size_t LEGACY_PERKS_ARRAY  = 0x168;  // MEDIUM-HIGH: ptr, array of CDynastyLegacyPerk* (8-byte ptrs)
+    constexpr size_t PRESTIGE            = 0x158;  // HIGH: int64, fixed-point /100000, dynasty renown ACCUMULATED (never spent down; FUN_05eaa440 computes the renown LEVEL from it, capped by +0x160; a price is paid from RENOWN_CURRENT +0x150)
+    constexpr size_t PRESTIGE_LEVEL      = 0x160;  // HIGH: int32, a CAP on the renown level, -1 = none; NOT the level (was "dynasty prestige level (0-10)"):
+                                                   //   DYNASTY_GET_PRESTIGE_LEVEL counts the thresholds <= PRESTIGE and takes the smaller of that and
+                                                   //   this one unless it is negative (disassembly 0x5daa440..0x5daa496); 137 of 137 live reads of
+                                                   //   1066 dynasties were over 10 as uint32. No bridge code reads it.
+    constexpr size_t LEGACY_PERKS_ARRAY  = 0x168;  // HIGH: ptr, array of CDynastyLegacyPerk* (8-byte ptrs); the game's own script reads it: NumDynastyLegacyPerksTrigger
     constexpr size_t LEGACY_PERKS_COUNT  = 0x174;  // HIGH: int32, number of unlocked legacy perks
 }
 
@@ -7787,7 +7956,7 @@ namespace dynasty_obj {
 namespace dynasty_legacy_perk {
     constexpr size_t DB_ID    = 0x08;  // HIGH: uint32, db id (0..104)
     constexpr size_t NAME_HASH = 0x0C; // HIGH: uint32, name hash
-    constexpr size_t NAME_KEY = 0x10;  // HIGH: std::string, perk key '<track>_legacy_<N>'
+    constexpr size_t NAME_KEY = 0x10;  // MEDIUM (cited, not read again): std::string, perk key '<track>_legacy_<N>'
 }
 
 // =============================================================================
@@ -7795,7 +7964,7 @@ namespace dynasty_legacy_perk {
 // =============================================================================
 namespace dynasty_house_obj {
     constexpr size_t ID                  = 0x10;   // HIGH: uint32, house ID (DB lookup validates *(obj+0x10)==id)
-    constexpr size_t DYNASTY_ID          = 0x24;   // HIGH: uint32, parent dynasty ID (House_GetDynastyID returns *(obj+0x24))
+    constexpr size_t DYNASTY_ID          = 0x24;  // MEDIUM (cited, not read again): uint32, parent dynasty ID (House_GetDynastyID returns *(obj+0x24))
     constexpr size_t NAME                = 0x248;  // HIGH: std::string, house name ("Ivaring"). House_GetName (image 0x05eba4d0) is
                                                    //   `return param_1 + 0x248`; the 867 dump reads a string there for 12,576 of 12,576
                                                    //   houses (+0x10: 0 of 12,576). Reader: house_name (dispatch_router.cpp).
@@ -7837,11 +8006,11 @@ namespace subject_contract {
     // Level values: 0=None/default, 1=Low, 2=Normal, 3=High, 4=Extortionate (varies by type)
     constexpr size_t OBL_LEVELS_PTR      = 0x68;   // HIGH: uint8*, ptr to array of obligation level values
     constexpr size_t OBL_LEVELS_CAPACITY = 0x70;   // HIGH: int32, array capacity
-    constexpr size_t OBL_LEVELS_COUNT    = 0x74;   // HIGH: int32, number of obligation levels (= OBL_TYPES_COUNT)
+    constexpr size_t OBL_LEVELS_COUNT    = 0x74;  // MEDIUM (cited, not read again): int32, number of obligation levels (= OBL_TYPES_COUNT)
     constexpr size_t OBL_LEVELS_ALLOC    = 0x78;   // HIGH: ptr, allocator for levels array
 
     // --- Other serialized fields (partially identified) ---
-    constexpr size_t UNKNOWN_INT_A0      = 0xA0;   // MEDIUM: int32, default -1 (serializer tag 0x311f)
+    constexpr size_t ALLEGIANCE          = 0xA0;  // MEDIUM (cited, not read again): int32, default -1 (serializer tag 0x311f, save key `allegiance`); a title created at a death counts only the counties of vassals at -1
     constexpr size_t UNKNOWN_COMPOUND_A4 = 0xA4;   // MEDIUM: 8 bytes, serialized compound (tag 0x6b5)
     constexpr size_t UNKNOWN_COMPOUND_AC = 0xAC;   // MEDIUM: 8 bytes, serialized compound (tag 0x3b04)
     constexpr size_t UNKNOWN_INT_B4      = 0xB4;   // MEDIUM: int32 (serializer tag 0x285f)
@@ -7865,7 +8034,7 @@ namespace subject_contract_type {
     constexpr size_t DB_INDEX            = 0x08;   // HIGH: uint32, index in type database
     constexpr size_t KEY_HASH            = 0x0C;   // HIGH: uint32, hash of key name string
     // Key name is a std::string (libstdc++ SSO layout):
-    constexpr size_t KEY_NAME_PTR        = 0x10;   // HIGH: char*, _M_p — pointer to string data
+    constexpr size_t KEY_NAME_PTR        = 0x10;  // MEDIUM (cited, not read again): char*, _M_p — pointer to string data
     constexpr size_t KEY_NAME_LENGTH     = 0x18;   // HIGH: size_t, string length
     constexpr size_t KEY_NAME_CAPACITY   = 0x20;   // HIGH: size_t, string capacity
 }
@@ -7918,7 +8087,7 @@ namespace event_weight {
     //   mgr+0x340/0x348/0x350: default-handler / sibling-set / final-stage
     //                           (mirrors per-descriptor +0x340/+0x348/+0x350)
     constexpr size_t ON_ACTION_MGR_TABLE_PTR_OFFSET   = 0x38; // HIGH
-    constexpr size_t ON_ACTION_MGR_TABLE_COUNT_OFFSET = 0x40; // HIGH: u32
+    constexpr size_t ON_ACTION_MGR_TABLE_COUNT_OFFSET = 0x44; // MEDIUM: u32, by the array rule (+0x40 is the capacity; both 198)
 
     // On-action descriptor (entry at *(table[id])); heap-allocated, vtable-bearing.
     // Verified via core-dump probe of table[0x55] = "on_war_started".
@@ -8509,7 +8678,7 @@ namespace scope_ctx {
 // CScopeObject — 0x168-byte typed game-object wrapper (built by AI_SCOPE_FROM_CHAR
 // and the per-type sibling constructors)
 namespace scope_object {
-    constexpr size_t SIZE                  = 0x168; // HIGH: total stack footprint per AI_SCOPE_FROM_CHAR init
+    constexpr size_t SIZE                  = 0x168; // MEDIUM (cited, not read again): total stack footprint per AI_SCOPE_FROM_CHAR init
     constexpr size_t SCOPE_TYPE            = 0x00;  // HIGH: uint16 (4 = character)
     constexpr size_t VALUE_PACKED_REF      = 0x10;  // HIGH: uint32 packed game-object ref
     constexpr size_t INITIALIZED_BOOL      = 0x166; // MEDIUM: byte, 0 at init
@@ -8525,13 +8694,13 @@ namespace scope_ctx_fns {
     // Build CScopeObject from packed character ref (cross-ref of existing AI_SCOPE_FROM_CHAR entry).
     constexpr uintptr_t AI_SCOPE_FROM_CHAR_REF = 0x05ab3d60;  // HIGH (alias of existing AI_SCOPE_FROM_CHAR)
     // Set scope_object's 2-byte type tag.
-    constexpr uintptr_t SCOPE_OBJ_SET_TYPE = 0x0748ae90;  // HIGH: FUN_0758ae90 (Ghidra)
+    constexpr uintptr_t SCOPE_OBJ_SET_TYPE = 0x0748ae90;  // MEDIUM (cited, not read again): FUN_0758ae90 (Ghidra)
     // Set scope_object's packed-ref value.
-    constexpr uintptr_t SCOPE_OBJ_SET_VAL  = 0x0748aef0;  // HIGH: FUN_0758aef0 (Ghidra)
+    constexpr uintptr_t SCOPE_OBJ_SET_VAL  = 0x0748aef0;  // MEDIUM (cited, not read again): FUN_0758aef0 (Ghidra)
     // Initialise the saved-event-targets / scope-frame container (~0x3D0 bytes).
     constexpr uintptr_t SAVED_TARGETS_INIT = 0x0744fe70;  // HIGH: FUN_0754fe70 (Ghidra)
     // Sub-destructor for the two intrusive vectors of a CScopeObject.
-    constexpr uintptr_t SCOPE_OBJ_SUB_DTOR = 0x037df310;  // HIGH: FUN_038df310 (Ghidra)
+    constexpr uintptr_t SCOPE_OBJ_SUB_DTOR = 0x037df310;  // MEDIUM (cited, not read again): FUN_038df310 (Ghidra)
     // TLS-managed scope-frame stack — push at Execute entry, pop at Execute exit.
     constexpr uintptr_t SCOPE_FRAME_PUSH   = 0x074c10e0;  // HIGH: FUN_075c10e0 (Ghidra)
     constexpr uintptr_t SCOPE_FRAME_POP    = 0x074c1310;  // HIGH: FUN_075c1310 (Ghidra)
@@ -8648,6 +8817,9 @@ namespace link_class {
 //   creation date (+0x30) / end date (+0x38) = game-date int (24 ticks/day since
 //     epoch DATE_EPOCH=43800000; (val-43800000)/24/365.25 = year AD)
 // ═══════════════════════════════════════════════════════════════════════════
+// WRONG AS A WHOLE, no code reads it: the database the "live" block names (0x0bed7700) and the list at title_realm+0x218
+// hold CSubjectContract by type name (10,595 ids of three dumps). The CCharacterMemory database is at 0x0c007880
+// (116,938 objects in one dump); its objects' layout is not settled.
 namespace char_memory {
     // SCHEMA-CORE: CCharacterMemory object (pooled, stride 0x58). vtable img 0xbca6ca0.
     constexpr size_t CORE_VTABLE         = 0x00;  // HIGH: ptr, CCharacterMemory vptr (img 0xbca6ca0)
@@ -8762,8 +8934,8 @@ namespace char_memory {
 
 // CScopeValue type-tag registry (consolidated).
 namespace scope_value_type {
-    constexpr uint16_t UNSET     = 0;  // HIGH: returned on resolution failure
+    constexpr uint16_t UNSET     = 0;  // MEDIUM (cited, not read again): returned on resolution failure
     constexpr uint16_t BOOL      = 2;  // HIGH: re_scope_system.md sec.1
     constexpr uint16_t CHARACTER = 4;  // HIGH: cross-confirmed by CCharacterLink::Resolve
-    constexpr uint16_t TITLE     = 5;  // HIGH: pinned by CTitleLink::Resolve - closes an open hypothesis
+    constexpr uint16_t TITLE     = 5;  // MEDIUM (cited, not read again): pinned by CTitleLink::Resolve - closes an open hypothesis
 }

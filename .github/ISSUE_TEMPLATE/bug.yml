@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Supported setup only: CK3 1.18.3.1, Linux native, Steam. For a new game
+        Supported setup only: CK3 1.21.2 from Steam, Linux native or Windows. For a new game
         patch, or if the bridge log says it refused your build, use "New game
         version". Security problems: use a private advisory.
   - type: textarea
@@ -19,15 +19,15 @@ body:
     id: doctor
     attributes:
       label: ck3agent doctor
-      description: Full output.
+      description: "Full output. On Windows: `%LOCALAPPDATA%\\ck3agent\\venv\\Scripts\\ck3agent.exe doctor`."
       render: text
     validations:
       required: true
   - type: input
     id: distro
     attributes:
-      label: Distro and version
-      placeholder: Fedora 44, Ubuntu 24.04
+      label: System and version
+      placeholder: Fedora 44, Ubuntu 24.04, Windows 11
     validations:
       required: true
   - type: dropdown
@@ -37,6 +37,7 @@ body:
       options:
         - ck3agent launch
         - Steam launch option (LD_PRELOAD)
+        - Windows, from Steam (msacm32.dll)
         - Other (explain below)
     validations:
       required: true

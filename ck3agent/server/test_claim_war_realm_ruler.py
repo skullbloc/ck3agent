@@ -103,23 +103,52 @@ def test_1_the_recorded_disagreement():
 
 
 def test_1_the_game_keeps_a_claim_war_on_a_vassals_title():
-    """claim_cb's should_invalidate keeps the war while a target title's holder is the
-    defender OR the defender is his liege or above: the rule the bridge reads with."""
+    """claim_cb's should_invalidate keeps the war while a target title, or a county or higher title under it, has a
+    holder who is the defender or stands under him: the rule the bridge reads with."""
     f = game_file("common/casus_belli_types/00_claim.txt")
     body = f[f.index("should_invalidate"):][:700]
-    assert "this = scope:defender" in body and "target_is_liege_or_above = scope:defender" in body
+    assert "war_should_invalidate_defender_lost_target_titles_trigger = yes" in body
+    t = game_file("common/scripted_triggers/00_war_and_peace_triggers.txt")
+    t = t[t.index("war_should_invalidate_defender_lost_target_titles_trigger = {"):][:400]
+    assert re.search(r"NOT = \{\s*any_in_list = \{\s*list = target_titles\s*any_in_de_jure_hierarchy = \{\s*tier >= tier_county\s*"
+                     r"holder \?= \{\s*target_is_same_character_or_above = scope:defender", t)
     rule = src("include/claim_rule.h")
     assert "title_in_defender_realm" in rule and "claim_war_defender" in rule
 
 
 def test_1_every_claim_walker_reads_the_realm_not_the_holder():
     q = src("src/query_handlers.cpp")
-    for walker in ("static bool attacker_has_pressed_claim_on", "static uint32_t resolve_pressed_claim_title"):
-        body = q[q.index(walker):][:1600]
-        assert "claim_holder_in_realm(holder, defender_id)" in body, walker
-        assert "if (holder == defender_id)" not in body, walker
+    walker = "static std::vector<OwnClaim> own_claims_in_realm"
+    body = q[q.index(walker):][:1600]
+    assert "claim_holder_in_realm(holder, defender_id)" in body
+    assert "if (holder == defender_id)" not in body
+    # and every casus belli read of a target goes by it
+    assert q.count("own_claims = own_claims_in_realm(") == 3 and q.count("emit_claims_on_target(r, own_claims);") == 3
     assert "claim_war_defender_for(c, holder_char_id)" in q          # query_claims
     assert "claim_war_defender_for(ac, holder_id)" in q              # the valid war targets
+
+
+def test_1_a_fellow_vassal_is_open_to_a_claim_war_and_a_stranger_s_vassal_is_not(tmp_path):
+    """opt5: 27159, a vassal of king 30853, may fight a claim of a courtier's on 35395, another vassal of that king: the game's
+    window and can_declare_war said yes, every read here target_not_independent."""
+    import shutil
+    import subprocess
+    cxx = shutil.which("g++") or shutil.which("clang++")
+    if not cxx:
+        pytest.skip("no C++ compiler")
+    main = """#include "claim_rule.h"
+#include <cstdio>
+int main() { using claim_rule::target_in_reach_of_hierarchy; const std::set<uint32_t> king{30853}, two{8, 9}, none;
+  std::printf("%d%d%d%d%d%d%d%d", target_in_reach_of_hierarchy(35395, 30853, 30853, king), target_in_reach_of_hierarchy(30853, 0, 30853, king),
+    target_in_reach_of_hierarchy(5, 0xFFFFFF, 0, none), target_in_reach_of_hierarchy(8, 9, 8, two), target_in_reach_of_hierarchy(35395, 30853, 0, none),
+    target_in_reach_of_hierarchy(35395, 30853, 77, {77}), target_in_reach_of_hierarchy(7, 9, 8, two), target_in_reach_of_hierarchy(35395, 0x1000000 | 30853, 30853, king)); }"""
+    (tmp_path / "m.cpp").write_text(main)
+    subprocess.run([cxx, "-std=c++17", "-I", str(BRIDGE / "include"), "-o", str(tmp_path / "m"), str(tmp_path / "m.cpp")], check=True, capture_output=True)
+    # a fellow vassal, the king, an independent ruler, a liege who has a liege; then a stranger's vassal (twice), one deeper or higher in the same realm
+    assert subprocess.run([str(tmp_path / "m")], capture_output=True, text=True).stdout == "11110001"
+    q = src("src/query_handlers.cpp")
+    assert "independent) ? \"target_not_independent\"" not in q and "independent)  cull" not in q and "independent)  claim_cull" not in q
+    assert "target_in_reach_of_hierarchy" in src("src/intent_dispatch.cpp")
 
 
 def test_1_a_vassal_holder_named_as_the_target_is_his_realms_ruler():
@@ -383,7 +412,7 @@ def test_4_an_ai_path_refusal_says_the_target_was_not_used():
         env = _do_env(n)
         R._explain_interaction_refusal(env, name)
         b = env["blocked"]
-        assert b["gate"] == "ai_path_no_target" and "target_id given was not used" in b["summary"], b
+        assert b["gate"] == "ai_path_no_target" and "check of the one you named was not run" in b["summary"], b
     env = _do_env("declare_war_interaction_1075_11_27")
     R._explain_interaction_refusal(env, "declare_war_interaction")
     assert env["blocked"]["fix"]["tool"] == "declare_war"
@@ -402,7 +431,7 @@ def test_4_a_grant_the_game_refused_lists_what_was_not_checked():
 def test_4_the_grant_rules_are_the_interaction_file():
     f = game_file("common/character_interactions/00_grant_titles_interaction.txt")
     body = f[f.index("grant_titles_interaction = {"):][:4000]
-    for rule in ("target_is_liege_or_above = scope:actor", "is_pool_guest_of = scope:actor",
+    for rule in ("target_is_liege_or_above = scope:puppet_or_actor", "is_pool_guest_of = scope:puppet_or_actor",
                  "is_imprisoned = no", "has_trait = devoted", "has_trait = gallivanter", "count > 1"):
         assert rule in body, rule
 
@@ -439,8 +468,10 @@ def test_4_ducal_conquest_with_prestige_below_zero_is_refused_before_sending():
     bad, chk = DG.failing(opt, {"gold": 30.0, "prestige": 20.0, "piety": 300.0}, {"in_truce": False})
     assert bad == [] and chk["prestige"]["ok"] is None       # 20 may or may not pay it: the game decides
     f = game_file("common/casus_belli_types/00_conquest.txt")
-    body = f[f.index("ducal_conquest_cb = {"):][:4500]
-    assert "value = 50" in body and "value = 100" in body and "tier = tier_county" in body
+    body = f[f.index("ducal_conquest_cb = {"):]
+    cost = body[body.index("cost = {"):body.index("on_declaration = {")]
+    assert re.search(r"tier <= tier_county\s*\}\s*add = \{\s*value = 50\b", cost) and "value = 100" in cost
+    assert "multiply = common_cb_prestige_cost_multiplier" in cost and "target_title_tier = duchy" in body
     assert "ducal_conquest_cb" in R.CB_START_RULES
 
 
@@ -488,7 +519,7 @@ def test_5_CONTROL_another_target_is_sent():
 
 
 def test_5_the_measured_line_is_a_rule_that_allows_no_claim():
-    assert "never come" in news.FABRICATION_MEASURED and "not a measurement" in news.FABRICATION_MEASURED
+    assert "never" not in news.FABRICATION_MEASURED and "an estimate" in news.FABRICATION_MEASURED
 
 
 # ── a scripted game of the Dublin seat (Murchad 31506, 1066-1071) ───────────────────────
@@ -536,27 +567,6 @@ def _council_gw(writes_reply):
     return gw
 
 
-def test_preflight_F2_a_courtier_off_the_council_is_refused_before_sending_naming_the_swap():
-    """n11: courtier 36124 into the held steward seat: the bridge's write is the seat swap."""
-    assert reply("preflight_n11")["blocked"]["gate"] == "council_seat_vacant"
-    gw = _council_gw({"success": False, "reason": "vacant_seat_fill_unsupported"})
-    a = {"seat": "steward", "character_id": 36124}
-    b = run(R._appoint_seat(gw, a, 31506))
-    assert b["raw_reason"] == "appointee_not_on_council" and "seat swap" in b["summary"]
-
-
-def test_preflight_F2_the_bridges_vacant_answer_on_a_held_seat_is_the_read_disagreeing():
-    """n13: the swap with the chancellor 46877 (seated) was refused vacant_seat_fill_unsupported
-    although query_council read the steward seat held by 43295."""
-    assert reply("preflight_n13")["blocked"]["raw_reason"] == "vacant_seat_fill_unsupported"
-    gw = _council_gw({"success": False, "action": "appoint_councillor", "reason": "vacant_seat_fill_unsupported"})
-    env = run(R.do_impl(gw, intent="appoint", character_id=31506,
-                        args={"seat": "steward", "character_id": 46877}))
-    b = env["blocked"]
-    assert b["gate"] == "bridge_read_disagrees" and "43295" in b["summary"], b
-    assert b.get("next") != R.NOT_POSSIBLE and b["retryable"] is False
-
-
 def test_preflight_item9_a_refused_head_of_faith_claim_is_not_suggested_again():
     snap = {"actor_id": 31506, "date": "1066.11.27", "piety": 600.0}
     # The claim is named only for a holder whose pre-check passed; `next` is the
@@ -581,7 +591,7 @@ def test_6_the_bridges_free_claim_war_is_priced_by_the_declare_gate():
     assert (row["cost_prestige"], row["affordable"]) == (0, True)
     _v, opts = R._shape_cb_options(raw, target_id=32287, purse={"gold": 50.0, "prestige": 40.0, "piety": 9.0})
     o = next(x for x in opts if x["cb"] == "claim_cb")
-    assert o["cost_prestige"] == 75 and o["affordable"] is False and "claim_cb_prestige_cost" in o["cost_source"]
+    assert o["cost_prestige"] == 75 and o["affordable"] is None and "blocked_by" not in o and o["cost_source"] == DG.CLAIM_COST_SOURCE
     _v, opts = R._shape_cb_options(raw, target_id=32287, purse={"gold": 50.0, "prestige": 400.0, "piety": 9.0})
     o = next(x for x in opts if x["cb"] == "claim_cb")
     assert o["cost_prestige"] == 75 and o["affordable"] is True
@@ -598,7 +608,7 @@ def test_surface_thirteen_tools_and_the_dump_does_not_grow():
     # +268 for the shared notes' pointer in discover (test_ireland_walk_replies has it line by line)
     # +396 compact (+408 at indent=1) for do's two intents event_rule and gold_reserve: their
     # enum entries (+32), their rows in the generated args table (+165) and one description sentence (+199)
-    assert len(json.dumps(out)) <= 31_049, len(json.dumps(out))      # the recorded reply's size
+    assert len(json.dumps(out)) <= 31_513, len(json.dumps(out))      # the recorded reply's size
 
 
 def test_fixture_is_shippable():

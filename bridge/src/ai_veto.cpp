@@ -45,6 +45,7 @@
 #include "win_anchor_refusal.h"   // Veto kinds with no Windows anchor refuse by name
 
 #include <atomic>
+#include <cinttypes>
 #include <csetjmp>
 #if !defined(_WIN32)
 #include <dlfcn.h>
@@ -98,7 +99,14 @@ std::atomic<uintptr_t> g_declare_war_itype{0};  // ... of declare_war_interactio
 std::atomic<uintptr_t> g_laamp_hire_itype{0};   // ... of hire_laamp_mercenaries_interaction (a mercenary hire)
 std::atomic<uint64_t> g_faction_itypes[av::kFactionInteractionCount] = {};   // the faction kind: av::kFactionInteractionKeys
 std::atomic<uint64_t> g_call_in_itypes[av::kCallInCount] = {};              // Av::kCallInKeys (calls TO a ruler)
+std::atomic<uint64_t> g_scheme_itypes[av::kSchemeInteractionCount] = {};     // av::kSchemeInteractionKeys
+std::atomic<int> g_scheme_resolved{-1};         // how many of them this game has; -1 = not looked yet
+std::atomic<uint64_t> g_revoke_itypes[av::kRevokeInteractionCount] = {};     // av::kRevokeInteractionKeys
+std::atomic<uint64_t> g_prisoner_itypes[av::kPrisonerInteractionCount] = {}; // av::kPrisonerInteractionKeys
 uintptr_t g_vt_join_faction = 0;                // the faction kind: CJoinFactionCommand (the create command is g_vt[kFaction])
+#ifdef CK3_TARGET_1_21_2
+uintptr_t g_vt_trade_route = 0;                 // CCreateTradeRouteCommand, new there: no veto kind, its ruler at +0x24
+#endif
 uintptr_t g_self_lo = 0, g_self_hi = 0;         // libck3_bridge.so's mapping (the return-address test)
 std::atomic<uint64_t> g_origin_disagree{0};     // posts where the return address and the marker disagree
 std::atomic<uint64_t> g_bridge_posts_seen{0};   // flags-7 posts of a watched kind that were the bridge's
@@ -219,6 +227,12 @@ bool ai_veto_on_dispatch(void** cmd_pp, uint32_t flags, uintptr_t ra) {
                 for (int i = 0; i < av::kFactionInteractionCount; ++i) fi[i] = g_faction_itypes[i].load(std::memory_order_acquire);
                 if (av::faction_interaction(itype, fi, av::kFactionInteractionCount)) what = static_cast<int>(av::What::kFaction);
             }
+            for (int i = 0; what == av::kNone && i < av::kSchemeInteractionCount; ++i)   // his AI starting a scheme
+                if (itype && g_scheme_itypes[i].load(std::memory_order_acquire) == itype) what = static_cast<int>(av::What::kScheme);
+            for (int i = 0; what == av::kNone && i < av::kRevokeInteractionCount; ++i)   // his AI taking a title back
+                if (itype && g_revoke_itypes[i].load(std::memory_order_acquire) == itype) what = static_cast<int>(av::What::kRevokeTitle);
+            for (int i = 0; what == av::kNone && i < av::kPrisonerInteractionCount; ++i)   // his AI and a prisoner of his
+                if (itype && g_prisoner_itypes[i].load(std::memory_order_acquire) == itype) what = static_cast<int>(av::What::kPrisoner);
         }
     } else if (g_vt_add_maa && vt == g_vt_add_maa) {
         // More men of an existing regiment: the command names the regiment, its owner is the ruler
@@ -234,7 +248,12 @@ bool ai_veto_on_dispatch(void** cmd_pp, uint32_t flags, uintptr_t ra) {
         if (what == av::kNone) {
             // A class no veto kind classifies: counted by its vtable for a watched ruler, never dropped
             uint32_t w = 0;
-            if (vload(cmd + av::kCmdRulerOffset, &w)) {
+#ifdef CK3_TARGET_1_21_2
+            const size_t at = vt == g_vt_trade_route ? ::funcs::CREATE_TRADE_ROUTE_CMD_ACTOR : av::kCmdRulerOffset;
+#else
+            const size_t at = av::kCmdRulerOffset;
+#endif
+            if (vload(cmd + at, &w)) {
                 const uint32_t r24 = av::unclassified_ruler(w, w != 0xFFFFFFFFu && g_table.find(w & 0xFFFFFF) >= 0);
                 if (r24)
                     g_unclassified.add(vt >= g_base_addr ? vt - g_base_addr : vt, r24, hook_date(),
@@ -354,7 +373,7 @@ bool ai_veto_on_dispatch(void** cmd_pp, uint32_t flags, uintptr_t ra) {
         break;
     case av::What::kConstruction:                                          // holding/province, building type
         vload(cmd + 0x24, &r.object_id);
-        vload(cmd + 0x2c, &r.object_extra);
+        vload(cmd + av::kConstructionTypeOffset, &r.object_extra);
         break;
     case av::What::kAllyCall: {                                            // the ally, the war
         vload(cmd + ck3::send_interaction_cmd::RECIPIENT, &r.object_id);
@@ -389,6 +408,12 @@ bool ai_veto_on_dispatch(void** cmd_pp, uint32_t flags, uintptr_t ra) {
                 r.object_ptr = tgt;
             }
         }
+        break;
+    case av::What::kRevokeTitle:                                           // the interaction's type; whose title
+    case av::What::kPrisoner:                                              // the interaction's type; whom it is done to
+    case av::What::kScheme:                                                // the interaction's type; whom he schemes on
+        r.object_ptr = itype;
+        vload(cmd + ck3::send_interaction_cmd::RECIPIENT, &r.object_id);
         break;
     case av::What::kDecision:                                              // the CDecisionType*, its key
     case av::What::kActivity:                                              // The CActivityType*, its key
@@ -450,7 +475,12 @@ void init_ai_veto() {
     // The same on Windows; every vtable below is an RTTI-anchored primary vtable there
     // (ck3_offsets_win.h, the command classes after CREATE_TITLE_DISPATCH_SITE)
     g_vt[static_cast<int>(av::What::kCreateTitle)] = g_base_addr + ck3::funcs::CREATE_TITLE_CMD_VTABLE;
+#ifdef CK3_TARGET_1_21_2   // CAddLawCommand is gone: the AI's Laws pass posts CChangeLawCommand
+    g_vt[static_cast<int>(av::What::kLaw)] = g_base_addr + ::funcs::CHANGE_LAW_CMD_VTABLE;
+    g_vt_trade_route = g_base_addr + ::funcs::CREATE_TRADE_ROUTE_CMD_VTABLE;
+#else
     g_vt[static_cast<int>(av::What::kLaw)] = g_base_addr + ck3::funcs::ADD_LAW_CMD_VTABLE;
+#endif
     g_vt[static_cast<int>(av::What::kMercenary)] = g_base_addr + ck3::globals::HIRE_MERC_CMD_VTABLE_PRIMARY;
     g_vt[static_cast<int>(av::What::kConstruction)] = g_base_addr + ck3::funcs::ADD_CONSTRUCTION_CMD_VTABLE;
     g_vt[static_cast<int>(av::What::kPerk)] = g_base_addr + ck3::add_lifestyle_perk_cmd::VTABLE;
@@ -471,7 +501,7 @@ void init_ai_veto() {
     g_vt_interaction = g_base_addr + ck3::funcs::SEND_INTERACTION_CMD_VTABLE;
     // this .so's mapping: the return-address test's "bridge" range
 #if defined(_WIN32)
-    // version.dll's image: its base (the module handle of an address inside it)
+    // this library's image: its base (the module handle of an address inside it)
     // and SizeOfImage from its own PE header
     {
         HMODULE self = nullptr;
@@ -586,9 +616,9 @@ void price_record(av::Record* r) {
                 av::copy_text(r->key, sizeof(r->key), k.c_str());
             }
             const uint32_t house = safe_read<uint32_t>(ch + ck3::character::HOUSE_ID_DIRECT);
-            const uintptr_t hobj = (house && house != 0xFFFFFFFFu) ? ad_db_lookup(ck3::globals::HOUSE_DB, house & 0xFFFFFF) : 0;
-            const uint32_t did = (hobj && is_mapped(hobj)) ? safe_read<uint32_t>(hobj + ::dynasty_house_obj::DYNASTY_ID) : 0;
-            const uintptr_t dyn = (did && did != 0xFFFFFFFFu) ? ad_db_lookup(ck3::globals::DYNASTY_DB, did & 0xFFFFFF) : 0;
+            const uintptr_t hobj = house != 0xFFFFFFFFu ? ad_db_lookup(ck3::globals::HOUSE_DB, house & 0xFFFFFF) : 0;
+            const uint32_t did = (hobj && is_mapped(hobj)) ? safe_read<uint32_t>(hobj + ::dynasty_house_obj::DYNASTY_ID) : 0xFFFFFFFFu;
+            const uintptr_t dyn = did != 0xFFFFFFFFu ? ad_db_lookup(ck3::globals::DYNASTY_DB, did & 0xFFFFFF) : 0;
             if (!dyn || !is_mapped(dyn) || safe_read<uint32_t>(dyn + ::dynasty_obj::ID) != did) {
                 r->priced = 2; av::copy_text(r->why, sizeof(r->why), "dynasty_unread"); return;
             }
@@ -606,6 +636,20 @@ void price_record(av::Record* r) {
             r->priced = 1;
             return;
         }
+        if (r->what == static_cast<int8_t>(av::What::kScheme) || r->what == static_cast<int8_t>(av::What::kRevokeTitle) ||
+            r->what == static_cast<int8_t>(av::What::kPrisoner)) {
+            // The interaction's key; what it costs is not read here
+            const uintptr_t it = static_cast<uintptr_t>(r->object_ptr);
+            if (it && is_mapped(it)) {
+                std::string k = ad_read_std_string(it + ck3::db_object::NAME_KEY);
+                av::copy_text(r->key, sizeof(r->key), k.c_str());
+            }
+            r->priced = 2;
+            av::copy_text(r->why, sizeof(r->why), r->what == static_cast<int8_t>(av::What::kScheme)     ? "scheme_price_not_read"
+                                                   : r->what == static_cast<int8_t>(av::What::kPrisoner) ? "prisoner_price_not_read"
+                                                                                                         : "revoke_price_not_read");
+            return;
+        }
         if (r->what == static_cast<int8_t>(av::What::kFaction)) {
             // The key of what was posted: the interaction's, the faction's type (a join), or the type
             // at its index in the faction type DB (a create, CFactionType+0x08 = the index); no price (none is paid)
@@ -614,7 +658,7 @@ void price_record(av::Record* r) {
                 key_obj = static_cast<uintptr_t>(r->object_ptr);
             } else if (r->object_extra == av::kFactionJoin) {
                 const uintptr_t f = ad_db_lookup(ck3::globals::FACTION_DB, r->object_id);
-                if (f && is_mapped(f) && f != g_base_addr + ck3::faction_write::NULL_FACTION_SENTINEL)
+                if (f && is_mapped(f) && f != null_faction())
                     key_obj = safe_read<uintptr_t>(f + ck3::faction_v2::TYPE_PTR);
             } else {
                 const uintptr_t db = safe_read<uintptr_t>(g_base_addr + ck3::globals::FACTION_TYPE_DB_V2);
@@ -622,7 +666,7 @@ void price_record(av::Record* r) {
                 const uint32_t cnt = db ? safe_read<uint32_t>(db + ck3::game_db::LIVE_COUNT) : 0;
                 const uintptr_t t = (arr && r->object_id < cnt && cnt <= 256)
                                         ? safe_read<uintptr_t>(arr + static_cast<uintptr_t>(r->object_id) * 8) : 0;
-                if (t && is_mapped(t) && safe_read<uint32_t>(t + 8) == r->object_id) key_obj = t;
+                if (t && is_mapped(t) && safe_read<uint32_t>(t + ck3::db_object::NAME_KEY - 8) == r->object_id) key_obj = t;
             }
             if (key_obj && is_mapped(key_obj)) {
                 std::string k = ad_read_std_string(key_obj + ck3::db_object::NAME_KEY);
@@ -785,12 +829,12 @@ uintptr_t resolve_call_ally_itype() {
     const uintptr_t c = reinterpret_cast<uintptr_t>(p);
     if (!c || !is_mapped(c)) return 0;
     if (ad_read_std_string(c + ck3::db_object::NAME_KEY) != "call_ally_interaction") {
-        ADLOG("ai_veto: call_ally_interaction resolved to 0x%lx but its key does not read back; not used\n",
-              (unsigned long)c);
+        ADLOG("ai_veto: call_ally_interaction resolved to 0x%" PRIxPTR " but its key does not read back; not used\n",
+              (uintptr_t)c);
         return 0;
     }
     g_call_ally_itype.store(c, std::memory_order_release);
-    ADLOG("ai_veto: call_ally_interaction type at 0x%lx (key read back)\n", (unsigned long)c);
+    ADLOG("ai_veto: call_ally_interaction type at 0x%" PRIxPTR " (key read back)\n", (uintptr_t)c);
     return c;
 }
 
@@ -802,12 +846,12 @@ uintptr_t resolve_vassal_offer_itype() {
     const uintptr_t c = reinterpret_cast<uintptr_t>(p);
     if (!c || !is_mapped(c)) return 0;
     if (ad_read_std_string(c + ck3::db_object::NAME_KEY) != "offer_vassalization_interaction") {
-        ADLOG("ai_veto: offer_vassalization_interaction resolved to 0x%lx but its key does not read back; not used\n",
-              (unsigned long)c);
+        ADLOG("ai_veto: offer_vassalization_interaction resolved to 0x%" PRIxPTR " but its key does not read back; not used\n",
+              (uintptr_t)c);
         return 0;
     }
     g_vassal_offer_itype.store(c, std::memory_order_release);
-    ADLOG("ai_veto: offer_vassalization_interaction type at 0x%lx (key read back)\n", (unsigned long)c);
+    ADLOG("ai_veto: offer_vassalization_interaction type at 0x%" PRIxPTR " (key read back)\n", (uintptr_t)c);
     return c;
 }
 
@@ -821,12 +865,12 @@ uintptr_t resolve_declare_war_itype() {
     const uintptr_t c = reinterpret_cast<uintptr_t>(p);
     if (!c || !is_mapped(c)) return 0;
     if (ad_read_std_string(c + ck3::db_object::NAME_KEY) != "declare_war_interaction") {
-        ADLOG("ai_veto: declare_war_interaction resolved to 0x%lx but its key does not read back; not used\n",
-              (unsigned long)c);
+        ADLOG("ai_veto: declare_war_interaction resolved to 0x%" PRIxPTR " but its key does not read back; not used\n",
+              (uintptr_t)c);
         return 0;
     }
     g_declare_war_itype.store(c, std::memory_order_release);
-    ADLOG("ai_veto: declare_war_interaction type at 0x%lx (key read back)\n", (unsigned long)c);
+    ADLOG("ai_veto: declare_war_interaction type at 0x%" PRIxPTR " (key read back)\n", (uintptr_t)c);
     return c;
 }
 
@@ -839,12 +883,12 @@ uintptr_t resolve_laamp_hire_itype() {
     const uintptr_t c = reinterpret_cast<uintptr_t>(p);
     if (!c || !is_mapped(c)) return 0;
     if (ad_read_std_string(c + ck3::db_object::NAME_KEY) != "hire_laamp_mercenaries_interaction") {
-        ADLOG("ai_veto: hire_laamp_mercenaries_interaction resolved to 0x%lx but its key does not read back; not "
-              "used\n", (unsigned long)c);
+        ADLOG("ai_veto: hire_laamp_mercenaries_interaction resolved to 0x%" PRIxPTR " but its key does not read back; not "
+              "used\n", (uintptr_t)c);
         return 0;
     }
     g_laamp_hire_itype.store(c, std::memory_order_release);
-    ADLOG("ai_veto: hire_laamp_mercenaries_interaction type at 0x%lx (key read back)\n", (unsigned long)c);
+    ADLOG("ai_veto: hire_laamp_mercenaries_interaction type at 0x%" PRIxPTR " (key read back)\n", (uintptr_t)c);
     return c;
 }
 
@@ -857,7 +901,7 @@ void resolve_faction_itypes() {
         const uintptr_t c = reinterpret_cast<uintptr_t>(lookup_interaction(key));
         if (!c || !is_mapped(c) || ad_read_std_string(c + ck3::db_object::NAME_KEY) != key) continue;
         g_faction_itypes[i].store(c, std::memory_order_release);
-        ADLOG("ai_veto: %s type at 0x%lx (key read back)\n", key, (unsigned long)c);
+        ADLOG("ai_veto: %s type at 0x%" PRIxPTR " (key read back)\n", key, (uintptr_t)c);
     }
 }
 
@@ -870,7 +914,47 @@ void resolve_call_in_itypes() {
         const uintptr_t c = reinterpret_cast<uintptr_t>(lookup_interaction(key));
         if (!c || !is_mapped(c) || ad_read_std_string(c + ck3::db_object::NAME_KEY) != key) continue;
         g_call_in_itypes[i].store(c, std::memory_order_release);
-        ADLOG("ai_veto: %s type at 0x%lx (key read back; call_in)\n", key, (unsigned long)c);
+        ADLOG("ai_veto: %s type at 0x%" PRIxPTR " (key read back; call_in)\n", key, (uintptr_t)c);
+    }
+}
+
+// The interactions that start a scheme (av::kSchemeInteractionKeys), checked the same way, in one pass: the database
+// does not change while the game runs, and the keys of the other build are never in it.
+void resolve_scheme_itypes() {
+    if (g_scheme_resolved.load(std::memory_order_acquire) > 0) return;
+    int n = 0;
+    for (int i = 0; i < av::kSchemeInteractionCount; ++i) {
+        const char* key = av::kSchemeInteractionKeys[i];
+        const uintptr_t c = reinterpret_cast<uintptr_t>(lookup_interaction(key));
+        if (!c || !is_mapped(c) || ad_read_std_string(c + ck3::db_object::NAME_KEY) != key) continue;
+        g_scheme_itypes[i].store(c, std::memory_order_release);
+        ++n;
+    }
+    g_scheme_resolved.store(n, std::memory_order_release);
+    ADLOG("ai_veto: %d of %d interactions that start a scheme found\n", n, av::kSchemeInteractionCount);
+}
+
+// The interactions that take a title back (av::kRevokeInteractionKeys), checked the same way.
+void resolve_revoke_itypes() {
+    for (int i = 0; i < av::kRevokeInteractionCount; ++i) {
+        if (g_revoke_itypes[i].load(std::memory_order_acquire)) continue;
+        const char* key = av::kRevokeInteractionKeys[i];
+        const uintptr_t c = reinterpret_cast<uintptr_t>(lookup_interaction(key));
+        if (!c || !is_mapped(c) || ad_read_std_string(c + ck3::db_object::NAME_KEY) != key) continue;
+        g_revoke_itypes[i].store(c, std::memory_order_release);
+        ADLOG("ai_veto: %s type at 0x%" PRIxPTR " (key read back; revoke_title)\n", key, (uintptr_t)c);
+    }
+}
+
+// What is done with a prisoner (av::kPrisonerInteractionKeys), checked the same way.
+void resolve_prisoner_itypes() {
+    for (int i = 0; i < av::kPrisonerInteractionCount; ++i) {
+        if (g_prisoner_itypes[i].load(std::memory_order_acquire)) continue;
+        const char* key = av::kPrisonerInteractionKeys[i];
+        const uintptr_t c = reinterpret_cast<uintptr_t>(lookup_interaction(key));
+        if (!c || !is_mapped(c) || ad_read_std_string(c + ck3::db_object::NAME_KEY) != key) continue;
+        g_prisoner_itypes[i].store(c, std::memory_order_release);
+        ADLOG("ai_veto: %s type at 0x%" PRIxPTR " (key read back; prisoner)\n", key, (uintptr_t)c);
     }
 }
 
@@ -902,6 +986,9 @@ void ai_veto_daily() {
     resolve_declare_war_itype();
     resolve_faction_itypes();
     resolve_call_in_itypes();
+    resolve_scheme_itypes();
+    resolve_revoke_itypes();
+    resolve_prisoner_itypes();
     // the own-post mark is only ever set around one call on this thread; a crash recovered out
     // of that call skips its destructor (siglongjmp does not unwind): clear a stale mark here
     if (const uintptr_t m = g_own_dispatch_thread.load(std::memory_order_acquire)) {
@@ -938,13 +1025,13 @@ void ai_veto_daily() {
             price_record(&r);
             g_ring.put_priced(r);
             ADLOG("ai_veto: %s %s char=%u object=%u key=%s gold=%.2f prestige=%.2f price_gold=%.2f price_prestige=%.2f "
-                  "price_piety=%.2f price_renown=%.2f priced=%d %s origin=%s from_game=%d agrees=%d site=0x%lx war=%lu\n",
+                  "price_piety=%.2f price_renown=%.2f priced=%d %s origin=%s from_game=%d agrees=%d site=0x%" PRIxPTR " war=%" PRIuPTR "\n",
                   r.dropped ? "DROPPED" : "passed", av::what_name(r.what), r.ruler,
                   r.object_id, r.key, r.gold_fp / 1e5, r.prestige_fp / 1e5, r.cost_gold_fp / 1e5,
                   r.cost_prestige_fp / 1e5, r.cost_piety_fp / 1e5, r.cost_renown_fp / 1e5, r.priced, r.why,
                   av::origin_name(static_cast<av::Origin>(r.origin)), r.origin == 0 ? 1 : 0, r.origin_agrees ? 1 : 0,
-                  (unsigned long)r.site, r.what == static_cast<int8_t>(av::What::kAllyCall) ||
-                  r.what == static_cast<int8_t>(av::What::kCallIn) ? (unsigned long)r.object_ptr : 0UL);
+                  (uintptr_t)r.site, r.what == static_cast<int8_t>(av::What::kAllyCall) ||
+                  r.what == static_cast<int8_t>(av::What::kCallIn) ? (uintptr_t)r.object_ptr : (uintptr_t)0);
         }
         g_priced_through.store(s, std::memory_order_relaxed);
     }
@@ -1057,6 +1144,13 @@ bool do_set_ai_veto(const char* params_json, std::string* out) {
         return veto_fail(out, kAction, "declare_war_interaction_unresolved");
     if (what == static_cast<int>(av::What::kCallIn) && op == "set" && !g_call_in_itypes[0].load(std::memory_order_acquire))
         return veto_fail(out, kAction, "call_in_interactions_unresolved");   // call_ally_interaction at least
+    if (what == static_cast<int>(av::What::kScheme) && op == "set" && g_scheme_resolved.load(std::memory_order_acquire) <= 0)
+        return veto_fail(out, kAction, "scheme_interactions_unresolved");
+    if (what == static_cast<int>(av::What::kRevokeTitle) && op == "set" && !g_revoke_itypes[0].load(std::memory_order_acquire))
+        return veto_fail(out, kAction, "revoke_title_interaction_unresolved");
+    if (what == static_cast<int>(av::What::kPrisoner) && op == "set")        // all of them: both builds have every one
+        for (const auto& it : g_prisoner_itypes)
+            if (!it.load(std::memory_order_acquire)) return veto_fail(out, kAction, "prisoner_interactions_unresolved");
     // The decision veto's keys (set only; a clear forgets them)
     char keys[av::kMaxDecisionKeys][av::kDecisionKeyCap] = {};
     const char* keys_s = json_get_string(params_json, "keys");
@@ -1245,7 +1339,8 @@ bool do_query_ai_veto(const char* params_json, std::string* out) {
             r.key("called_by"); r.value_uint(x.object_id & 0xFFFFFF);
             r.key("war_id"); r.value_uint(static_cast<uint32_t>(x.object_ptr));
         }
-        if (x.what == static_cast<int8_t>(av::What::kWar)) {
+        if (x.what == static_cast<int8_t>(av::What::kWar) || x.what == static_cast<int8_t>(av::What::kScheme) ||
+            x.what == static_cast<int8_t>(av::What::kRevokeTitle) || x.what == static_cast<int8_t>(av::What::kPrisoner)) {
             r.key("target_id"); r.value_uint(x.object_id & 0xFFFFFF);
         }
         if (x.what == static_cast<int8_t>(av::What::kFaction)) {   // the faction kind
@@ -1269,7 +1364,7 @@ bool do_query_ai_veto(const char* params_json, std::string* out) {
         if (!x.origin_agrees) { r.key("origin_agrees"); r.value_bool(false); }
         if (x.site) {
             char site[24];
-            snprintf(site, sizeof site, "0x%lx", static_cast<unsigned long>(x.site));
+            snprintf(site, sizeof site, "0x%" PRIx64, static_cast<uint64_t>(x.site));
             r.key("site"); r.value_string(site);
         }
         if (x.key[0]) { r.key("key"); r.value_string(x.key); }
@@ -1313,7 +1408,7 @@ bool do_query_ai_veto(const char* params_json, std::string* out) {
             event_rules_emit_date(r, "first", ce[i].first_date);
             event_rules_emit_date(r, "last", ce[i].last_date);
             char site[24];
-            snprintf(site, sizeof site, "0x%lx", static_cast<unsigned long>(ce[i].site));
+            snprintf(site, sizeof site, "0x%" PRIx64, static_cast<uint64_t>(ce[i].site));
             r.key("site"); r.value_string(site);
             r.end_object();
         }
@@ -1335,7 +1430,7 @@ bool do_query_ai_veto(const char* params_json, std::string* out) {
             r.begin_object();
             r.key("character_id"); r.value_uint(ue[i].ruler);
             char hex[24];
-            snprintf(hex, sizeof hex, "0x%lx", static_cast<unsigned long>(ue[i].itype));
+            snprintf(hex, sizeof hex, "0x%" PRIx64, static_cast<uint64_t>(ue[i].itype));
             r.key("vtable_rva"); r.value_string(hex);
             std::string cls;
 #if !defined(_WIN32)
@@ -1368,11 +1463,25 @@ bool do_query_ai_veto(const char* params_json, std::string* out) {
             r.key("count"); r.value_uint(ue[i].count);
             event_rules_emit_date(r, "first", ue[i].first_date);
             event_rules_emit_date(r, "last", ue[i].last_date);
-            snprintf(hex, sizeof hex, "0x%lx", static_cast<unsigned long>(ue[i].site));
+            snprintf(hex, sizeof hex, "0x%" PRIx64, static_cast<uint64_t>(ue[i].site));
             r.key("site"); r.value_string(hex);
             r.end_object();
         }
         r.end_array();
+#ifdef CK3_TARGET_1_21_2
+        // What the AI posts there that names no character at the place the census reads: held by no kind, and not
+        // counted above, so it is told here by name.
+        r.key("unheld_and_uncounted"); r.begin_array();
+        for (const char* k : {"CEditTradeRouteCommand", "CDestroyTitleCommand", "CLeaveFactionCommand", "CSetCommanderCommand",
+                              "CSwapCouncilPositionCommand", "CSetRealmCapitalCommand", "CUpgradeHordeRegimentCommand",
+                              "CDestroyMAARegimentCommand", "CReforgeArtifactCommand", "CCreateCharacterForTitleCommand",
+                              "CBuildDomicileBuildingCommand", "CStartPlanningGreatProjectCommand", "CCompleteContributionCommand",
+                              "CSetHouseAspirationCommand", "CUpgradeHouseAspirationCommand", "CAppointCourtPositionCommand",
+                              "CRevokeCourtPositionCommand", "CStartCourtPositionTaskCommand", "CStopCourtPositionTaskCommand",
+                              "CChangeCouncilTaskCommand"})
+            r.value_string(k);
+        r.end_array();
+#endif
         r.key("unclassified_overflow"); r.value_uint(static_cast<uint32_t>(g_unclassified.overflow()));
         r.key("unclassified_truncated"); r.value_bool(g_unclassified.overflow() > 0);
         r.key("unclassified_pairs_not_shown"); r.value_uint(static_cast<uint32_t>(g_unclassified.pairs_not_shown_for(want)));

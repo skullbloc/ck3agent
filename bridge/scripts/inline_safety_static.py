@@ -160,7 +160,7 @@ Sections:
 
 Used by the research tree's dump-driven CLI (which adds the
 core-dump sections) and ck3agent/server/test_inline_safety_static.py (the
-`mise run test` gate). Ships in the public export: no host path here.
+test suite). Ships in the public export: no host path here.
 """
 from __future__ import annotations
 
@@ -273,12 +273,12 @@ class Bridge:
         #: or in an os adapter was in no closure before.
         self.files = {}
         for p in sorted(self.src_dir.glob("*.cpp")):
-            self.files[p.name] = strip_code(p.read_text(errors="replace"))
+            self.files[p.name] = strip_code(p.read_text(encoding="utf-8", errors="replace"))
         for p in sorted(self.src_dir.glob("os/**/*.cpp")) + sorted(self.dir.glob("include/**/*.h")):
             rel = p.relative_to(self.src_dir) if p.is_relative_to(self.src_dir) else Path("..") / p.relative_to(self.dir)
             if rel.parts[:2] == ("os", "test"):
                 continue
-            self.files[str(rel)] = strip_code(p.read_text(errors="replace"))
+            self.files[rel.as_posix()] = strip_code(p.read_text(encoding="utf-8", errors="replace"))
         #: name -> [(file, body, is_static)], every top-level definition
         self.functions: dict[str, list[tuple[str, str, bool]]] = {}
         #: (file, name) -> the [start, end) of its body, the same in every stripping
@@ -307,7 +307,7 @@ class Bridge:
 
     def text(self, name: str, keep_strings: bool = False) -> str:
         p = self.src_dir / name
-        return strip_code(p.read_text(errors="replace"), keep_strings) if p.exists() else ""
+        return strip_code(p.read_text(encoding="utf-8", errors="replace"), keep_strings) if p.exists() else ""
 
     def classifier_names(self, classifier: str = "is_game_state_query") -> list[str]:
         """The names `classifier` (one of TIERS) lists in snapshot.cpp
@@ -325,10 +325,10 @@ class Bridge:
         return dict(re.findall(r'BRIDGE_ACTION\(\s*"([^"]+)"\s*,\s*(\w+)\s*\)', text))
 
     def closure(self, fn: str, home: str | None = "dispatch_router.cpp",
-                depth: int = CALL_DEPTH) -> list[tuple[str, str, str]]:
+                depth: int = CALL_DEPTH, stop: tuple[str, ...] = ()) -> list[tuple[str, str, str]]:
         """(file, name, body) for the handler `fn` (as the dispatch chain in
         `home` reaches it) and every bridge-defined function it calls, to
-        `depth` calls."""
+        `depth` calls, not entering those named in `stop`."""
         start = [(f, fn, b) for f, b in self.resolve(fn, home)]
         seen = {(f, n) for f, n, _ in start}
         out = list(start)
@@ -337,7 +337,7 @@ class Bridge:
             nxt = []
             for f, _, body in frontier:
                 for c in _CALL_RE.findall(body):
-                    for cf, cb in self.resolve(c, f):
+                    for cf, cb in self.resolve(c, f) if c not in stop else ():
                         if (cf, c) not in seen:
                             seen.add((cf, c))
                             nxt.append((cf, c, cb))
@@ -513,12 +513,13 @@ GAME_THREAD_ACTIONS = "is_game_thread_action"
 #: pinned (bridge-internal / game-state / game-thread action). A parse that
 #: matched less would audit less and pass, so fewer names than this reds.
 #: Re-pin, with the reason, when handlers move between the classifiers or
-#: leave the registry. Today's populations: 46 bridge-internal names (the
-#: veto table and ring among them), 88 game-state reads (the army hold table
-#: among them; it reads the army) and 28 game-thread actions (the army
-#: orders, the raid toggle, the perk pick and the regiment disband among them).
-CLASSIFIER_FLOOR = {"is_bridge_internal_query": 46, "is_game_state_query": 88,
-                    "is_game_thread_action": 28}
+#: leave the registry. Today's populations: 49 bridge-internal names (the
+#: veto table and ring among them), 89 game-state reads (the army hold table
+#: among them; it reads the army) and 30 game-thread actions (the army
+#: orders, the raid toggle, the perk pick and the regiment disband among them,
+#: and send_decision, which runs its order in the call: row A0's last).
+CLASSIFIER_FLOOR = {"is_bridge_internal_query": 49, "is_game_state_query": 89,
+                    "is_game_thread_action": 30}
 
 
 #: What "touches game memory" means for row A0: resolving a character,
@@ -540,7 +541,7 @@ _IPC_EXCEPTION_RE = re.compile(r"//\s*ipc-exception\s+(\w+):\s*(\S.*)")
 def ipc_exceptions(b: Bridge) -> dict[str, str]:
     """name -> reason, read from snapshot.cpp (comments kept)."""
     p = b.src_dir / "snapshot.cpp"
-    text = p.read_text(errors="replace") if p.is_file() else ""
+    text = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
     return {m.group(1): m.group(2).strip() for m in _IPC_EXCEPTION_RE.finditer(text)}
 
 
@@ -569,12 +570,34 @@ def section_a0(b: Bridge, rep: Report) -> None:
     stale = [n for n in declared if n not in names or n not in touching]
     rep.check("every declared ipc-exception is an IPC-thread handler that still touches game memory",
               not stale, "stale: " + ", ".join(stale))
+    rep.check(f"{ASKS_THE_GAME_THREAD}() is defined (fails open)", bool(b.functions.get(ASKS_THE_GAME_THREAD)), "not found")
+    deaf = ipc_handlers_asking_as_played(b)
+    rep.check("no IPC-thread handler asks whether a ruler can be asked as a played one", not deaf, ", ".join(deaf))
+
+
+#: Whether a ruler can be asked as a played one is a question for the game thread
+#: (ai_eval_hook.cpp act_as_played_ready asks on_game_thread()): a handler the IPC
+#: thread serves is always told no, and refuses every act that needs it, with a
+#: reason that names no thread. The slots an IPC handler submits are serviced
+#: by the drain, so the walk does not enter their servicing.
+ASKS_THE_GAME_THREAD = "act_as_played_ready"
+SLOT_SERVICE = ("service_slots_if_game_thread",)
+#: A name is_bridge_internal_query says no of, before its list, while the acts of reopened.h are open: the game thread
+#: serves it then, and act_as_played_ready() answers no without them.
+_DIVERTED_RE = re.compile(r'acts_reopened\(\) && strcmp\(action_type, "([a-z_]+)"\) == 0\) return false;')
+
+
+def ipc_handlers_asking_as_played(b: Bridge) -> list[str]:
+    reg = b.registry()
+    diverted = set(_DIVERTED_RE.findall((b.src_dir / "snapshot.cpp").read_text(encoding="utf-8", errors="replace")))
+    return [n for n in b.classifier_names("is_bridge_internal_query") if reg.get(n) and n not in diverted and any(
+        re.search(r"\b" + ASKS_THE_GAME_THREAD + r"\s*\(", body) for _, _, body in b.closure(reg[n], depth=64, stop=SLOT_SERVICE))]
 
 
 #: A game-thread read runs inside the drain, holding the
 #: session's command mutex, so it must not sleep: every engine command waits
 #: behind it and no tick can come. The only sleeps its closure may reach are
-#: these, each a no-op on the game thread.
+#: these: one a no-op on the game thread, one that waits for no tick and for at most 5 ms.
 #:
 #: What A2 cannot see: it matches the sleep calls and a
 #: condition-variable wait or timed lock by its member name (.wait / .wait_for /
@@ -585,6 +608,7 @@ def section_a0(b: Bridge, rep: Report) -> None:
 #: covers the long evaluations it names, and nothing else covers the rest.
 GAME_THREAD_SLEEP_OK = {
     "slot_poll_wait": "returns at once on the game thread",
+    "scope_arm_nap": "another thread's random scope, gone within its own frame; at most ARM_WAIT_US (5 ms) in all, and only when one stands there",
 }
 #: A sleep, and (by member name) a condition-variable wait or a timed lock.
 _SLEEP_RE = re.compile(r"\b(?:sleep_for|sleep_until|usleep|nanosleep|sleep)\s*\("
@@ -954,7 +978,28 @@ def wide_engine_truth_tests(body: str, aliases: dict[str, str]) -> tuple[list[st
 #: 257 counting ai_eval_hook.cpp: validity_failed_stage's VALIDATE_HARDCODED,
 #: VALIDATE_BASIC_ALIVE and ScriptTriggerEvaluator, and the refused send's ACCEPTANCE_DECISION
 #: and GET_AI_ACCEPT_NEGOT_SCORE (the recipient's answer on target_would_reject).
-FNPTR_CAST_FLOOR = 257
+#: 260 with offered_wars_of (CB_VALIDITY_CHECK, the wars the game lists).
+#: 262 with create_title_land: DEJURE_CREATE_THRESHOLD_FN and GET_HEIR_TITLE_FOR_CHAR (its EngineBoolFn cast is not counted).
+#: 256 without the war lists' relation gate (ai_eval_hook.cpp) and the direct war's truce list (intent_dispatch.cpp):
+#: both searched the ruler's neighbours for his truces.
+#: 259 with maa_check_one (the recruit command's ctor, check and dtor).
+#: 259 with ai_eval_hook.cpp's asked-as-played: the is_ai leaf the override falls back to, and
+#: ScriptTriggerEvaluator on can_be_picked (secondary_not_offered).
+#: 260 with query_asked_as_played, which calls the overridden slot as the game does.
+#: 265 with the window orders asked before they run (ask_and_run, recruit, station).
+#: 280 with a decision taken as its window takes it, and the hooks on queued events and event options.
+#: 281 with offered_wars_of (CB_VALIDITY_CHECK, the wars the game lists).
+#: 287 with scheme_before_start (scheme_engine.cpp): room, the scheme it replaces, the defender, the resistance's
+#: days, the phase's days and the text of a length.
+#: 262 with do_demo_letter_text (action_handlers.cpp): the game-state guard's ctor and dtor and the
+#: character text store's Get, Set and Remove (none is tested for truth).
+#: 292 with the council task's target set as a character (COUNCIL_TASK_SCOPE_PREP_CHAR).
+#: 297 with the capital move, counted since its result is spelled uint64_t (two words were not matched).
+#: 299 with the 1.21.2 Windows bodies of the scheme chance and the council task store (recipes.cpp).
+#: 301 with the character scope made and ended by the game, one form for each of three builds (character_scope.h), without BUILD_SCOPES.
+#: 302 with the menu's exit message (quit_game.cpp).
+#: 314 with the decision's picks, which take a fourth argument on 1.21.2.
+FNPTR_CAST_FLOOR = 314
 
 
 def unbounded_on_path(path: list[tuple[str, str, str]]) -> list[str]:
@@ -1085,7 +1130,7 @@ def game_thread_ok(b: Bridge) -> tuple[dict[tuple[str, str], str], list[str]]:
     ONE place, and a line outside it would excuse a row from where no reader of
     the classifier looks."""
     p = b.src_dir / "snapshot.cpp"
-    text = p.read_text(errors="replace") if p.is_file() else ""
+    text = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
     stripped = strip_code(text, keep_strings=True)
     m = re.search(r"bool\s+" + GAME_THREAD_ACTIONS + r"\s*\([^)]*\)\s*\{", stripped)
     sp = _span_at(stripped, m.end() - 1) if m else None
@@ -1118,7 +1163,11 @@ _SETJMP_RE = re.compile(r"\bsigsetjmp\s*\(")
 #: 28 with do_unlock_perk (the perk command, game thread).
 #: 29 with do_army_raid (the raid toggle command, game thread).
 #: 30 with do_maa_disband (the regiment disband command, game thread).
-SCOPE_ARM_FLOOR = 30
+#: 31 with offered_wars_of (a declaration's and a war check's list of wars, game thread).
+#: 32 with maa_check_one (the recruit command's own check, game thread).
+#: 31 with ask_and_run (a window order). 32 with take_decision_as_played.
+#: 33 with offered_wars_of (a declaration's and a war check's list of wars, game thread).
+SCOPE_ARM_FLOOR = 34
 #: Fail-open floor for G-nest: the BRIDGE_ACTION lines in
 #: action_registry.inc (160; 156 without the four
 #: event lines: query_event_probabilities, event_probabilities, respond_event,
@@ -1133,7 +1182,11 @@ SCOPE_ARM_FLOOR = 30
 #: 163 with unlock_perk.
 #: 164 with army_raid.
 #: 165 with maa_disband.
-REGISTRY_FLOOR = 165
+#: 165 with query_maa_check (164 before: a verb had gone).
+#: 164 without query_character_memories.
+#: 166 with query_asked_as_played (a debug verb).
+#: 167 with quit_game.
+REGISTRY_FLOOR = 167
 
 
 def _crash_span(body: str, jmp: int) -> tuple[int, int] | None:
@@ -1675,9 +1728,9 @@ def _clock_sources(b: Bridge) -> dict[str, str]:
     pats = ("src/**/*.cpp", "src/**/*.c", "src/**/*.h", "src/**/*.inc", "include/**/*.h", "include/**/*.inc")
     for pat in pats:
         for p in sorted(b.dir.glob(pat)):
-            rel = str(p.relative_to(b.dir / "src")) if p.is_relative_to(b.dir / "src") else str(p.relative_to(b.dir))
+            rel = (p.relative_to(b.dir / "src") if p.is_relative_to(b.dir / "src") else p.relative_to(b.dir)).as_posix()
             try:
-                out[rel] = strip_code(p.read_text(errors="strict"))
+                out[rel] = strip_code(p.read_text(encoding="utf-8", errors="strict"))
             except (OSError, UnicodeDecodeError, cpp_strip.CppParseError):
                 out[rel] = None
     return out
@@ -1747,7 +1800,7 @@ def section_f2(b: Bridge, rep: Report) -> None:
     rep.section("(F2) no reply advises running the clock")
     hits = []
     for p in sorted((b.dir / "src").glob("**/*.cpp")) + sorted((b.dir / "src").glob("**/*.inc")):
-        text = strip_code(p.read_text(errors="replace"), keep_strings=True)
+        text = strip_code(p.read_text(encoding="utf-8", errors="replace"), keep_strings=True)
         # Raw strings first (R"(...)"), then ordinary literals.
         for m in re.finditer(r'R"\((?:.|\n)*?\)"|"(?:[^"\\\n]|\\.)*"', text):
             if _CLOCK_ADVICE_RE.search(m.group(0)):
@@ -1764,7 +1817,7 @@ def section_f(b: Bridge, rep: Report) -> None:
     n = raw_reads(qh)
     rep.check("query_handlers.cpp: zero raw read<>/read_offset<>", n == 0, f"{n} raw reads")
     hdr = b.dir / "include" / "bridge.h"
-    bridge_h = strip_code(hdr.read_text(errors="replace"), keep_strings=True) if hdr.is_file() else ""
+    bridge_h = strip_code(hdr.read_text(encoding="utf-8", errors="replace"), keep_strings=True) if hdr.is_file() else ""
     rep.check("bridge.h defines MEMORY_ACCESS_FAULT_REPLY as the memory_access_fault reply",
               bool(re.search(r'MEMORY_ACCESS_FAULT_REPLY\[\]\s*=\s*"\{\\"error\\":\\"memory_access_fault\\"\}"',
                              bridge_h)))
@@ -1774,7 +1827,7 @@ def section_f(b: Bridge, rep: Report) -> None:
               2 <= sites <= 4 and "memory_access_fault" not in ipc_kept,
               f"{sites} sites; literal present: {'memory_access_fault' in ipc_kept}")
     adi = b.dir / "include" / "action_dispatch_internal.h"
-    adi_text = strip_code(adi.read_text(errors="replace")) if adi.is_file() else ""
+    adi_text = strip_code(adi.read_text(encoding="utf-8", errors="replace")) if adi.is_file() else ""
     m = re.search(r"\bclass\s+FaultScope\b[^{]*\{", adi_text)
     cls = (_block_at(adi_text, m.end() - 1) or "") if m else ""
     ctor = re.search(r"FaultScope\s*\([^)]*\)\s*:[^{]*\{", cls)

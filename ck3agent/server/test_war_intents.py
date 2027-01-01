@@ -13,7 +13,7 @@ only here could agree with itself.
   join_war     the war's participant list.
   cbs          every row carries the bridge's family; by_family groups them.
   plan_war     `toward` reaches query_conquest_targets; strength and score come
-               from reads; straddling is the declare_war age rule.
+               from reads; no age of the ruler hides a row.
   dejure       query_dejure_progress has no default title.
 """
 import asyncio
@@ -22,6 +22,7 @@ import re
 import sys
 
 import pytest
+from test_ai_terms import needs_game  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 
@@ -149,8 +150,7 @@ def test_make_peace_sends_the_terms_interaction_to_the_enemy_leader(terms, side,
 
 @pytest.mark.parametrize("terms", ["surrender", "white_peace", "enforce_demands"])
 def test_only_a_surrender_says_it_is_your_defeat(terms):
-    """Six budget-pilot seats surrendered believing it free (Eung-ryeom, one seat,
-    0869.05.30, "surrendering costs me nothing"; the reply's before/after then read
+    """Recorded rulers surrendered believing it free (one, 0869.05.30, "surrendering costs me nothing"; the reply's before/after then read
     prestige 456.3 -> 306.3). The surrender reply says it is a defeat with a cost."""
     outcome = {"surrender": "defender_victory", "white_peace": "white_peace",
                "enforce_demands": "attacker_victory"}[terms]
@@ -547,7 +547,7 @@ def test_cbs_carries_family_and_groups_valid_options():
     res = env["result"]
     assert {o["cb"]: o["family"] for o in res["options"]} == {
         "invasion_war": "invasion", "county_conquest_cb": "conquest", "claim_cb": "claim"}
-    assert res["by_family"] == {"claim": ["claim_cb"], "conquest": [], "invasion": ["invasion_war"]}
+    assert res["by_family"] == {"claim": ["claim_cb"], "conquest": [], "invasion": []}      # fought for a title nobody named
 
 
 def test_bridge_cbs_view_names_the_invasion_family():
@@ -657,7 +657,14 @@ def test_cb_slot_is_serviced_inline_from_the_game_thread_drain():
 # ── plan_war ──────────────────────────────────────────────────────────────────
 
 class PlanGateway(WarGateway):
-    pass
+    """`check`: what the game answers a declaration asked and not made (the declare_check template)."""
+    check = {"success": True, "guard": "ran", "marks": ["RAN"]}
+
+    async def write(self, action, params=None):
+        if action == "script_action" and (params or {}).get("template") == "declare_check":
+            self.writes.append((action, dict(params)))
+            return self.check
+        return await super().write(action, params)
 
 
 def _plan_gw(age=30, cbs_valid=True):
@@ -697,10 +704,85 @@ def test_plan_war_toward_reaches_conquest_targets_and_rows_come_from_reads():
     assert "win_prob" not in row
     assert row["strength"] == {"mine": 3000, "mine_with_allies": 4000, "theirs": 1000,
                                "theirs_with_allies": 2000, "ratio": 2.0}
-    assert row["score"] == 2.0
+    assert "score" not in row
     assert row["affordability"]["estimate"] is True
     assert row["affordability"]["cost_prestige"] == 100
     assert row["ready_to_declare"] is True    # cost is an estimate; it does not gate the row
+
+
+def test_a_row_is_ready_only_when_the_game_passed_exactly_that_declaration():
+    """A recorded seat: the list called a vassalization of a ruler whose land did not border ready, the condition named
+    under `not_checked` beside it, and the seat declared it."""
+    def plan(check):
+        gw = _plan_gw()
+        gw.check = check
+        return gw, _run(R.plan_war_impl(gw, character_id=ME))["result"]
+
+    gw, res = plan(PlanGateway.check)
+    (row,) = res["targets"]
+    asked = [p for a, p in gw.writes if p.get("template") == "declare_check"]
+    assert asked and {k: asked[0][k] for k in ("cb", "target_id", "cb_title_id")} == {
+        k: row["declare_args"].get(k) or 0 for k in ("cb", "target_id", "cb_title_id")}
+    assert row["ready_to_declare"] is True and row["precheck"]["passed"] is True and "not_checked" not in row["precheck"]
+
+    # his land: no wait of the seat's clears it, so the row is not offered at all, and the game's words are kept
+    _, res = plan({"success": True, "guard": "refused", "marks": ["PROBED", "WHY_NOT_BORDERING"]})
+    assert res["targets"] == [] and "border" in str(res["excluded"])
+
+    # the seat's own state: the row stays, not ready
+    _, res = plan({"success": True, "guard": "refused", "marks": ["PROBED", "WHY_RAISED_ARMIES", "PROBE_BARE_OK"]})
+    (row,) = res["targets"]
+    assert row["ready_to_declare"] is False and row["notes"].startswith("not ready now: ")
+
+    # no answer is not a yes
+    for silent in ({"success": False}, {"success": True, "guard": "log_unreadable"}):
+        _, res = plan(silent)
+        (row,) = res["targets"]
+        assert row["ready_to_declare"] is False and row["precheck"]["passed"] is None
+
+
+def test_a_ruler_whose_first_county_the_game_refuses_is_asked_for_his_next():
+    """A casus belli's rule may hold for one county of his and not for another (a duchy created, a duchy not)."""
+    def plan(passes):
+        gw = _plan_gw()
+        rem = gw.replies["query_conquest_targets"]["duchies"][0]["remaining_counties"]
+        for cid in (12, 13):
+            rem.append(dict(rem[0], county_id=cid, county_key=f"c_{cid}",
+                            declare={"casus_belli": "county_conquest_cb", "target_id": ENEMY, "cb_title_id": cid}))
+        asked = []
+
+        async def write(action, params=None):
+            if (params or {}).get("template") != "declare_check":
+                return {"success": False}
+            asked.append(params["cb_title_id"])
+            return ({"success": True, "guard": "ran", "marks": ["RAN"]} if params["cb_title_id"] in passes else
+                    {"success": True, "guard": "refused", "marks": ["PROBED", "WHY_NOT_BORDERING"]})
+        gw.write = write
+        return asked, _run(R.plan_war_impl(gw, character_id=ME))["result"]
+
+    asked, res = plan({13})
+    (row,) = res["targets"]
+    assert asked == [11, 12, 13] and row["declare_args"]["cb_title_id"] == 13 and row["ready_to_declare"] is True
+    assert "refuses county_conquest_cb for title 11" in row["notes"] and "_others" not in row
+    asked, res = plan(set())
+    (gone,) = [e for e in res["excluded"] if (e.get("blocked") or {}).get("raw_reason") == "can_declare_war_false"]
+    assert res["targets"] == [] and "2 other wars on him were refused too" in gone["blocked"]["summary"]
+    assert gone["blocked"]["gate"] == "cb_invalid_for_target" and "cbs(" in str(gone["blocked"])
+    asked, res = plan({11})                                    # CONTROL: the first passes, and no other is asked
+    assert asked == [11] and res["targets"][0]["declare_args"]["cb_title_id"] == 11
+
+
+def test_an_enemy_of_an_open_war_is_not_called_truced():
+    assert R.RAW_REASON_TO_GATE["already_at_war_opposing"] == "cb_invalid_for_target"
+
+
+@needs_game
+def test_a_defender_who_yields_reads_the_prestige_the_window_lists():
+    for cb in ("claim_cb", "individual_county_de_jure_cb"):
+        lists = R.peace_prices(cb, "defender", ["we_yield"], "1080.1.1", 3)["we_yield"]["window_lists"]
+        assert "prestige," in lists or lists.endswith("prestige"), lists
+        his = R.peace_prices(cb, "attacker", ["we_yield"], "1080.1.1", 3)["we_yield"]     # told beside the list there
+        assert "prestige" in his and "prestige," not in his["window_lists"].replace("prestige experience", "")
 
 
 def _unresolved_county(**extra):
@@ -756,17 +838,11 @@ def test_plan_war_goal_scoped_false_asks_for_expansion():
     assert ct[0]["include_expansion"] is True and "toward" not in ct[0]
 
 
-def test_plan_war_straddle_is_the_declare_war_age_rule():
-    gw = _plan_gw(age=R.STRADDLE_AGE)
-    env = _run(R.plan_war_impl(gw, character_id=ME))
-    assert env["result"]["targets"] == []
-    assert env["result"]["excluded"][0]["blocked"]["gate"] == "succession_straddle"
-    env = _run(R.plan_war_impl(_plan_gw(age=R.STRADDLE_AGE), character_id=ME,
-                               exclude_straddling=False))
-    assert env["result"]["targets"][0]["straddles_succession"] is True
-    assert "death_eta_years" not in env["result"]["lifecycle"]["succession"]
-    src = open(R.__file__).read()
-    assert "age >= STRADDLE_AGE" in src[src.index("async def declare_war_impl("):]
+def test_an_old_ruler_is_offered_the_wars_a_young_one_is():
+    young, old = (_run(R.plan_war_impl(_plan_gw(age=a), character_id=ME))["result"] for a in (30, 76))
+    assert old["targets"] and old["targets"] == young["targets"] and old["excluded"] == young["excluded"]
+    assert old["lifecycle"]["ruler"]["age"] == 76 and "reasons" not in old["lifecycle"]
+    assert "succession" not in old["lifecycle"]
 
 
 def test_conquest_targets_domain_maps_title_to_toward():
@@ -897,48 +973,13 @@ def test_force_offensive_stance_is_gone_end_to_end():
         assert not re.search(rf"constexpr\s+\w+\s+{name}\b", hdr), name
 
 
-# ── set_phase: the read names the phase the engine holds ───────────────────────
+# ── set_phase: the read gives the axes ───────────────────────
 
-def _pers(genome):
-    return {"success": True, "personality": dict(genome, dominance=0), "engine": dict(genome)}
-
-
-def test_set_phase_read_names_the_phase_the_engine_holds():
-    gw = WarGateway(replies={"get_ai_personality": _pers(R.PHASE_GENOME["expansion"])})
-    env = _run(R.set_phase_impl(gw, phase=None, character_id=ME))
-    assert env["result"]["phase"] == "expansion"
-    assert env["result"]["phase_read_from"] == "engine"
-
-
-def test_set_phase_read_is_none_when_no_phase_matches():
-    g = dict(R.PHASE_GENOME["consolidate"], honor=100)       # a phase with an override
-    gw = WarGateway(replies={"get_ai_personality": _pers(g)})
-    assert _run(R.set_phase_impl(gw, phase=None, character_id=ME))["result"]["phase"] is None
-    # the lock map alone is not the engine: an empty engine read names no phase
-    gw = WarGateway(replies={"get_ai_personality": {"personality": dict(R.PHASE_GENOME["expansion"]),
-                                                    "engine": {}}})
-    assert _run(R.set_phase_impl(gw, phase=None, character_id=ME))["result"]["phase"] is None
-
-
-def test_every_phase_genome_is_distinct_so_the_read_can_name_it():
-    for name, genome in R.PHASE_GENOME.items():
-        assert R.phase_of_genome(_pers(genome)) == name
-
-
-def test_the_phase_is_named_from_engine_axes_only():
-    # The lock map (the write's own record) does not
-    # decide the name; the bridge's lock-only dominance is in no genome.
-    g = R.PHASE_GENOME["expansion"]
-    assert "dominance" not in {k for gen in R.PHASE_GENOME.values() for k in gen}
-    pers = _pers(g)
-    pers["personality"]["boldness"] = -99            # the write's record disagrees
-    assert R.phase_of_genome(pers) == "expansion"
-    gw = WarGateway(replies={"get_ai_personality": pers})
-    res = _run(R.set_phase_impl(gw, phase=None, character_id=ME))["result"]
-    assert res["phase"] == "expansion" and "axes_not_in_engine" not in res
-    # an engine axis that disagrees still un-names the phase
-    pers = _pers(dict(g, boldness=g["boldness"] - 1))
-    assert R.phase_of_genome(pers) is None
+def test_set_phase_read_gives_the_axes_and_names_no_phase():
+    g = {"boldness": 85, "energy": 90, "greed": -20}
+    gw = WarGateway(replies={"get_ai_personality": {"success": True, "personality": g, "engine": g}})
+    res = _run(R.set_phase_impl(gw, character_id=ME))["result"]
+    assert res["genome"]["engine"] == g and "phase" not in res
 
 
 # ── a game-thread handler never waits for its own intent ───────────────────────
@@ -1054,77 +1095,3 @@ def test_the_steered_war_reads_its_own_intent_not_the_client_request_id():
     assert out["intent_id"] == own and CLIENT_RID not in seen, (out, seen)
 
 
-def test_declare_war_pending_is_dos_spelling_and_asserts_no_reason_it_was_not_given():
-    """declare_war's pending is ok:true, verdict pending, no blocked
-    (do()'s spelling), and a reply that named no reason carries none (no
-    "no_poll_on_game_thread" default)."""
-    gw = WarGateway(replies={"query_wars": _active(),
-                             "get_active_wars": {"wars": []},
-                             "query_valid_cbs": {"cbs": [{"name": "claim_cb", "valid": True}]}},
-                    send_reply={"status": "queued", "intent_request_id": "warcore_1_1_1"})
-    env = _run(R.declare_war_impl(gw, ME, target_id=ENEMY, cb="claim_cb", confirm_straddle=True))
-    assert env.get("verdict") == "pending", env
-    assert env["ok"] is True and not env.get("blocked"), env
-    assert "raw_reason" not in env["pending"] or env["pending"]["raw_reason"] == "queued", env
-    assert "no_poll_on_game_thread" not in str(env), env
-
-
-@pytest.mark.parametrize("occupation,native,expected", [
-    (0, None, True),                                      # inferred non-sieging attacker
-    (40, None, False),                                    # inferred sieging attacker
-    (0, {"stance": "defensive", "will_siege": False}, False),  # the engine's stance read
-])
-def test_an_inferred_stalled_attack_says_no_lever_moves_it(occupation, native, expected):
-    """The engine's offensive stance is a strength gate (1.333x, constants;
-    personality does not enter), so a war row inferred `attacker_not_sieging` carries
-    the typed `war_stalled_no_lever` limitation naming the one lever there is (allies).
-    Only the inferred row: an engine_stance_db row is the engine's own word."""
-    class GW:
-        async def read(self, verb, params):
-            if verb == "get_active_wars":
-                return {"wars": [{"war_id": WAR, "name": "W", "is_attacker": True,
-                                  "attacker_id": ME, "defender_id": ENEMY, "war_score": 0}]}
-            if verb == "query_war_score_breakdown":
-                return {"occupation_atk": occupation}
-            if verb == "query_war_stance":
-                return {"wars": [dict(native, war_id=WAR)]} if native else {}
-            return {}
-
-        def game(self):
-            return {"tick": 1}
-
-    R._WAR_STANCE_UNSERVED.clear()
-    row = asyncio.run(R._war_stance_view(GW(), ME))["wars"][0]
-    codes = [lim["code"] for lim in row["limitations"]]
-    assert ("war_stalled_no_lever" in codes) is expected, (row["stance"], codes)
-    if expected:
-        assert row["stance_source"] == "inferred_from_occupation"
-        assert "1.33" in row["limitations"][0]["detail"] and "call_ally" in row["limitations"][0]["detail"]
-
-
-def test_a_stance_read_for_the_other_side_is_not_shown_as_this_sides():
-    """At 0868.01.09 Charles, war 13's primary attacker with
-    occupation 8, got `side attacker, stance defender_defensive` from
-    inspect(war_stance): the bridge's row was the defender's coordinator record.
-    A native row whose is_attacker disagrees with the war row is not used."""
-    class GW:
-        async def read(self, verb, params):
-            if verb == "get_active_wars":
-                return {"wars": [{"war_id": WAR, "name": "W", "is_attacker": True,
-                                  "attacker_id": ME, "defender_id": ENEMY, "war_score": 10}]}
-            if verb == "query_war_score_breakdown":
-                return {"occupation_atk": 8}
-            if verb == "query_war_stance":
-                return {"wars": [{"war_id": WAR, "is_attacker": False,
-                                  "stance": "defender_defensive", "will_siege": False}]}
-            return {}
-
-        def game(self):
-            return {"tick": 1}
-
-    R._WAR_STANCE_UNSERVED.clear()
-    row = asyncio.run(R._war_stance_view(GW(), ME))["wars"][0]
-    assert row["side"] == "attacker", row
-    assert row["stance"] == "offensive_sieging", row
-    assert row["stance_source"] == "inferred_from_occupation", row
-    assert "stance_side_mismatch" in [lim["code"] for lim in row["limitations"]], row

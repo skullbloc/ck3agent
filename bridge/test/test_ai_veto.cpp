@@ -605,7 +605,7 @@ int main() {
         const uint32_t BRIAN = 36303, HEIR = 29159;
         int s8 = -1;
         ROW("28a activity is the fifteenth kind, its own name, in the mask's width",
-            ACT == 14 && av::kWhatCount == 15 && av::what_by_name("activity") == ACT &&
+            ACT == 14 && av::kWhatCount >= 15 && av::what_by_name("activity") == ACT &&
             std::string_view(av::what_name(ACT)) == "activity" && av::kWhatCount <= 32);
         ROW("28b its watched ruler is the plan's host (cmd+0x20 plan, +0x8 host); the type at cmd+0x20",
             av::ruler_offset(ACT) == 0x28 && av::kActivityTypeOffset == 0x20);
@@ -633,6 +633,86 @@ int main() {
         ROW("28i a list set from the slot's own keys keeps them (the copy is taken first)",
             t8.set_activity_spares(BRIAN, self, 1) && av::activity_spared(sl, feast, std::strlen(feast)));
         ROW("28j zero forgets them", t8.set_activity_spares(BRIAN, k1, 0) && !av::activity_spared(sl, feast, std::strlen(feast)));
+    }
+    // 29. scheme: the interactions by which a ruler's own AI starts one (a seated rival's AI began to befriend a neighbour).
+    {
+        const int SCH = static_cast<int>(av::What::kScheme);
+        const uint32_t MURCHAD = 31762, HEIR = 36303;
+        int s9 = -1;
+        ROW("29a scheme is the sixteenth kind, its own name, in the mask's width",
+            SCH == 15 && av::kWhatCount >= 16 && av::what_by_name("scheme") == SCH &&
+            std::string_view(av::what_name(SCH)) == "scheme" && av::kWhatCount <= 32);
+        ROW("29b its ruler is the interaction's actor", av::ruler_offset(SCH) == av::kInteractionActorOffset);
+        auto listed = [](std::string_view k) { int n = 0; for (const char* x : av::kSchemeInteractionKeys) n += k == x; return n; };
+        ROW("29c the keys: each once; no call of an ally, war or faction among them",
+            [&] { for (const char* x : av::kSchemeInteractionKeys) if (listed(x) != 1) return false; return true; }() &&
+            listed("befriend_interaction") && listed("sway_interaction") && listed("start_murder_interaction") &&
+            listed("court_interaction") && !listed("call_ally_interaction") && !listed("declare_war_interaction") &&
+            !listed(av::kFactionInteractionKeys[0]));
+        av::Table t9;
+        t9.watch(MURCHAD);
+        ROW("29d no rule: recorded and passed", av::decide(t9, SCH, 7, MURCHAD, &s9) == av::Verdict::kRecord);
+        ROW("29e the rule drops his AI's start, and only that kind",
+            t9.set_rule(MURCHAD, SCH, true) && av::decide(t9, SCH, 7, MURCHAD, &s9) == av::Verdict::kDrop &&
+            av::decide(t9, WAR, 7, MURCHAD, &s9) == av::Verdict::kRecord);
+        ROW("29f the seat's own start (the bridge's post) and the player's flags pass",
+            av::decide(t9, SCH, 7, MURCHAD, &s9, av::bridge_own(av::Origin::kBridge, true)) == av::Verdict::kRecord &&
+            av::decide(t9, SCH, 0xe, MURCHAD, &s9) == av::Verdict::kPass);
+        ROW("29g the sixteenth bit carries to the heir",
+            (t9.carry(MURCHAD, HEIR) & (1u << SCH)) != 0 && av::decide(t9, SCH, 7, HEIR, &s9) == av::Verdict::kDrop);
+    }
+    // 30. revoke_title: a seated liege's AI took a county from the player twice, unasked.
+    {
+        const int REV = static_cast<int>(av::What::kRevokeTitle), SCH = static_cast<int>(av::What::kScheme);
+        const uint32_t MURCHAD = 31762, HEIR = 36303;
+        int s10 = -1;
+        ROW("30a revoke_title is the seventeenth kind, its own name, in the mask's width",
+            REV == 16 && av::kWhatCount >= 17 && av::what_by_name("revoke_title") == REV &&
+            std::string_view(av::what_name(REV)) == "revoke_title" && av::kWhatCount <= 32);
+        ROW("30b its ruler is the interaction's actor", av::ruler_offset(REV) == av::kInteractionActorOffset);
+        ROW("30c the plain revocation is first (a set asks that it is resolved), and none starts a scheme",
+            std::string_view(av::kRevokeInteractionKeys[0]) == "revoke_title_interaction" &&
+            [&] { for (const char* x : av::kRevokeInteractionKeys) for (const char* y : av::kSchemeInteractionKeys)
+                      if (std::string_view(x) == y) return false;
+                  return true; }());
+        av::Table t10;
+        t10.watch(MURCHAD);
+        ROW("30d no rule: recorded and passed", av::decide(t10, REV, 7, MURCHAD, &s10) == av::Verdict::kRecord);
+        ROW("30e the rule drops his AI's revocation, and only that kind",
+            t10.set_rule(MURCHAD, REV, true) && av::decide(t10, REV, 7, MURCHAD, &s10) == av::Verdict::kDrop &&
+            av::decide(t10, SCH, 7, MURCHAD, &s10) == av::Verdict::kRecord);
+        ROW("30f the seat's own (the bridge's post) and the player's flags pass",
+            av::decide(t10, REV, 7, MURCHAD, &s10, av::bridge_own(av::Origin::kBridge, true)) == av::Verdict::kRecord &&
+            av::decide(t10, REV, 0xe, MURCHAD, &s10) == av::Verdict::kPass);
+        ROW("30g the bit carries to the heir",
+            (t10.carry(MURCHAD, HEIR) & (1u << REV)) != 0 && av::decide(t10, REV, 7, HEIR, &s10) == av::Verdict::kDrop);
+    }
+    // 31. prisoner: a seated ruler's AI pardoned the player it held, in the middle of a war, unasked.
+    {
+        const int PRI = static_cast<int>(av::What::kPrisoner), REV = static_cast<int>(av::What::kRevokeTitle);
+        const uint32_t MURCHAD = 31762, HEIR = 36303;
+        int s11 = -1;
+        ROW("31a prisoner is the eighteenth kind, its own name, in the mask's width",
+            PRI == 17 && av::kWhatCount == 18 && av::what_by_name("prisoner") == PRI &&
+            std::string_view(av::what_name(PRI)) == "prisoner" && av::kWhatCount <= 32);
+        ROW("31b its ruler is the interaction's actor", av::ruler_offset(PRI) == av::kInteractionActorOffset);
+        auto listed = [](std::string_view k) { int n = 0; for (const char* x : av::kPrisonerInteractionKeys) n += k == x; return n; };
+        ROW("31c a pardon and a release are among them once, taking a prisoner is not, and none is another kind's",
+            listed("pardon_interaction") == 1 && listed("release_from_prison_interaction") == 1 && listed("imprison_interaction") == 0 &&
+            [&] { for (const char* x : av::kRevokeInteractionKeys) if (listed(x)) return false;
+                  for (const char* x : av::kSchemeInteractionKeys) if (listed(x)) return false;
+                  return true; }());
+        av::Table t11;
+        t11.watch(MURCHAD);
+        ROW("31d no rule: recorded and passed", av::decide(t11, PRI, 7, MURCHAD, &s11) == av::Verdict::kRecord);
+        ROW("31e the rule drops his AI's pardon, and only that kind",
+            t11.set_rule(MURCHAD, PRI, true) && av::decide(t11, PRI, 7, MURCHAD, &s11) == av::Verdict::kDrop &&
+            av::decide(t11, REV, 7, MURCHAD, &s11) == av::Verdict::kRecord);
+        ROW("31f the seat's own (the bridge's post) and the player's flags pass",
+            av::decide(t11, PRI, 7, MURCHAD, &s11, av::bridge_own(av::Origin::kBridge, true)) == av::Verdict::kRecord &&
+            av::decide(t11, PRI, 0xe, MURCHAD, &s11) == av::Verdict::kPass);
+        ROW("31g the bit carries to the heir",
+            (t11.carry(MURCHAD, HEIR) & (1u << PRI)) != 0 && av::decide(t11, PRI, 7, HEIR, &s11) == av::Verdict::kDrop);
     }
     std::printf("%d rows, %d failed\n", g_rows, g_fail);
     return g_fail ? 1 : 0;

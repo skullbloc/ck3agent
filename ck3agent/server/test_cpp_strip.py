@@ -44,7 +44,22 @@ HOME = "bridge/scripts/cpp_strip.py"
 #: a lambda (<lambda:LINE>), a class body (class NAME) or the module body
 #: (<module>). A path prefix (a directory, or one file) covers every unit in it.
 EXEMPT = {
+    "re/scripts/port_match/": "tools of the port to another build: they read the offset headers and our own sources once per port, ship nowhere, "
+                              "and a comment they misread leaves an action closed or a test_build_offsets row red",
+    "re/investigations/patch-adapt-1.21.2/": "the port's reach graph, the same: what it misses in a source is caught by the poisoned names",
+    ("scripts/series/rehearsal.py", "no_address"): "takes a web address out of a command line; no C++ is read",
+    ("scripts/test_win_build_offsets.py", "places"): "reads generated offset headers, one constant a line, and our own mark behind it",
     "re/specs/": "Paradox script (game .txt) parsers: `#` comments, not C++",
+    ("ck3demo/letters/sanitize.py", "<module>"):
+        "a character MAP (quote and backslash replaced in text bound for a .yml loc value), not a parser",
+    ("ck3demo/letters/test_letters.py", "test_known_attacks_are_inert"):
+        "hostile .yml strings fed to the sanitiser: test data, not a parser",
+    ("ck3demo/letters/test_letters.py", "test_the_stubs_text_check_refuses_what_the_bridge_refuses"):
+        "the bridge's forbidden-character list (quote and backslash among them) checked against the stub's: "
+        "test data, not a parser",
+    ("ck3demo/hostos/steam.py", "_tokens"):          # moved from app/install.py behind the host layer
+        "Valve KeyValues (Steam's libraryfolders.vdf / appmanifest .acf) tokenizer: VDF has // comments and "
+        "quoted strings, it is not C++ and never reads a bridge source",
     ("ck3agent/server/test_instruction_surface.py", "_close"): "parses Python source (redesign.py), not C++",
     ("ck3agent/server/test_instruction_surface.py", "_split_top"): "parses Python source (redesign.py), not C++",
     ("release/export.py", "strip_cmake_comments"): "CMake `#` comments, not C++",
@@ -62,6 +77,8 @@ EXEMPT = {
         "reads re/offsets headers line by line; no string literal there holds // (checked below)",
     ("scripts/gen_struct_docs.py", "parse_offsets"):
         "reads ck3_offsets.h's comment text on purpose (the generated docs carry it)",
+    ("scripts/offset_grades.py", "constants"):
+        "reads the comment text of the re/offsets headers on purpose (the grade stands in it)",
     "ck3agent/server/test_cpp_strip.py":
         "this census's own shape definitions and its mutant fixtures",
     ("release/overlay/ck3agent/_config.py", "<module>"):
@@ -197,7 +214,7 @@ def _tracked_py() -> dict[str, str]:
     except (OSError, subprocess.SubprocessError):
         names = []
     if not names:      # an export without .git: walk the tree (fails open: more, not fewer)
-        names = [str(p.relative_to(REPO)) for p in REPO.rglob("*.py")
+        names = [p.relative_to(REPO).as_posix() for p in REPO.rglob("*.py")
                  if ".git" not in p.parts and "build" not in p.parts]
     out = {}
     for n in names:

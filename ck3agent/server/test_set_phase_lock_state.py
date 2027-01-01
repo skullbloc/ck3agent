@@ -1,7 +1,7 @@
 """set_phase surfaces the bridge's `lock_state`, and observe
 carries it under posture.genome.
 
-In one recorded series the first set_phase reverted in 12 of 32 seats while the reply
+In recorded games the first set_phase reverted while the reply
 returned the declared genome (redesign.set_phase_impl, the note). The
 bridge says lock_state (live / quarantined / none) and world_epoch in both
 personality replies (bridge/src/personality.cpp do_get_ai_personality,
@@ -14,6 +14,11 @@ import os
 import sys
 
 import pytest
+
+#: nine values a seat might choose
+GENOME = {"boldness": 85, "energy": 90, "greed": -20, "rationality": 50, "vengefulness": 30, "compassion": -10,
+          "honor": 20, "zeal": 40, "sociability": 30}
+
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 R = pytest.importorskip("redesign")
@@ -46,7 +51,7 @@ class GW:
 
 
 def _set(reply):
-    return asyncio.run(R.set_phase_impl(GW(reply), phase="expansion", character_id=30853))
+    return asyncio.run(R.set_phase_impl(GW(reply), overrides=GENOME, character_id=30853))
 
 
 def test_the_emitter_says_the_keys_this_reads():

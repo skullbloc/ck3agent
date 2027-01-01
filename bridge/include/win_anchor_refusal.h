@@ -17,6 +17,7 @@
 // its handler degrades that field (and the parity plan grades it).
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -27,18 +28,19 @@ namespace bridge::win_anchor {
 //: base + this value is non-canonical: the generator's poison (CK3_WIN_UNMAPPED_N).
 inline constexpr bool rva_unmapped(uintptr_t rva) { return (static_cast<unsigned long long>(rva) >> 52) == 0x7FFull; }
 
+//: The size of a local buffer named by a header size. A size with no value on this build is no
+//: size at all; the code that uses the buffer is then not reached (build_gate.h), it only compiles.
+inline constexpr size_t buffer_size(uintptr_t size) { return rva_unmapped(size) ? 16 : size; }
+
 struct Need { const char* action; const char* anchor; uintptr_t rva; };
 
 //: action -> the engine entry its main path calls (one row per entry; an action may repeat).
 inline constexpr Need kNeeds[] = {
     {"send_decision",         "funcs::AI_TRY_DECISION_CORE",        ck3::funcs::AI_TRY_DECISION_CORE},
-    {"set_lifestyle_focus",   "funcs::SET_FOCUS_APPLY",             ck3::funcs::SET_FOCUS_APPLY},
-    {"set_education_focus",   "funcs::SET_FOCUS_APPLY",             ck3::funcs::SET_FOCUS_APPLY},
-    {"set_council_task",      "funcs::COUNCIL_TASK_CMD_EXECUTE",    ck3::funcs::COUNCIL_TASK_CMD_EXECUTE},
+    {"set_council_task",      "funcs::COUNCIL_TASK_CMD_IS_VALID",    ck3::funcs::COUNCIL_TASK_CMD_IS_VALID},
     {"construction_check",    "funcs::ADD_CONSTRUCTION_VALIDITY",   ck3::funcs::ADD_CONSTRUCTION_VALIDITY},
     {"construct_building",    "funcs::ADD_CONSTRUCTION_EXECUTE",    ck3::funcs::ADD_CONSTRUCTION_EXECUTE},
     {"unlock_perk",           "add_lifestyle_perk_cmd::EXECUTE",    ck3::add_lifestyle_perk_cmd::EXECUTE},
-    {"move_capital",          "funcs::CAPITAL_RELOCATE",            ck3::funcs::CAPITAL_RELOCATE},
     {"appoint_councillor",    "funcs::SWAP_COUNCIL_RAW_LEAF",       ck3::funcs::SWAP_COUNCIL_RAW_LEAF},
     // maa_recruit and hire_mercenary build their command from its vtables on Windows
     {"maa_recruit",           "funcs::CREATE_MAA_REGIMENT_CMD_VTABLE", ck3::funcs::CREATE_MAA_REGIMENT_CMD_VTABLE},
@@ -50,7 +52,17 @@ inline constexpr Need kNeeds[] = {
     {"set_title_law",         "funcs::ADD_TITLE_LAW_COMMAND_CTOR",  ck3::funcs::ADD_TITLE_LAW_COMMAND_CTOR},
     // The costed command path (crown/tribal authority, succession) is built on Windows
     // from the command's vtables; the uncosted setter (ADD_REALM_LAW) refuses inside the handler.
+#ifdef CK3_TARGET_1_21_2   // the window's own orders alone (action_handlers.cpp kWindowOrderAlways)
+    {"set_lifestyle_focus",   "funcs::SET_FOCUS_CMD_CTOR",          ck3::funcs::SET_FOCUS_CMD_CTOR},
+    {"set_education_focus",   "funcs::SET_FOCUS_CMD_CTOR",          ck3::funcs::SET_FOCUS_CMD_CTOR},
+    {"move_capital",          "funcs::SET_REALM_CAPITAL_CMD_BUILD", ck3::funcs::SET_REALM_CAPITAL_CMD_BUILD},
+    {"change_realm_law",      "funcs::CHANGE_LAW_CMD_CTOR",         ::funcs::CHANGE_LAW_CMD_CTOR},
+#else
+    {"set_lifestyle_focus",   "funcs::SET_FOCUS_APPLY",             ck3::funcs::SET_FOCUS_APPLY},
+    {"set_education_focus",   "funcs::SET_FOCUS_APPLY",             ck3::funcs::SET_FOCUS_APPLY},
+    {"move_capital",          "funcs::CAPITAL_RELOCATE",            ck3::funcs::CAPITAL_RELOCATE},
     {"change_realm_law",      "funcs::ADD_LAW_CMD_VTABLE",          ck3::funcs::ADD_LAW_CMD_VTABLE},
+#endif
 };
 
 //: set_ai_veto kinds whose command class is matched by a vtable with no Windows

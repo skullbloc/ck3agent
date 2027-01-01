@@ -346,9 +346,10 @@ extern "C" void ck3_win_drain_faults(FILE* log) {
                      static_cast<unsigned long>(r.code), static_cast<unsigned long>(r.tid), a,
                      poisoned ? " (poisoned RVA)" : "",
                      static_cast<unsigned long long>(r.rip - reinterpret_cast<std::uintptr_t>(self)));
+        const unsigned long long base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
         if (poisoned)
             std::fprintf(log, "[CK3-Bridge]   poison_index=%llu field_offset=0x%llx\n",
-                         (a >> 40) & 0xFFF, (a - 0x140000000ull) & 0xFFFFFFFFFFull);
+                         ((a - base) >> 40) & 0xFFF, (a - base) & 0xFFFFFFFFFFull);
     }
     if (log) std::fflush(log);
 }

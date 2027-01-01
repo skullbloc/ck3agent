@@ -111,6 +111,8 @@ BRIDGE_ACTION("create_title", do_create_title)
 BRIDGE_ACTION("pause_game", case_pause_game)
 BRIDGE_ACTION("unpause_game", case_unpause_game)
 BRIDGE_ACTION("set_speed", case_set_speed)
+// The game's own Exit to Desktop, with its exit save (quit_game.h). For the program that started the game, not for a seat.
+BRIDGE_ACTION("quit_game", do_quit_game)
 
 // --- SDL Input Injection ---
 #ifdef CK3_BRIDGE_DEBUG_VERBS
@@ -189,10 +191,10 @@ BRIDGE_ACTION("query_scheme_inits", do_query_scheme_inits)
 BRIDGE_ACTION("query_marriage_observations", do_query_marriage_observations)
 BRIDGE_ACTION("query_council_tasks", do_query_council_tasks)
 BRIDGE_ACTION("query_council", do_query_council)
-BRIDGE_ACTION("query_character_memories", do_query_character_memories)
 BRIDGE_ACTION("query_fabricate_targets", do_query_fabricate_targets)
 // The engine's create-title verdict and price, read on the game thread.
 BRIDGE_ACTION("query_create_title_cost", do_query_create_title_cost)
+BRIDGE_ACTION("query_maa_check", do_query_maa_check)
 BRIDGE_ACTION("query_factions", do_query_factions)
 BRIDGE_ACTION("query_faction_threat", do_query_faction_threat)
 BRIDGE_ACTION("query_vassal_loyalty", do_query_vassal_loyalty)
@@ -332,6 +334,7 @@ BRIDGE_ACTION("query_research_speed", do_query_research_speed)
 #ifdef CK3_BRIDGE_DEBUG_VERBS
 BRIDGE_ACTION("memory_probe", do_query_memory_probe)
 BRIDGE_ACTION("resolve_global", do_query_resolve_global)
+BRIDGE_ACTION("query_asked_as_played", do_query_asked_as_played)
 #endif
 
 // --- Pause/Speed via event_handler (new protocol names) ---

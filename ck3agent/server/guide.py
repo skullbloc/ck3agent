@@ -47,7 +47,6 @@ refused `guide_page_changed`, never served.
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -61,10 +60,12 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 try:                                    # imported as ck3agent.server.guide (scripts)
     from . import instance as _instance
     from . import cycle_cadence as _cc
+    from . import file_lock as _file_lock
     from .channel import ENV_SEAT, ENV_EPISODE_ID, KING, is_duke
 except ImportError:                     # imported flat as `guide` (the server)
     import instance as _instance        # type: ignore[no-redef]
     import cycle_cadence as _cc         # type: ignore[no-redef]
+    import file_lock as _file_lock      # type: ignore[no-redef]
     from channel import ENV_SEAT, ENV_EPISODE_ID, KING, is_duke  # type: ignore[no-redef]
 
 
@@ -99,7 +100,7 @@ ROLE_KING = "king"
 ROLE_DUKE = "duke"
 ROLES = (ROLE_KING, ROLE_DUKE)
 #: The two files the manifest declares per role: the play file (the seat's
-#: play-dir CLAUDE.md) and the goal text (the seat's `ck3agent run --goal`).
+#: instructions in its play folder) and the goal text (the seat's `ck3agent run --goal`).
 ROLE_FILE_KINDS = ("play", "goal")
 
 #: Boot refusals (typed).
@@ -126,7 +127,7 @@ GATE_UNAVAILABLE = "guide_unavailable"
 
 #: The sealed artefact's name in a bundle.
 LOG_NAME = "guide_log.jsonl"
-PRODUCER = "v4instr"
+PRODUCER = "guide"
 
 _TOPIC_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -434,14 +435,14 @@ def append(path: os.PathLike | str, rec: Mapping[str, Any]) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p.with_name(p.name + ".lock"), "a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        _file_lock.lock(lock)
         try:
             with p.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(dict(rec), sort_keys=True) + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            _file_lock.unlock(lock)
 
 
 def read_records(path: os.PathLike | str) -> list[dict]:

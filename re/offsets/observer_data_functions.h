@@ -379,7 +379,7 @@ constexpr uintptr_t SECONDARY_VTABLE_VPTR    = 0xba91420;  // HIGH
 // At entry it stores RDI to RBX, then writes PRIMARY_VTABLE_VPTR to *this+0
 // and SECONDARY_VTABLE_VPTR to *this+0x10. Stores arg3 (rdx → r14) at *this+0xd0.
 // Single caller: the wrapper at CONSTRUCTOR_WRAPPER below.
-constexpr uintptr_t CONSTRUCTOR_BODY         = 0x59169a0;  // HIGH
+constexpr uintptr_t CONSTRUCTOR_BODY         = 0x59169a0;  // MEDIUM (cited, not read again)
 
 // new() + ctor wrapper. Signature: (owner_obj=rdi, arg2=rsi, arg3=rdx).
 // Allocates 0x208 bytes via operator new, calls CONSTRUCTOR_BODY,

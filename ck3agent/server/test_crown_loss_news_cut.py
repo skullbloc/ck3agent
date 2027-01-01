@@ -41,9 +41,9 @@ def _base(module: str):
                        capture_output=True, text=True)
     if r.returncode != 0:
         pytest.skip("the base commit is not in this clone")
-    p = Path(os.environ.get("TMPDIR", "/tmp")) / f"{module}_tk41base_{os.getpid()}.py"
+    p = Path(os.environ.get("TMPDIR", "/tmp")) / f"{module}_base_{os.getpid()}.py"
     p.write_text(r.stdout)
-    spec = importlib.util.spec_from_file_location(f"{module}_tk41base", p)
+    spec = importlib.util.spec_from_file_location(f"{module}_base", p)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     p.unlink()
@@ -197,14 +197,14 @@ def test_2_RED_the_old_share_formula_is_the_recorded_inspect_number():
     assert round(r / (r + 100.0) * 100.0, 2) == 51.78
 
 
-def test_2_the_one_power_is_the_games_and_grades_the_threat():
+def test_2_the_one_power_is_the_games():
     q = _f75(FX["t53_query_factions"]["factions"])
     assert FL.faction_power(q) == 107.38
-    row = {"power_ratio": q["power_ratio"], "discontent": q["discontent_pct"], "threat_level": "medium"}
-    assert FL.graded_threat(row) == "high"                           # over 100: as strong as the ruler
+    assert FL.over_threshold({"power_ratio": q["power_ratio"], "power_threshold": 80})
     # Pepin's faction at turn 90: share 53.67 read "medium" at discontent 74; its power is 115.9, over the threshold
     p90 = 53.67 / (100 - 53.67) * 100
-    assert FL.graded_threat({"power_ratio": p90, "discontent": 74.0, "threat_level": "medium"}) == "high"
+    assert FL.over_threshold({"power_ratio": p90, "power_threshold": 80})
+    assert not FL.over_threshold({"power_ratio": 53.67, "power_threshold": 80})
     assert FL.faction_power({"power_pct_of_liege": 90.0}) == 90.0     # a reply without power_ratio (new bridge)
     assert FL.faction_power({}) is None
 
@@ -217,7 +217,8 @@ def test_2_every_reader_calls_the_one_power():
         assert "faction_power(" in src, mod
     cpp = (ROOT / "bridge" / "src" / "query_handlers.cpp").read_text()
     assert "power_ratio / (power_ratio + 100.0)" not in cpp
-    assert "double power_pct_of_liege = (power_ratio >= 0) ? power_ratio : 0.0;" in cpp
+    row = cpp.split('r.key("power_pct_of_liege");', 1)[1][:160]
+    assert "value_double(power_ratio)" in row and "value_null()" in row       # the same number; unread is not 0
 
 
 # ── 3. the liege change's cause ──────────────────────────────────────────────────────────────────────────────────
@@ -244,7 +245,7 @@ def test_3_RED_the_base_offers_the_veto_that_is_set():
 def test_3_a_new_liege_who_is_the_old_lieges_vassal_was_put_above_you():
     row, snap = _t98(liege_of_liege=15236)
     got = N.liege_cause(row, {}, {"liege_id": 15236}, snap)
-    assert got["cause"] == "placed_under_his_vassal" and "closes_it" not in got
+    assert got["cause_inferred"] == "placed_under_his_vassal" and "closes_it" not in got
     assert "28873 is a vassal of 15236" in got["how"]
 
 
@@ -282,7 +283,7 @@ def test_4_the_fall_is_named_by_the_post_whose_price_it_matches():
     lo, hi = N._ordinal_of("0869.08.20"), N._ordinal_of("0869.11.18")
     m = N.price_match("prestige", -499.86, {"ai_vetoed": n["ai_vetoed"]}, lo, hi, 14.9)
     assert m["prestige"] == -500.0 and m["what"] == "court_type (court_scholarly)" and m["date"] == "0869.10.06"
-    assert "veto dropped that post" in m["words"]
+    assert "veto dropped that post" in m["words"] and "can be chance" in m["words"] and "if the match is right" in m["words"]
     # CONTROL: a fall no recorded price matches names nothing
     assert N.price_match("prestige", -300.0, {"ai_vetoed": n["ai_vetoed"]}, lo, hi, 14.9) is None
 
@@ -322,7 +323,7 @@ def test_5_a_priced_row_inside_a_picks_window_comes_out_of_it(monkeypatch):
 def test_5_months_to_the_price_at_the_net_income():
     R = pytest.importorskip("redesign")
     assert R.months_to_target(768.9, {"monthly": -11.66, "from": "a", "to": "b"})["months"] is None
-    assert "never" in R.months_to_target(768.9, {"monthly": -11.66})["why"]
+    assert "the purse fell" in R.months_to_target(768.9, {"monthly": -11.66})["why"]
     assert R.months_to_target(768.9, {"monthly": 12.0})["months"] == 65
     assert R.months_to_target(10, None)["why"].startswith("no step read yet")
     # live 0905.01.08: a 7-day step holding a surrender's gold read -1036.92 a month; a short step gives no month
@@ -366,7 +367,7 @@ def test_7_the_record_refused_the_surrender():
     assert r["result"]["interaction"] == "end_war_attacker_defeat_interaction"
 
 
-def test_7_a_refused_surrender_is_sent_as_end_war_we_yield(monkeypatch):
+def test_7_a_refused_surrender_stays_refused(monkeypatch):
     R = pytest.importorskip("redesign")
     import test_war_intents as W
 
@@ -379,15 +380,4 @@ def test_7_a_refused_surrender_is_sent_as_end_war_we_yield(monkeypatch):
                                     "rejection_reason": "interaction_not_valid_for_target"}]}})
     env = asyncio.run(R.do_impl(gw, intent="make_peace", character_id=W.ME,
                                 args={"war_id": W.WAR, "terms": "surrender"}))
-    sent = [p for a, p in gw.writes if a == "script_action"]
-    assert any(p.get("template") == "end_war" and p.get("terms") == "we_yield" and p.get("target_id") == W.ENEMY
-               for p in sent), gw.writes
-    assert env["result"]["routed"]["sent_instead"]["args"] == {"enemy_id": W.ENEMY, "terms": "we_yield"}
-    # CONTROL: a refused white peace is not routed (it needs his answer)
-    gw2 = W.WarGateway(replies={"query_wars": W._active(W._war_row()),
-                                "query_intent_results": {"results": [
-                                    {"intent_id": "si_100_1_1", "status": "rejected",
-                                     "rejection_reason": "interaction_not_valid_for_target"}]}})
-    env2 = asyncio.run(R.do_impl(gw2, intent="make_peace", character_id=W.ME,
-                                 args={"war_id": W.WAR, "terms": "white_peace"}))
-    assert not [p for a, p in gw2.writes if a == "script_action"] and "routed" not in (env2.get("result") or {})
+    assert [a for a, _ in gw.writes] == ["send_interaction"] and env["verdict"] == "rejected"

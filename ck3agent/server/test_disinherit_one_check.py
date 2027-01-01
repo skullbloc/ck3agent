@@ -107,14 +107,10 @@ def test_1_succession_plans_block_is_the_same_verdict_as_the_lever_row():
     ruler = {"id": MURCHAD, "dynasty_id": 2044, "children": [DONNCHAD], "primary_title_id": 518}
     lev = run(R._succession_levers(gw, MURCHAD, [{"id": DONNCHAD}], ruler))["disinherit"]
     assert lev["available"] is False and lev["why_not"] == PF.MYSTICAL_ANCESTORS_WHY
-    assert gw.checks and gw.checks[0]["interaction_type"] == "disinherit_interaction"
+    assert "disinherit_interaction" in [c["interaction_type"] for c in gw.checks]
     # the lever row of the same son, from the same check: the same verdict
-    fc = {"younger_shares": [{"id": DONNCHAD, "fate": "leaves_realm", "takes": [473]}]}
-    fc_in = {"ruler_tier": 3, "succession_law": "confederate_partition_succession_law",
-             "gender_law": "male_preference_law", "primary_heir_id": BRIAN, "held_counties": 3,
-             "children": [{"id": BRIAN, "alive": True, "is_female": False},
-                          {"id": DONNCHAD, "alive": True, "is_female": False}]}
-    rows = PF.lever_rows(fc, fc_in, ruler={"id": MURCHAD, "prestige": 900, "piety": 900},
+    fc = {"younger_shares": [{"id": DONNCHAD, "fate": "leaves_realm", "takes": ["d_ulster"]}]}
+    rows = PF.lever_rows(fc, ruler={"id": MURCHAD, "prestige": 900, "piety": 900},
                          dynasty={"head_character_id": MURCHAD, "renown": 5000},
                          children=[{"id": DONNCHAD, "age": 0}],
                          checks={("disinherit_interaction", DONNCHAD): MYSTIC})
@@ -183,36 +179,16 @@ def test_4_the_law_lever_carries_crown_authority(monkeypatch):
 
 # ── 5: the forecast says what its takes are ───────────────────────────────────────────────────────────────────────
 
-def test_5_a_share_of_several_titles_carries_the_limit():
-    kids = [{"id": BRIAN, "alive": True, "is_female": False, "name": "Brian"},
-            {"id": DONNCHAD, "alive": True, "is_female": False, "name": "Donnchad"}]
-    sim = {"partition_heir_basis": "children",
-           "heirs": [{"character_id": BRIAN, "titles": [{"title_id": 518, "tier": 3}, {"title_id": 519, "tier": 2}]},
-                     {"character_id": DONNCHAD, "titles": [{"title_id": 473, "tier": 3}, {"title_id": 474, "tier": 2},
-                                                           {"title_id": 513, "tier": 2}]}]}
-    fc = PF.forecast_from_reads(ruler={"ruler_tier": 3}, law_names=["confederate_partition_succession_law",
-                                                                    "male_preference_law"],
-                                children=kids, sim=sim, primary_heir_id=BRIAN, held_counties=3)
-    assert fc["younger_shares"][0]["takes"] == [473, 474, 513]
-    assert fc["takes_limit"] == PF.TAKES_LIMIT
-    # CONTROL: one title, no limit said
-    sim["heirs"][1]["titles"] = [{"title_id": 474, "tier": 2}]
-    fc = PF.forecast_from_reads(ruler={"ruler_tier": 3}, law_names=["confederate_partition_succession_law",
-                                                                    "male_preference_law"],
-                                children=kids, sim=sim, primary_heir_id=BRIAN, held_counties=3)
-    assert "takes_limit" not in fc
-
-
 # ── 6: the vassal join names the road no read records ─────────────────────────────────────────────────────────────
 
-def test_6_a_join_with_no_cause_names_the_fealty_offer():
+def test_6_a_growth_no_read_explains_says_so_and_names_no_offer():
     N.reset()
-    row = N.vassals_joined({"actor_id": MURCHAD, "realm_counties": 10, "date": "1091.10.09"},
-                           {"actor_id": MURCHAD, "realm_counties": 13, "date": "1091.10.16"}, {})
-    assert "cause_unread" in row and "offer_fealty_interaction" in row["or_his_offer"]
-    # CONTROL: an offer of the seat's AI counted in the step is the cause, and the fealty words are not added
-    row = N.vassals_joined({"actor_id": MURCHAD, "realm_counties": 10, "ai_vassal_offers_sent": [{"count": 0}]},
+    row = N.realm_grew({"actor_id": MURCHAD, "realm_counties": 10, "date": "1091.10.09"},
+                       {"actor_id": MURCHAD, "realm_counties": 13, "date": "1091.10.16"}, {})
+    assert row["not_read"].startswith("how:") and "offer" not in str(row)
+    # an offer of the seat's AI counted in the step is told as sent, not as the cause
+    row = N.realm_grew({"actor_id": MURCHAD, "realm_counties": 10, "ai_vassal_offers_sent": [{"count": 0}]},
                            {"actor_id": MURCHAD, "realm_counties": 13, "date": "1091.10.17",
                             "ai_vassal_offers_sent": [{"count": 1, "last": "1091.10.12"}]}, {})
-    assert row["cause"] == "your_ai_offered_vassalage" and "or_his_offer" not in row
+    assert "not read" in row["offers_sent"] and "how" not in row
     N.reset()

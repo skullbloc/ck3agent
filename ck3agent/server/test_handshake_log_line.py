@@ -117,10 +117,13 @@ def test_the_kept_ack_is_0600_in_a_0700_dir(monkeypatch, tmp_path):
     finally:
         os.umask(old)
     path = tmp_path / "tele" / bc.HANDSHAKE_ACK_FILE
+    if os.name == "nt":                 # no such modes; the file is in the user's own profile
+        return
     assert stat.S_IMODE(path.stat().st_mode) == 0o600, oct(path.stat().st_mode)
     assert stat.S_IMODE((tmp_path / "tele").stat().st_mode) == 0o700
 
 
+@pytest.mark.skipif(os.name == "nt", reason="no O_NOFOLLOW; the directory is the user's own profile")
 def test_a_symlinked_tmp_is_not_followed(monkeypatch, tmp_path):
     (tmp_path / "tele").mkdir(mode=0o700)
     victim = tmp_path / "victim"

@@ -271,7 +271,7 @@ def hook_outputs() -> dict[str, str]:
 
 
 def all_texts() -> dict[str, str]:
-    texts = {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in instruction_files()}
+    texts = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in instruction_files()}
     texts["mcp_server instructions"] = ms.mcp.instructions or ""
     # The `next` line every refusal carries tells the player what to call.
     import redesign

@@ -2,7 +2,8 @@
 from its recorded reply.
 
 - cbs handed a Ducal Conquest ready call with `cb_title_id 0` (1074.01.10, Ulster 62947), declare_war sent it
-and the game refused it blaming cost or "the engine's own rule" (1074.05.09); the same call with c_ulster applied.
+and the game refused it blaming cost or "the engine's own rule" (1074.05.09); the same call with a title applied. The title is the uncreated duchy
+(00_conquest.txt: target_title_tier = duchy).
 - the purse's "unexplained" gold, the claim-letter rule set at gold 0.56, the debt sentence.
 - isolate_family_decision priced "free (no cost block)"; its effect fires epidemic_events.0100 (-350).
 Rules read from the game's own files are checked against the install when one is present, skipped otherwise.
@@ -18,8 +19,11 @@ import event_prices as EP
 import news
 import redesign as R
 import seat_events as SE
+import shown as SH
 from test_ireland_walk_replies import Gw, cbs_by_target
 import test_script_actions as SA
+from test_event_rule_attacker import told, with_table  # noqa: E402
+from test_ai_terms import needs_game  # noqa: E402
 
 ME, ULSTER_LORD, C_ULSTER, D_ULAID = 31506, 62947, 474, 466
 GAME = Path(os.environ.get("CK3_GAME_DIR") or
@@ -50,7 +54,7 @@ def _fresh(monkeypatch):
 # ── A title-scoped casus belli with no title ────────────────────────────────────────────
 
 #: the bridge's cbs row for Ulster as a seated game's reply shows it (1074.05.09: valid, target_mode 1, title 0)
-DUCAL_ROW = {"cb_key": "ducal_conquest_cb", "valid": True, "scope": "county", "target_mode": 1, "cb_title_id": 0,
+DUCAL_ROW = {"cb_key": "ducal_conquest_cb", "valid": True, "scope": "duchy", "target_mode": 1, "cb_title_id": 0,
              "family": "conquest", "cost_prestige": 50, "cost_piety": 0, "affordable": None, "requirements_unmet": [],
              "grants": "one county", "notes": ["title-targeted: REQUIRES cb_title_id to dispatch"]}
 CBS = {"target_state": {"independent": True, "imprisoned": False, "in_alliance": False, "in_truce": False,
@@ -85,32 +89,33 @@ def _cbs_gw(gold=1.44, ct=CT):
     return gw
 
 
-def test_1a_cbs_hands_one_row_per_eligible_county_with_its_title():
+def test_1a_cbs_hands_one_row_per_eligible_duchy_with_its_title():
     res = run(R.cbs_impl(_cbs_gw(), target_id=ULSTER_LORD, character_id=ME))["result"]
     (o,) = res["valid_options"]
-    assert o["declare_args"]["cb_title_id"] == C_ULSTER and o["cb_title_id"] == C_ULSTER, o.get("declare_args")
+    assert o["declare_args"]["cb_title_id"] == D_ULAID and o["cb_title_id"] == D_ULAID, o.get("declare_args")
     (row,) = o["by_title"]
-    assert row["title"] == "c_ulster" and row["duchy"] == "d_ulaid"
-    assert row["declare_args"] == {"target_id": ULSTER_LORD, "cb": "ducal_conquest_cb", "cb_title_id": C_ULSTER,
+    assert row["title"] == "d_ulaid" and row["his_counties"] == ["c_ulster"]
+    assert row["declare_args"] == {"target_id": ULSTER_LORD, "cb": "ducal_conquest_cb", "cb_title_id": D_ULAID,
                                    "claimant_id": None}
     assert row["if_you_lose"]["prestige"] == -150 and "you" not in row["if_you_lose"]
-    assert "neighbor_land" in o["title_rule"]
+    assert o["title_rule"] == R.DUCAL_TITLE_RULE
 
 
-def test_1b_in_debt_the_blocked_row_names_the_county_too():
+def test_1b_in_debt_the_blocked_row_names_the_duchy_too():
     res = run(R.cbs_impl(_cbs_gw(gold=-2.68), target_id=ULSTER_LORD, character_id=ME))["result"]
     (b,) = res["blocked_now"]
-    assert b["declare_args"]["cb_title_id"] == C_ULSTER and [t["title"] for t in b["by_title"]] == ["c_ulster"]
-    assert b["cb_title_id"] == C_ULSTER
+    assert b["declare_args"]["cb_title_id"] == D_ULAID and [t["title"] for t in b["by_title"]] == ["d_ulaid"]
+    assert b["cb_title_id"] == D_ULAID
     assert b["blocked_by"][0]["fix"].startswith("in debt: no declaration is possible")
     assert "out of debt in 0.9 months at +2.9 a month" in b["blocked_by"][0]["fix"]
 
 
-def test_1c_no_eligible_county_means_no_ready_call():
+def test_1c_no_eligible_duchy_means_no_ready_call():
     ct = {"duchies": [dict(CT["duchies"][1])]}          # only the created duchy
     res = run(R.cbs_impl(_cbs_gw(ct=ct), target_id=ULSTER_LORD, character_id=ME))["result"]
-    (o,) = res["valid_options"]
-    assert "declare_args" not in o and "without the title" in o["declare_args_unavailable"]
+    assert res["valid_options"] == []
+    (o,) = res["blocked_now"]
+    assert "declare_args" not in o and "without the title" in o["blocked_by"][0]["fix"]
 
 
 def _declare_gw(gold=1.44):
@@ -126,33 +131,31 @@ def _declare_gw(gold=1.44):
     return G(SA.ran("declare_war", guard="refused"))
 
 
-def test_1d_declare_war_with_title_0_is_refused_before_sending_naming_the_county():
+def test_1d_declare_war_with_title_0_is_refused_before_sending_naming_the_duchy():
     """The recorded call (1074.05.09): declare_args {target 62947, ducal_conquest_cb, cb_title_id 0}."""
     gw = _declare_gw()
     env = run(R.declare_war_impl(gw, ME, declare_args={"target_id": ULSTER_LORD, "cb": "ducal_conquest_cb",
-                                                       "cb_title_id": 0, "claimant_id": None},
-                                 confirm_straddle=True))
+                                                       "cb_title_id": 0, "claimant_id": None}))
     b = env["blocked"]
     assert env["verdict"] == "rejected" and b["raw_reason"] == "cb_title_required", b
-    assert "c_ulster" in b["summary"] and "nothing was sent" in b["summary"]
-    assert b["fix"]["args"]["declare_args"]["cb_title_id"] == C_ULSTER
+    assert "d_ulaid" in b["summary"] and "nothing was sent" in b["summary"]
+    assert b["fix"]["args"]["declare_args"]["cb_title_id"] == D_ULAID
     assert SA.scripts_sent(gw) == [], "nothing sent"
 
 
-def test_1d_CONTROL_with_the_county_it_is_sent():
+def test_1d_CONTROL_with_the_duchy_it_is_sent():
     gw = _declare_gw()
     run(R.declare_war_impl(gw, ME, declare_args={"target_id": ULSTER_LORD, "cb": "ducal_conquest_cb",
-                                                 "cb_title_id": C_ULSTER, "claimant_id": None},
-                           confirm_straddle=True))
+                                                 "cb_title_id": D_ULAID, "claimant_id": None}))
     assert len(SA.scripts_sent(gw)) == 1
 
 
 def test_1e_plan_war_and_cbs_loss_carry_the_defeat_prestige():
-    lp = R.loss_price("ducal_conquest_cb", 4.6)
-    assert lp["prestige"] == -150 and lp["gold"] == -110.4 and "you" not in lp
-    # a claim war's defeat is -10 x the war's prestige factor, which the engine sets and no read gives: no number
-    claim = R.loss_price("claim_cb", 2.66)
-    assert isinstance(claim["prestige"], str) and "-10 x" in claim["prestige"] and "prestige_not_read" in claim
+    lp = R.loss_price("ducal_conquest_cb")
+    assert lp["prestige"] == -150 and lp["gold"] == R.GOLD_NOT_READ and "you" not in lp
+    # a claim war's defeat is worked out for each war: words, no number and no script
+    claim = R.loss_price("claim_cb")
+    assert claim["prestige"] == DG.LOSS_SHOWN and "prestige_not_read" in claim
 
 
 # ── Debt ────────────────────────────────────────────────────────────────────────────────
@@ -163,8 +166,8 @@ def test_2a_the_purse_prices_raised_armies():
     g = news._resource_change(prev, snap, "gold")
     (row,) = [r for r in g["in_this_step"] if r["what"].startswith("armies raised")]
     assert row["expected"] == pytest.approx(-0.003 * 1500 * (171 / 30.44), abs=0.05)
-    assert "GOLD_COST_PER_SOLDIER" in row["basis"]
-    assert g["likely"]["expenses_not_in_the_income_read"] < 0
+    assert "upkeep" in row["basis"]
+    assert "likely" not in g and "men-at-arms upkeep" in g["income"]["leaves_out"]
 
 
 def test_2a_CONTROL_no_armies_no_row():
@@ -185,21 +188,16 @@ def _rule_gw(gold, learning=12):
     return gw
 
 
-def test_2b_an_always_pay_letter_rule_at_low_gold_says_its_cost_and_the_debt():
+@needs_game
+def test_2b_an_always_pay_letter_rule_at_low_gold_says_it_can_leave_a_debt_and_not_the_price():
     """Turn 9 (1069.10.02): `option .a` set at gold 0.56; the letter cost 84 and left -86.11. without
-    args.debt the rule is floored at the price (test_reply_pages_and_partition_forecast); with it, it is set as asked and says its cost and debt."""
-    env = run(SE.do_event_rule(_rule_gw(0.56), {"op": "set", "event": "court_chaplain_task.0301", "answer": "option",
+    args.debt the rule is floored at the price (test_reply_pages_and_partition_forecast); with it, it is set as asked.
+    What the letter asks is shown when it comes."""
+    told("court_chaplain_task.0301", ["court_chaplain_task.0301.a", "court_chaplain_task.0301.b"])
+    env = run(SE.do_event_rule(with_table(_rule_gw(0.56)), {"op": "set", "event": "court_chaplain_task.0301", "answer": "option",
                                                 "option": "court_chaplain_task.0301.a", "debt": True}, ME, None))
-    cw = env["result"]["cost_warning"]
-    assert cw["each_letter"] == 84.0 and cw["after_one_letter"] == -83.44 and "below 0" in cw["debt"]
-    assert cw["months_to_repay"] == round(83.44 / 2.71, 1)
-    assert cw["instead"]["args"]["args"]["answer"] == "pay_if"
-
-
-def test_2b_CONTROL_with_gold_to_cover_it_no_warning():
-    env = run(SE.do_event_rule(_rule_gw(150.0), {"op": "set", "event": "court_chaplain_task.0301",
-                                                 "answer": "option", "option": "court_chaplain_task.0301.a"}, ME, None))
-    assert "cost_warning" not in env["result"]
+    res = env["result"]
+    assert "into debt" in res["claim_letter"] and "cost_warning" not in res and "84" not in str(res)
 
 
 def test_2d_the_debt_sentence():
@@ -209,20 +207,14 @@ def test_2d_the_debt_sentence():
 
 # ── A decision that fires a priced event is not free ────────────────────────────────────
 
-def test_3a_isolate_family_is_priced_by_the_event_it_fires():
+def test_3a_a_decision_shows_no_price_of_an_event_that_follows_it():
     need_game()
-    p = EP.decision_price("isolate_family_decision")
-    assert "free" not in p and p["prestige"] == -350
-    assert "epidemic_events.0100" in [f["event"] for f in p["fires"]]
-    a = {"what": "decision", "key": "isolate_family_decision"}
-    SE.decision_row_price(a, {})
-    assert a["price"] == {"prestige": -350} and any("epidemic_events.0100: .a -350" in w for w in a["fires"])
-
-
-def test_3b_CONTROL_a_decision_that_fires_nothing_stays_free():
-    need_game()
-    p = EP.decision_price("take_vow_of_poverty_decision")
-    assert p.get("free") is True and "fires no event" in p["basis"]
+    for key in ("isolate_family_decision", "take_vow_of_poverty_decision"):
+        a = {"what": "decision", "key": key}
+        SE.decision_row_price(a, {})
+        # the two read alike: no price block, and no word that one of them costs prestige later
+        assert a["price"] == SH.NO_PRICE and a["price_basis"] == SH.DECISION_NOTE, a
+        assert "350" not in str(a) and "epidemic" not in str(a)
 
 
 def test_2e_a_kingdom_short_of_gold_says_how_many_months_of_income():

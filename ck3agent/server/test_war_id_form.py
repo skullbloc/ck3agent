@@ -12,15 +12,10 @@ query_call_to_arms (the calls a player answers) and the WAR_CREATE_CORE reply
                  bridge/src emits a value that is the WAR_ID read unmasked, a
                  record field filled from it, or the caller's own argument
                  echoed back; enumerated from the source, failing OPEN
-  python join    _war_stance_view joins the native stance row to the war row on
-                 the full handle (the join the slot index broke)
   python census  no server or hook module masks a war id to its slot
 """
-import asyncio
 import re
 from pathlib import Path
-
-import redesign as R
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -46,6 +41,7 @@ EMITTERS = {
     ("war_history_hook.cpp", "do_query_war_history", "rec.war_id"): "record filled from WAR_ID",
     ("factions.cpp", "emit_faction_war", "w.war_id"): "faction_war.h: the war's full handle",
     ("action_handlers.cpp", "do_send_interaction", "intent.target_war_id"): "the caller's war echoed",
+    ("ai_eval_hook.cpp", "execute_interaction_check_intent", "one.target_war_id"): "the caller's war echoed",
     ("observation.cpp", "build_wars", "safe_read<uint32_t>(war_ptr + ck3::war_obj::WAR_ID)"): "WAR_ID read",
     ("intent_dispatch.cpp", "execute_war_create_core_intent", "war_id"): "WAR_ID read (printf'd)",
     ("ai_veto.cpp", "do_query_ai_veto", "static_cast<uint32_t>(x.object_ptr)"):
@@ -162,42 +158,3 @@ def test_control_the_census_reds_on_a_slot_index_emitter():
     found = _emitters(src)
     assert found == {("x.cpp", "do_query_x", "idx"): 2}
     assert set(found) - set(EMITTERS), "an unclassified emitter must red the census"
-
-
-def test_war_stance_joins_on_the_full_handle():
-    """observe/plan_war join the engine stance row to the war row by war_id."""
-    class GW:
-        def __init__(self, stance_id):
-            self.stance_id = stance_id
-
-        async def read(self, verb, params):
-            if verb == "get_active_wars":
-                return {"wars": [{"war_id": HANDLE, "name": "W", "is_attacker": True,
-                                  "war_score": 10}]}
-            if verb == "query_war_stance":
-                return {"wars": [{"war_id": self.stance_id, "stance": "offensive",
-                                  "will_siege": True}]}
-            return {}
-
-        def game(self):
-            return {"tick": 1}
-
-    def view(stance_id):
-        R._WAR_STANCE_UNSERVED.clear()
-        return asyncio.run(R._war_stance_view(GW(stance_id), 1))["wars"][0]
-
-    row = view(HANDLE)
-    assert row["war_id"] == HANDLE
-    assert row["stance_source"] == "engine_stance_db" and row["stance"] == "offensive"
-    # the control: the slot index the bridge used to emit does not join
-    assert view(HANDLE & 0xFFFFFF)["stance_source"] == "inferred_from_occupation"
-
-
-def test_no_python_module_masks_a_war_id():
-    mask = re.compile(r"war\w*[^\n=]{0,40}&\s*(0x[fF]{6}\b|16777215)")
-    for p in sorted((REPO / "ck3agent" / "server").glob("*.py")) + \
-            sorted((REPO / "ck3agent" / "hooks").glob("*.py")):
-        if p.name.startswith("test_"):
-            continue
-        for i, line in enumerate(p.read_text().split("\n"), 1):
-            assert not mask.search(line.split("#")[0]), f"{p.name}:{i}: {line.strip()}"

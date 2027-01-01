@@ -9,6 +9,7 @@ binds when the game is active, and on the deadline attempts the bind anyway so
 a game that never comes up yields the bridge's own refusal, as before. The
 session record notes when the bind landed (tick, date) and how long it waited.
 """
+import os
 import asyncio
 import json
 import sys
@@ -287,7 +288,7 @@ def test_the_session_record_notes_when_the_bind_landed(monkeypatch, tmp_path):
         {"character_id": 13902, "ok": True, "reason": None, "bound_at": {"tick": 12, "date": "867.1.13"}},
         {"character_id": 12145, "ok": True, "reason": None, "bound_at": {"tick": 12, "date": "867.1.13"}}]
     assert got["prebind_wait"]["polls"] == 2 and got["prebind_wait"]["game_active"] is True
-    assert (rec.stat().st_mode & 0o777) == 0o600
+    assert os.name == "nt" or (rec.stat().st_mode & 0o777) == 0o600
 
 
 def test_a_refused_ruler_in_the_record_carries_no_bound_at(monkeypatch, tmp_path):

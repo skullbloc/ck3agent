@@ -171,7 +171,7 @@ def test_2_a_recorded_court_type_change_carries_its_price():
         pytest.skip("no game install")
     row = SE.attempt_row({"what": "court_type", "key": "court_warlike", "dropped": True, "priced": "no",
                           "unpriced_why": "court_type_cost_in_files", "date": "0867.03.23"})
-    assert row["price"] == {"prestige": 500.0} and row["price_source"].endswith("00_court_types.txt cost")
+    assert row["price"] == {"prestige": 500.0} and ".txt" not in row["price_source"]
     unk = SE.attempt_row({"what": "court_type", "priced": "no", "unpriced_why": "court_type_cost_in_files"})
     assert "price" not in unk and unk["price_unread"] == "court_type_cost_in_files"
 
@@ -255,52 +255,42 @@ def test_6_the_switched_listing_names_raid_plain():
     assert not any("unproven" in a for a in AO.listed_actions({AO.ENV_ORDERS: "1", AO.ENV_HOLD: "1"}))
 
 
-# ── Lorraine's three counts at the start (a recorded game: observe de_jure d_lower_lorraine 0 of 7, the
-#    metric realm_counties 9, inspect realm realm_total_counties 2) ──────────────────────────────────────────────
-#: The three reads, as the code makes them:
-#:   * observe de_jure.primary_title: the DE JURE counties of the duchy title he holds that are in his realm. His two
-#:     counties (Antwerpen, Bouillon) are de jure of d_brabant and d_luxembourg, so 0 of d_lower_lorraine's 7.
-#:   * inspect realm realm_total_counties: query_realm, which credits every holder to his independent top liege, so
-#:     for a vassal it is the counties he holds himself (2).
-#:   * a harness's realm_counties (the goal's "counties at the start"): his row of the ruler listing
-#:     (search_characters filter=ruler court_of=<liege>), his counties and his vassal tree's (9).
-#: Here inspect realm reads the third for a vassal too and names what each of its numbers counts.
+# ── Lorraine's counts at the start (a recorded game: the metric realm_counties 9, inspect realm
+#    realm_total_counties 2) ──────────────────────────────────────────────────────────────────────────────────
+#: The listing's realm_counties was his counties and his vassal tree's (9); query_realm credited every holder to his
+#: independent top liege, so for a vassal its total was the counties he holds himself (2). One count now answers both
+#: (bridge/include/realm_tally.h).
 GOTT, HENRY = 28101, 99
 
 
-def _realm_gw(liege, row_n=9):
+def test_5_a_vassals_realm_is_his_and_his_vassals_by_one_read():
     gw = NewsGw()
     gw.replies["query_character"] = lambda p: {"id": p.get("character_id") or GOTT, "name": "Gottfried",
-                                               "alive": True, "liege_id": liege, "top_liege_id": liege or GOTT}
+                                               "alive": True, "liege_id": HENRY, "top_liege_id": HENRY}
     gw.replies["query_realm"] = {"character_id": GOTT, "primary_title_key": "d_lower_lorraine",
-                                 "realm_total_counties": 2, "domain_size": 2}
-    gw.replies["search_characters"] = lambda p: ({"characters": [{"id": GOTT, "realm_counties": row_n},
-                                                                 {"id": 777, "realm_counties": 3}]}
-                                                 if p.get("court_of") == liege else {"characters": []})
-    return gw
-
-
-def test_5_a_vassal_s_inspect_realm_carries_the_count_the_goal_reads_and_names_each():
-    gw = _realm_gw(HENRY)
+                                 "realm_total_counties": 9, "domain_size": 2}
     r = run(R.inspect_impl(gw, subject="realm", character_id=GOTT))["result"]
-    assert r["realm_total_counties"] == 2 and r["realm_counties_with_vassals"] == 9
-    assert "himself" in r["realm_total_counties_counts"]
-    assert "court_of" in r["realm_counties_with_vassals_source"]
-    assert ("search_characters", {"filter": "ruler", "sort": "realm_counties", "max_results": R.COURT_ROWS_MAX,
-                                  "verbose": True, "court_of": HENRY}) in gw.reads
+    assert (r["realm_total_counties"], r["domain_size"]) == (9, 2)
+    assert not [a for a, _ in gw.reads if a == "search_characters"]
 
 
-def test_5_CONTROL_an_independent_ruler_reads_no_listing_and_his_total_is_his_realm():
-    gw = _realm_gw(0)
-    r = run(R.inspect_impl(gw, subject="realm", character_id=GOTT))["result"]
-    assert "realm_counties_with_vassals" not in r and not [a for a, _ in gw.reads if a == "search_characters"]
+def test_5_a_title_that_is_no_place_on_the_map_is_no_county_in_any_count():
+    """A ruler of 1066 (34462): 5 told, 4 held; the fifth was a noble family's title."""
+    src = Path(__file__).resolve().parents[2] / "bridge" / "src"
+    q, o = (src / "query_handlers.cpp").read_text(), (src / "observation.cpp").read_text()
+    assert q.count("county_rule::is_county(") == 5 and o.count("county_rule::is_county(") == 1
+    for counter in ("bp_domain_size++", "domain_size++", "counties++"):
+        for text in (q, o):
+            for at in [m.start() for m in re.finditer(r"(?<!\w)" + re.escape(counter), text)]:
+                assert "is_county(" in text[at - 260:at], (counter, text[at - 260:at])
 
 
-def test_5_a_vassal_row_that_does_not_read_is_said_unread():
-    gw = _realm_gw(HENRY)
-    gw.replies["search_characters"] = {"characters": []}
-    r = run(R.inspect_impl(gw, subject="realm", character_id=GOTT))["result"]
-    assert "realm_counties_with_vassals" not in r and "realm_counties_with_vassals_unread" in r
+def test_5_the_library_counts_both_by_the_one_tally():
+    q = (Path(__file__).resolve().parents[2] / "bridge" / "src" / "query_handlers.cpp").read_text()
+    assert q.count("return realm_tally::build(") == 1 and "realm_counts.of(id)" in q
+    assert "build_realm_county_index" not in q
+    walk = q[q.index("static realm_tally::Tally build_realm_tally() {"):][:1700]
+    assert "enumerate_ai_characters" not in walk and "liege_walk::chain" in walk
 
 
 # ── The shared notes scoped by task: a start's own notes (the mint call for k_ireland among them) reach only the
@@ -323,13 +313,16 @@ DOC = N.load()
 #: bbd401008911. Each figure checked against the game's files and scoped to its source: bbd401008911 -> 064f1c00fb99.
 #: The truce's other modifiers, the claim letter's struggle term before its floor, the crown-authority price by realm
 #: size: 064f1c00fb99 -> e774957d1f8a. The truce note scoped to most casus belli: e774957d1f8a -> cc2876078df3.
-IRELAND_VERSION = "cc2876078df3"
+#: The note that taught do convert_faith left with the action: cc2876078df3 -> 4d3977012fb2.
+IRELAND_VERSION = "0ee0636646bc"   # Vows and disinheriting cost legitimacy too: e458605e9bac ->. Before, The note on events: a rule set ahead is in general words alone: 7415a1703335 ->. Before, The notes say what the rule does and name the read or the call, and no more: 82ca9e3a1427 ->. Before, A duchy can be created, not "mint it yourself"; "act early" and the perk path went: fcf2e254e137 ->. Before, No note tells a price or an event before its window. What one start's games showed left five notes, and the note on claims and income went. Before, 4ef820a38dd2: A duchy takes more than half its counties. Before, 1bbeda6dfd74: The invitations note lost the call that took a guest home
+#: general notes the Ireland set leaves out: its served bytes were at the set limit when they came
+LATER_GENERAL = ("title-price-beside-land", "weak-heir-vs-faction", "demand-terms-vs-war")
 #: the default set: the pool without default_drop (general notes only)
-BASE_VERSION = "440ecf864719"   # The truce note scoped to most casus belli: bce65ef7dcb5 -> 440ecf864719. The truce, claim letter and crown-authority wording: f631a8a72e85 -> bce65ef7dcb5. Figures checked against the game's files: b92201c11c8e -> f631a8a72e85. Figures as the game's rules: ae51ae54648b -> b92201c11c8e. Served texts as present-tense advice: e1b6533e7b30 -> ae51ae54648b. The spending note names activities and gold/income decisions, the guest note drops "not proven"; title prices out of four notes (formable_titles reads them), the spending note names the goal chain
+BASE_VERSION = "88c7db92f561"   # Vows and disinheriting cost legitimacy too: 94b6161419be ->. Before, The note on events: a rule set ahead is in general words alone: 6a204ad47187 ->. Before, The notes say what the rule does and name the read or the call, and no more: 933aa49fb4c1 ->. Before, A duchy can be created, not "mint it yourself"; "act early" and the perk path went: d73b4119121d ->. Before, No note tells a price or an event before its window. What one start's games showed left two notes: eabd52e5b531 ->. Three general notes (a title's price beside the land, a weak heir, a demand's terms): 440ecf864719 -> a856a156e2d6. The truce note scoped to most casus belli: bce65ef7dcb5 -> 440ecf864719. The truce, claim letter and crown-authority wording: f631a8a72e85 -> bce65ef7dcb5. Figures checked against the game's files: b92201c11c8e -> f631a8a72e85. Figures as the game's rules: ae51ae54648b -> b92201c11c8e. Served texts as present-tense advice: e1b6533e7b30 -> ae51ae54648b. The spending note names activities and gold/income decisions, the guest note drops "not proven"; title prices out of four notes (formable_titles reads them), the spending note names the goal chain
 #                                  (the base's e555d881a9b3; raised armies are a blocked_by condition now)
 SETS = ("francia867", "sweden867", "lorraine1066")
 #: the sets whose seats are of the Ireland region
-IRISH_SETS = ("ireland1066", "munster1066once")
+IRISH_SETS = ("ireland1066", "munster1066once", "munster1066asked")
 #: the title and ruler keys of each start's region; a set must carry none of another's
 REGION = {
     "ireland": r"Ireland|Irish|k_ireland|Munster|Murchad|Dublin|Athlone|Leinster|Meath|Ulster|Insular",
@@ -362,7 +355,9 @@ def test_7_the_default_set_is_the_pool_without_one_starts_notes():
 
 def test_7_the_ireland_set_is_the_pool_whole():
     d = _served("ireland1066")
-    assert N.version(d) == IRELAND_VERSION and d["notes"] == DOC["notes"]
+    # the pool whole but the general notes added after its budget (7416 bytes) was full, which it drops
+    assert DOC["sets"]["ireland1066"]["drop"] == list(LATER_GENERAL)
+    assert N.version(d) == IRELAND_VERSION and d["notes"] == [n for n in DOC["notes"] if n["id"] not in LATER_GENERAL]
     assert d["turn_one"] == [x for x in DOC["sets"]["ireland1066"]["turn_one"]]
     assert set(DOC["turn_one"]) < set(d["turn_one"]) and "notes-pad-is-memory" in d["turn_one"]
 

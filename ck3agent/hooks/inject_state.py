@@ -296,6 +296,7 @@ class BridgePuller:
         self.busy = False          # bridge_busy seen on first line
         self.offline = False       # could not connect
         self.disconnected = False  # connection dropped mid-plan
+        self.held = []             # the rulers this session holds (build_report sets it)
 
     def time_left(self):
         return self.deadline - time.monotonic()
@@ -324,6 +325,19 @@ class BridgePuller:
             self.client = None
 
     def query(self, action, params=None):
+        """One read under the server's own rule (parity_reads, "the bridge
+        door"): about a ruler this session does not hold only when its action is
+        listed, and without the hidden values. None when refused or failed, and
+        for every read about a ruler when the rule itself cannot be loaded."""
+        try:
+            import parity_reads as door  # the server's module (_SERVER_DIR is on sys.path)
+        except ImportError:
+            return None if params else self._ask(action, params)
+        if not door.may_send(action, params or {}, self.held):
+            return None
+        return door.received(action, params or {}, self._ask(action, params), self.held)
+
+    def _ask(self, action, params=None):
         """Send one query and return its response dict, or None on failure.
 
         Skips ping lines and every unsolicited push type (PUSHED_TYPES —
@@ -405,14 +419,6 @@ def _fmt_num(x):
     if isinstance(x, float):
         return "%.0f" % x
     return str(x)
-
-
-def _press_chance(faction):
-    """' (AI leader presses: N%/month)' from a query_faction_threat row, or ''.
-    The row's demand state is the bridge's classification (factions.cpp
-    classify_faction_demand); this only prints it."""
-    v = faction.get("ai_press_chance_pct")
-    return " (AI leader presses: %.0f%%/month)" % v if isinstance(v, (int, float)) and v > 0 else ""
 
 
 def _may_press(faction):
@@ -652,12 +658,11 @@ def faction_line(threat):
     """One line for the factions against the ruler, or None when none was read.
 
     From query_faction_threat's per-faction rows (`threat_level`,
-    `power_pct_of_liege`, and the bridge's demand state `ultimatum` /
-    `ai_press_chance_pct`). A faction is dangerous when its AI leader may press
+    `power_pct_of_liege`, and the bridge's demand state `ultimatum`). A faction is dangerous when its AI leader may press
     the demand or its threat level is high, critical or at war; the line names
     the strongest one either way. The engine keeps no ultimatum countdown: a
-    ready faction's AI leader presses at each monthly faction tick with that
-    chance (re/findings/re_factions.md section 7)."""
+    ready faction's AI leader may press at each monthly faction tick. His chance
+    is not said: the game does not show it to a player."""
     if not isinstance(threat, dict):
         return None
     rows = [f for f in threat.get("factions") or [] if isinstance(f, dict)]
@@ -685,7 +690,7 @@ def faction_line(threat):
     if isinstance(worst.get("power_pct_of_liege"), (int, float)):
         seg += " · power %.0f%% of yours" % worst["power_pct_of_liege"]
     if _may_press(worst):
-        seg += " · **ULTIMATUM-READY**" + _press_chance(worst)
+        seg += " · **ULTIMATUM-READY**"
     return seg
 
 
@@ -695,10 +700,16 @@ def partition_line(succ_sim, succ=None, succ_map=None):
     and succession_plan call too). When no heir was read the verdict is
     undetermined and the line says so, with its reason: an
     absent line read as "nothing to worry about"."""
-    import succession_verdict  # the server's module (_SERVER_DIR is on sys.path)
+    import partition_forecast  # the server's modules (_SERVER_DIR is on sys.path)
+    import succession_verdict
     # map_summary takes the read as returned: None (read failed) is no_response.
     v = succession_verdict.verdict(succ_sim or {}, succ or {},
                                    succession_verdict.map_summary(succ_map))
+    # under partition, the split succession_plan and observe read: who gets what, and what is open
+    fc = partition_forecast.forecast_from_reads(sim=succ_sim)
+    v = partition_forecast.apply(v, fc)
+    if fc.get("partition"):
+        return "- Succession: %s%s" % ("**does not pass intact** · " if fc["intact"] is False else "", fc["bottom_line"])
     if v["outcome"] == "undetermined":
         return "- Succession: undetermined (%s)" % v["undetermined_reason"]
     primary = v["primary"]
@@ -721,6 +732,21 @@ def partition_line(succ_sim, succ=None, succ_map=None):
     return seg
 
 
+def seen_plots(incoming):
+    """The schemes against the ruler that a player would see: this block reads
+    the bridge itself, so it passes the server's own filter (parity_reads).
+    None (said as a failed read) when the filter or the rows are not there."""
+    if not isinstance(incoming, dict):
+        return None
+    if not isinstance(incoming.get("incoming_schemes"), list):
+        return None if g(incoming, "count", "dangerous_count") else incoming
+    try:
+        import parity_reads  # the server's module (_SERVER_DIR is on sys.path)
+    except ImportError:
+        return None
+    return parity_reads.filter_reply("incoming_schemes", incoming, 0, ())
+
+
 def plots_line(incoming):
     """The schemes against the ruler, or None when none was read or none runs."""
     if not isinstance(incoming, dict):
@@ -731,11 +757,11 @@ def plots_line(incoming):
         threats = []
         for s in rows if isinstance(rows, list) else []:
             if isinstance(s, dict) and s.get("dangerous"):
-                who = display_name(s.get("schemer_name")) or "character %s" % _fmt_num(s.get("schemer_id"))
-                threats.append("%s by %s (%s%% success)" % (
-                    s.get("type", "?"), who, _fmt_num(s.get("success_chance"))))
+                # who runs it is not known to a player until it is broken (parity_reads.DISCOVERED)
+                threats.append("%s, by whom is not known (%s%% success)" % (
+                    s.get("type", "?"), _fmt_num(s.get("success_chance"))))
         return "- **⚠ Plots against you: %s** · %s" % (
-            danger, "; ".join(threats[:4]) if threats else "inspect(subject=\"incoming_schemes\") names them")
+            danger, "; ".join(threats[:4]) if threats else "inspect(subject=\"incoming_schemes\") lists them")
     if total:
         return "- Plots against you: %s, none dangerous" % _fmt_num(total)
     return None
@@ -796,6 +822,7 @@ def build_report(puller):
         _gap_lines(puller, gaps, lines)
         return "\n".join(lines)
     controlled = me
+    puller.held = list(mine)
     who = {"character_id": me}
 
     # The war brief (bridge-internal, the cheap read): the war signal when the
@@ -813,7 +840,7 @@ def build_report(puller):
     succ_sim = puller.query("query_succession_simulation", who)
     succ_map = puller.query("query_title_succession_map", who)
     threat = puller.query("query_faction_threat", who)
-    incoming = puller.query("query_incoming_schemes", who)  # plots AGAINST me
+    incoming = seen_plots(puller.query("query_incoming_schemes", who))  # plots AGAINST me
     for label, val in (("wars", wars), ("succession", succ),
                        ("succession simulation", succ_sim),
                        ("faction threat", threat), ("plots against you", incoming)):
@@ -835,7 +862,7 @@ def build_report(puller):
             reason = "is DEAD" if alive_flag is False else "no longer holds land"
             lines.insert(2, "- **⚠ SUCCESSION: your ruler %s %s.** The bridge binds the "
                             "heir: session(action=\"whoami\") names the ruler you hold now; "
-                            "then succession_plan and set_phase for the heir."
+                            "then succession_plan; the axes you wrote with set_phase are carried to the heir, those of steer are not."
                          % (_fmt_num(controlled), reason))
 
     you = "- You: id %s" % _fmt_num(controlled)
@@ -884,7 +911,7 @@ def build_report(puller):
                         _fmt_num(g(ch, "vassal_count"))))
         lines.append("- Prestige %s · piety %s · stress %s · health %s"
                      % (_fmt_num(g(ch, "prestige")), _fmt_num(g(ch, "piety")),
-                        _fmt_num(g(ch, "stress")), _fmt_num(g(ch, "health"))))
+                        _fmt_num(g(ch, "stress")), g(ch, "health_in_words") or "?"))
 
     if succ is not None:
         heir_name = display_name(deep_find(succ, "primary_heir_name", "heir_name"))

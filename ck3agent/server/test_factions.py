@@ -5,10 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+from pathlib import Path
 import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
 
+import pytest  # noqa: E402
 import factions  # noqa: E402
 import redesign as R  # noqa: E402
 
@@ -60,7 +63,8 @@ class Gw:
         self.reads.append((action, dict(params or {})))
         if action == "query_character":
             return {"id": A, "alive": True, "liege_id": LIEGE}
-        r = self.reads_map.get(action, {})
+        plain = {"query_hooks": {"hooks": []}, "query_joinable_factions": OPTIONS}      # no hook on him; his own liege's factions
+        r = self.reads_map.get(action, plain.get(action, {}))
         return r(params) if callable(r) else r
 
     async def write(self, action, params=None):
@@ -164,7 +168,8 @@ def test_a_leave_the_second_read_cannot_see_is_never_applied():
 
 
 def _press(options_reply):
-    gw = Gw({"query_joinable_factions": options_reply},
+    # his own list is read before the press too: that read is the fixture's; the one after the write is `options_reply`
+    gw = Gw({"query_joinable_factions": lambda _p: options_reply if gw.writes else OPTIONS},
             {"success": True, "result": {"faction_id": 69, "target_id": LIEGE, "demand_sent": True,
                                          "state_after": {"demand_cooldown_until": "0869.09.21"}}})
     return gw, run(R.do_impl(gw, intent="faction", character_id=A,
@@ -228,6 +233,7 @@ def test_respond_demand_is_read_back_from_the_bridge():
     env2 = run(R.do_impl(gw2, intent="faction", character_id=LIEGE,
                          args={"action": "respond_demand", "response": "accept"}))
     assert env2["blocked"]["gate"] == "faction_write_not_applied"
+    assert "if_accepted" not in str(env2) and "legitimacy" not in str(env2["result"])       # what accepting does stands in the letter
 
 
 def test_the_liege_reads_members_threat_and_levers():
@@ -705,3 +711,97 @@ def test_a_faction_write_whose_verdict_is_never_read_is_NEXT_PASS():
                         args={"action": "join", "faction_id": 70}))
     assert env["verdict"] == "pending", env
     assert env["pending"]["drains_when"] == "next_pass", env["pending"]
+
+
+def test_a_create_of_a_faction_he_is_already_in_is_refused_by_the_field_the_bridge_writes():
+    """query_factions writes the kind as `type` (query_handlers.cpp do_query_factions), and nothing is sent."""
+    for member, liege, said in ((A, LIEGE, "already_member"), (B, LIEGE, None), (B, 5, "not_your_liege")):
+        gw = Gw(write_reply={"success": True, "result": {"faction_action": "create", "actor_id": A}})
+        read = gw.read
+
+        async def reads(action, params, *a, **k):
+            if action == "query_factions":
+                return {"factions": [{"faction_id": 7, "type": "liberty_faction", "members": [member]}]}
+            return await read(action, params, *a, **k)
+        gw.read = reads
+        env = run(R.do_impl(gw, intent="faction", character_id=A,
+                            args={"action": "create", "faction_type": "liberty_faction", "liege_id": liege}))
+        assert (env.get("blocked") or {}).get("raw_reason") == said, env
+
+
+def _with(ft):
+    row = {"faction_id": 41, "faction_type": ft, "leader_name": "Rebel", "is_member": False, "join": {"can_join": True}}
+    return {"query_joinable_factions": dict(OPTIONS, faction_types=[{"faction_type": ft, "can_create": True}], factions=[row])}
+
+
+@pytest.mark.parametrize("ft,open_", (("populist_faction", False), ("peasant_faction", False), ("escalated_peasant_faction", False),
+                                      (None, False), ("liberty_faction", True)))
+def test_only_a_faction_a_player_may_join_is_listed_or_sent(ft, open_):
+    rows = run(R.do_impl(Gw(_with(ft)), action_class="factions_to_join", character_id=A))["result"]
+    assert bool([r for r in rows["available"] if "join" in r["label"]]) is open_
+    assert bool([r for r in rows["available"] if "create" in r["label"]]) is open_
+    for args in ({"action": "join", "faction_id": 41}, {"action": "create", "faction_type": ft or "nomadic_faction"}):
+        gw = Gw({**_with(ft), **_members(A)}, {"success": True, "result": {"faction_id": 41, "target_id": LIEGE}})
+        env = run(R.do_impl(gw, intent="faction", character_id=A, args=args))
+        assert bool(gw.writes) is open_, (args, env)
+        assert open_ or env["blocked"]["raw_reason"] == "faction_type_closed"
+    gw = Gw({**_with(ft)}, {"success": True})
+    run(R.do_impl(gw, intent="faction", character_id=A, args={"action": "join", "faction_id": 999}))
+    assert not gw.writes                                                    # a faction not in the list read: its type is not known
+
+
+@pytest.mark.parametrize("hooks,sent", (({"hooks": []}, True), ({}, False), ({"error": "timeout"}, False),
+    ({"hooks": [{"other_id": LIEGE, "direction": "held_on_me", "is_strong": True}]}, False),
+    ({"hooks": [{"other_id": LIEGE, "direction": "held_on_me", "is_strong": False}, {"other_id": LIEGE, "direction": "held_by_me",
+                 "is_strong": True}, {"other_id": B, "direction": "held_on_me", "is_strong": True}]}, True)))
+def test_no_faction_is_founded_against_a_liege_with_a_strong_hook_on_him(hooks, sent):
+    gw = Gw({"query_hooks": hooks}, {"success": False, "reason": "engine_refused_create", "result": {}})
+    run(R.do_impl(gw, intent="faction", character_id=A, args={"action": "create", "faction_type": "independence_faction"}))
+    assert bool(gw.writes) is sent
+    rows = run(R.do_impl(Gw({"query_hooks": hooks}), action_class="factions_to_join", character_id=A))["result"]
+    assert bool([r for r in rows["available"] if "create" in r["label"]]) is sent
+
+
+def test_the_open_types_are_none_the_game_shuts_to_a_player():
+    game = Path(os.environ.get("CK3_GAME_DIR") or Path.home() / ".local/share/Steam/steamapps/common/Crusader Kings III/game")
+    if not game.is_dir():
+        pytest.skip("no game files here")
+    text = "\n".join(re.sub(r"#[^\n]*", "", f.read_text(encoding="utf-8-sig")) for f in (game / "common/factions").glob("*.txt"))
+    types = {m[1]: m[2] for m in re.finditer(r"^(\w+) = \{(.*?)^\}", text, re.M | re.S)}
+    shut = {t for t, b in types.items() if re.search(r"^\tplayer_can_join = no", b, re.M) or re.search(r"^\t\tis_ai = yes", b, re.M)}
+    assert {"populist_faction", "peasant_faction", "nomadic_faction"} <= shut
+    assert set(factions.OPEN_TYPES) <= set(types) - shut
+
+
+@pytest.mark.parametrize("action", ("leave", "press_demand", "join"))
+def test_a_faction_that_is_not_on_his_list_is_answered_alike_and_never_asked_about(action):
+    """The bridge looks any id up and its refusal names the type, the ruler aimed at and the leader."""
+    said = []
+    for world in ({"faction_type": "claimant_faction", "leader_id": 38660, "leader_name": "Duke Somebody"}, {}):
+        gw = Gw(write_reply={"success": False, "reason": "not_the_faction_leader" if world else "faction_not_found", "result": world})
+        env = run(R.do_impl(gw, intent="faction", character_id=A, args={"action": action, "faction_id": 9}))
+        assert not gw.writes
+        said.append(env)
+    assert said[0] == said[1] and said[0]["blocked"]["raw_reason"] == "not_your_faction"
+    if action != "join":                                    # listed (his liege's) and he is not in it: the same words
+        gw = Gw()
+        env = run(R.do_impl(gw, intent="faction", character_id=A, args={"action": action, "faction_id": 70}))
+        assert not gw.writes and env["blocked"]["raw_reason"] == "not_your_faction"
+    gw = Gw({"query_joinable_factions": {"error": "timeout"}})
+    assert run(R.do_impl(gw, intent="faction", character_id=A, args={"action": action, "faction_id": 69}))["ok"] is False and not gw.writes
+
+
+def test_whether_anothers_regiment_exists_is_not_said():
+    said = [run(R.do_impl(Gw(write_reply={"success": False, "reason": why, "regiment_id": n}), intent="men_at_arms", character_id=A,
+                          args={"action": "disband", "regiment_id": 77})) for why, n in (("regiment_not_found", 77), ("regiment_not_owned", 4242))]
+    assert said[0] == said[1] and said[0]["blocked"]["raw_reason"] == "regiment_not_yours"
+
+
+def test_the_first_faction_of_a_world_has_the_number_0_and_can_be_left():
+    mine = {**OPTIONS, "factions": [{**OPTIONS["factions"][0], "faction_id": 0}]}
+    gw = Gw({"query_joinable_factions": mine}, {"success": True, "result": {"faction_id": 0, "target_id": LIEGE}})
+    run(R.do_impl(gw, intent="faction", character_id=A, args={"action": "leave", "faction_id": 0}))
+    assert gw.writes == [("faction_action", {"actor_id": A, "faction_action": "leave", "faction_id": 0})]
+    none = Gw({"query_joinable_factions": mine}, {"success": True})
+    run(R.do_impl(none, intent="faction", character_id=A, args={"action": "leave"}))
+    assert not none.writes

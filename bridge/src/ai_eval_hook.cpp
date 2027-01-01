@@ -8,19 +8,32 @@
 // deadlock/hang caused by mutex access in the parallel AI eval hot path.
 
 #include "action_dispatch_internal.h"
+#include "war_reads.h"
+#include "win_anchor_refusal.h"   // buffer_size
+#include "asked_as_played.h"          // The seat's ruler asked as a played one
+#include "thread_registry.h"          // current_tid
+#include "world_epoch.h"
+#include <csignal>
 #include "diag_dtor.h"   // The diag record dtor, witnessed from the engine's call
 #include "init_order.h"   // CK3_EARLY_INIT
+#include "family_ids.h"
+#include "interaction_window.h"  // whom and which title an interaction's window offers
 #include "runtime_resolver.h"
 #include "cb_outer_filter.h"
+#include "cb_option_list.h"
+#include "read_gaps.h"
 #include "pipeline.h"                 // The pulse ledger (§2.9)
 #include "scheme_engine.h"             // execute_scheme_check_intent
+#include "engine_string.h"
 #include "engine_text.h"               // the check's engine sentences, cleaned
 #include <Zydis/Zydis.h>
+#include <cinttypes>
 #include "tls_prologue_scan.h"         // the TLS guard and context offsets
 #include <chrono>
 #include <thread>
 
 #ifdef _WIN32
+#include <windows.h>                   // GetModuleFileNameW
 #include <intrin.h>                    // __readgsqword: the TLS block (P6)
 #include "windows/ck3_offsets_win.h"   // the TLS context and the destructor registration (P6)
 #endif
@@ -36,30 +49,35 @@ CBQuery g_cb_query CK3_EARLY_INIT = {};
 std::atomic<uint64_t> g_cb_query_busy_count{0};
 
 // =============================================================================
-// The CB-option buffer (the engine's growth path crashed the game): shared
-// CB-option output buffer for every CB_VALIDITY_CHECK call in this file.
+// The shared CB-option output buffer for every CB_VALIDITY_CHECK call in this file.
 //
-// CB_VALIDITY_CHECK's second arg is a CDynArray it APPENDS 0x98-byte option
-// entries to. When count hits capacity the engine grows the array THROUGH THE
-// SUPPLIED ALLOCATOR — and pdx_array::CB_OPTION_ALLOCATOR_VTABLE does NOT
-// point at a valid allocator vtable in CK3 1.18.3.1 (both minidumps:
-// count==capacity==32, then an indirect call through garbage → SIGSEGV four
-// frames inside engine code; the bridge's sigsetjmp net CANNOT catch it
-// because CK3's own crash handler owns the sigaction — P4.5). Claim-family
-// option counts grow with realm/claim size, so the old per-site 32-entry
-// STACK buffers became reachable cliffs (deterministic recurrence as the
-// campaign advanced), with the secondary hazard that a growth would hand the
-// allocator's free() a stack address.
-//
-// Defense (the engine must never be able to reach the growth
-// path): one BSS buffer sized far beyond any plausible option enumeration,
-// shared by the three call sites, plus a loud post-call tripwire (ADLOG +
-// CBQuery::option_capacity_hits) if an enumeration ever fills it. All three
-// sites run exclusively on the GAME thread (drain_and_execute_intents /
-// execute_war_intent paths), so a single shared buffer is race-free.
+// CB_VALIDITY_CHECK's second argument is an array it APPENDS 0x98-byte option entries
+// to, one per claimant or title; when it is full the game grows it through the list's
+// allocator (cb_option_list.h, which says how the wrong allocator crashed the game).
+// The buffer is sized far beyond any plausible list; a list that fills it is counted
+// (CBQuery::option_capacity_hits) and logged. All sites run on the GAME thread only,
+// so one shared buffer is race-free.
 static constexpr uint32_t kCBOptionEntryCap = 512;
 alignas(16) static uint8_t g_cb_option_storage[kCBOptionEntryCap *
                                                pdx_array::CB_OPTION_ENTRY_STRIDE];
+
+// The rows CB_VALIDITY_CHECK appended: false when they were cut short by the buffer or did not read.
+static bool read_cb_options(const bridge::cb_options::List& list, std::vector<bridge::offered_wars::Option>* out) {
+    if (list.count >= kCBOptionEntryCap || list.data != g_cb_option_storage) return false;
+    const auto faults = safe_read_fault_count();
+    for (uint32_t i = 0; i < list.count; ++i) {
+        const uintptr_t e = reinterpret_cast<uintptr_t>(g_cb_option_storage) + i * pdx_array::CB_OPTION_ENTRY_STRIDE;
+        bridge::offered_wars::Option o;
+        const uint32_t who = safe_read<uint32_t>(e + pdx_array::CB_OPTION_CLAIMANT);
+        o.claimant = who == 0xFFFFFFFF ? 0 : who;
+        const uintptr_t ids = safe_read<uintptr_t>(e + pdx_array::CB_OPTION_TITLES + pdx_array::DATA_PTR);
+        const uint32_t k = safe_read<uint32_t>(e + pdx_array::CB_OPTION_TITLES + pdx_array::COUNT);
+        if (k > 4096 || (k && !is_mapped(ids))) return false;
+        for (uint32_t j = 0; j < k; ++j) o.titles.push_back(safe_read<uint32_t>(ids + j * 4));
+        out->push_back(std::move(o));
+    }
+    return safe_read_fault_count() == faults;
+}
 
 // Global deferred trigger evaluation query slot
 TriggerQuery g_trigger_query = {};
@@ -109,9 +127,9 @@ enum class TlsGuard { Ready, NeedsConstruct, Unreadable };
 static TlsGuard read_tls_guard(const uint8_t* guard_byte) {
     uint8_t v = 0;
     if (!safe_read_bytes(reinterpret_cast<uintptr_t>(guard_byte), &v, 1)) {
-        ADLOG("TLS_GUARD: byte at %p is UNREADABLE (offset -0x%lx, source=%s) — "
+        ADLOG("TLS_GUARD: byte at %p is UNREADABLE (offset -0x%" PRIxPTR ", source=%s) — "
               "REFUSING rather than assuming a guard state\n",
-              (const void*)guard_byte, (unsigned long)g_tls_guard_offset,
+              (const void*)guard_byte, (uintptr_t)g_tls_guard_offset,
               g_tls_offsets_discovered ? "discovered" : "ck3_offsets.h");
         return TlsGuard::Unreadable;
     }
@@ -174,29 +192,29 @@ std::mutex g_controlled_mutex;
 static bool discover_tls_offsets() {
     uintptr_t func_addr = bridge::game_fn(ck3::funcs::AI_INTERACTION_CORE);
     if (!is_mapped(func_addr)) {
-        ADLOG("TLS_DISCOVER: AI_INTERACTION_CORE at 0x%lx is not mapped\n", func_addr);
+        ADLOG("TLS_DISCOVER: AI_INTERACTION_CORE at 0x%" PRIxPTR " is not mapped\n", func_addr);
         return false;
     }
     static constexpr size_t SCAN_SIZE = 256;
     TlsPrologue p;
     if (!scan_tls_prologue(reinterpret_cast<const uint8_t*>(func_addr), SCAN_SIZE, &p)) {
         ADLOG("TLS_DISCOVER: not found in AI_INTERACTION_CORE's first %zu bytes "
-              "(guard=0x%lx context=0x%lx)\n", SCAN_SIZE,
-              (unsigned long)p.guard, (unsigned long)p.context);
+              "(guard=0x%" PRIxPTR " context=0x%" PRIxPTR ")\n", SCAN_SIZE,
+              (uintptr_t)p.guard, (uintptr_t)p.context);
         return false;
     }
     if (p.guard != ck3::interaction_ctx::TLS_GUARD_FS_OFFSET ||
         p.context != ck3::interaction_ctx::TLS_CONTEXT_FS_OFFSET) {
         ADLOG("TLS_DISCOVER: this binary differs from ck3_offsets.h "
-              "(guard 0x%lx vs 0x%lx, context 0x%lx vs 0x%lx); using this binary's\n",
-              (unsigned long)p.guard, (unsigned long)ck3::interaction_ctx::TLS_GUARD_FS_OFFSET,
-              (unsigned long)p.context, (unsigned long)ck3::interaction_ctx::TLS_CONTEXT_FS_OFFSET);
+              "(guard 0x%" PRIxPTR " vs 0x%" PRIxPTR ", context 0x%" PRIxPTR " vs 0x%" PRIxPTR "); using this binary's\n",
+              (uintptr_t)p.guard, (uintptr_t)ck3::interaction_ctx::TLS_GUARD_FS_OFFSET,
+              (uintptr_t)p.context, (uintptr_t)ck3::interaction_ctx::TLS_CONTEXT_FS_OFFSET);
     }
     g_tls_guard_offset = p.guard;
     g_tls_context_offset = p.context;
-    ADLOG("TLS_DISCOVER: SUCCESS -- guard fs:-0x%lx (cmp at func+0x%zx), "
-          "context fs_base-0x%lx (lea at func+0x%zx)\n",
-          (unsigned long)p.guard, p.guard_at, (unsigned long)p.context, p.context_at);
+    ADLOG("TLS_DISCOVER: SUCCESS -- guard fs:-0x%" PRIxPTR " (cmp at func+0x%zx), "
+          "context fs_base-0x%" PRIxPTR " (lea at func+0x%zx)\n",
+          (uintptr_t)p.guard, p.guard_at, (uintptr_t)p.context, p.context_at);
     return true;
 }
 
@@ -243,7 +261,7 @@ using fn_ctx_set_target = void(*)(uintptr_t* tls_ctx, uint32_t target_char_id, c
 // 0x4cc4883, 0x4cc4992, 0x4321c24 movzbl al, 0x4cc39c4). Read as uint64_t
 // on Linux until then; the Windows build already masked AL.
 using fn_ctx_validate   = bridge::EngineBoolFn<uintptr_t*>;
-using fn_try_send       = char(*)(uintptr_t* tls_ctx, long extra);
+using fn_try_send       = char(*)(uintptr_t* tls_ctx, uintptr_t extra);
 using fn_build_send_cmd = void(*)(void** out_cmd, uintptr_t tls_ctx);
 using fn_game_cmd_dispatch = uint64_t(*)(void* dispatch_mgr, void** cmd_ptr, uint32_t priority, int zero);
 
@@ -283,7 +301,7 @@ static uint8_t g_patch_rel32[4] = {};
 // IMPORTANT: Unlike the old prologue-hook approach, we call the ORIGINAL
 // GetAiWillDoScore directly (its prologue is intact — we never modified it).
 // The decision, shared by both ABIs' entry points below.
-static int64_t score_with_forced_target(long* param_1, int64_t real_score) {
+static int64_t score_with_forced_target(int64_t* param_1, int64_t real_score) {
     uint32_t forced = g_force_target_id.load(std::memory_order_acquire);
     if (forced != 0) {
         uint32_t target_ref = *reinterpret_cast<uint32_t*>(
@@ -301,9 +319,9 @@ static int64_t score_with_forced_target(long* param_1, int64_t real_score) {
 }
 
 #ifndef _WIN32
-static int64_t hooked_GetAiWillDoScore(long* param_1) {
+static int64_t hooked_GetAiWillDoScore(int64_t* param_1) {
     // Call the original scoring function directly (prologue is untouched)
-    auto orig = reinterpret_cast<int64_t(*)(long*)>(
+    auto orig = reinterpret_cast<int64_t(*)(int64_t*)>(
         bridge::game_fn(ck3::funcs::GET_AI_WILL_DO_SCORE));
     int64_t real_score = 0;
     try {
@@ -318,8 +336,8 @@ static int64_t hooked_GetAiWillDoScore(long* param_1) {
 // returns the fixed-point score through a hidden pointer, ctx in rcx and the slot
 // in rdx, returning the slot. The call site passes them so; this entry point
 // takes them so, and writes the same decision into the slot.
-static int64_t* hooked_GetAiWillDoScore(long* param_1, int64_t* out) {
-    auto orig = reinterpret_cast<int64_t* (*)(long*, int64_t*)>(
+static int64_t* hooked_GetAiWillDoScore(int64_t* param_1, int64_t* out) {
+    auto orig = reinterpret_cast<int64_t* (*)(int64_t*, int64_t*)>(
         bridge::game_fn(ck3::funcs::GET_AI_WILL_DO_SCORE));
     int64_t real_score = 0;
     try {
@@ -354,11 +372,11 @@ void install_score_hook() {
     uintptr_t score_fn = bridge::game_fn(ck3::funcs::GET_AI_WILL_DO_SCORE);
 
     if (!is_mapped(core_fn)) {
-        ADLOG("SCORE_HOOK: AI_INTERACTION_CORE at 0x%lx not mapped, skipping\n", core_fn);
+        ADLOG("SCORE_HOOK: AI_INTERACTION_CORE at 0x%" PRIxPTR " not mapped, skipping\n", core_fn);
         return;
     }
     if (!is_mapped(score_fn)) {
-        ADLOG("SCORE_HOOK: GetAiWillDoScore at 0x%lx not mapped, skipping\n", score_fn);
+        ADLOG("SCORE_HOOK: GetAiWillDoScore at 0x%" PRIxPTR " not mapped, skipping\n", score_fn);
         return;
     }
 
@@ -374,7 +392,7 @@ void install_score_hook() {
             if (target == score_fn) {
                 g_score_call_site = core_fn + i + 1;  // address of the rel32 bytes
                 memcpy(g_original_rel32, code + i + 1, 4);  // save original
-                ADLOG("SCORE_HOOK: Found CALL site at 0x%lx (offset +0x%zx in AI_INTERACTION_CORE)\n",
+                ADLOG("SCORE_HOOK: Found CALL site at 0x%" PRIxPTR " (offset +0x%zx in AI_INTERACTION_CORE)\n",
                       core_fn + i, i);
                 found = true;
                 break;
@@ -384,7 +402,7 @@ void install_score_hook() {
 
     if (!found) {
         ADLOG("SCORE_HOOK: CALL to GetAiWillDoScore not found in AI_INTERACTION_CORE "
-              "(scanned %zu bytes from 0x%lx targeting 0x%lx)\n", (size_t)2048, core_fn, score_fn);
+              "(scanned %zu bytes from 0x%" PRIxPTR " targeting 0x%" PRIxPTR ")\n", (size_t)2048, core_fn, score_fn);
         return;
     }
 
@@ -407,7 +425,7 @@ void install_score_hook() {
     trampoline[10] = 0xFF;  // JMP RAX
     trampoline[11] = 0xE0;
 
-    ADLOG("SCORE_HOOK: Trampoline at %p -> hook at 0x%lx\n",
+    ADLOG("SCORE_HOOK: Trampoline at %p -> hook at 0x%" PRIxPTR "\n",
           trampoline, hook_fn);
 
     // Compute the rel32 from the CALL instruction to the trampoline.
@@ -418,7 +436,7 @@ void install_score_hook() {
                     static_cast<int64_t>(g_score_call_site + 4);
 
     if (delta > INT32_MAX || delta < INT32_MIN) {
-        ADLOG("SCORE_HOOK: Trampoline too far from CALL site (delta=%ld, max=±2GB)\n", delta);
+        ADLOG("SCORE_HOOK: Trampoline too far from CALL site (delta=%" PRId64 ", max=±2GB)\n", delta);
         g_score_call_site = 0;
         return;
     }
@@ -427,8 +445,8 @@ void install_score_hook() {
     memcpy(g_patch_rel32, &new_rel32, 4);
 
     g_score_hook_installed = true;
-    ADLOG("SCORE_HOOK: Ready. CALL site=0x%lx, original_target=0x%lx, "
-          "trampoline=%p, hook=0x%lx\n",
+    ADLOG("SCORE_HOOK: Ready. CALL site=0x%" PRIxPTR ", original_target=0x%" PRIxPTR ", "
+          "trampoline=%p, hook=0x%" PRIxPTR "\n",
           g_score_call_site - 1, score_fn, trampoline, hook_fn);
 }
 
@@ -605,6 +623,523 @@ static uint32_t living_full_char_id(uint32_t id) {
     return ((full & 0xFFFFFF) == (id & 0xFFFFFF)) ? full : 0;
 }
 
+// =============================================================================
+// Asked as played (asked_as_played.h; re/findings/re_asked_as_played.md)
+// =============================================================================
+
+static bridge::played::TicketRing g_played_tickets;
+static std::atomic<bool> g_played_ready{false};
+using fn_is_ai_leaf = uint8_t (*)(void* self, void** args);
+static fn_is_ai_leaf g_orig_is_ai_leaf = nullptr;
+
+// CIsAITrigger's leaf: "no" about the one ruler a PlayedScope of this thread names, else the engine's.
+static uint8_t is_ai_leaf_override(void* self, void** args) {
+    const uint8_t* sv = args ? static_cast<const uint8_t*>(args[0]) : nullptr;
+    const uint16_t type = sv ? *reinterpret_cast<const uint16_t*>(sv + ck3::scope_value::TYPE) : uint16_t{0};
+    const uint32_t id = sv ? *reinterpret_cast<const uint32_t*>(sv + ck3::scope_value::VALUE) : 0;
+    if (const int pick = played::pick_answer(self, type, id); pick >= 0) return static_cast<uint8_t>(pick);
+    return played::counted_answer(type, id, &bridge::current_tid, [&] { return g_orig_is_ai_leaf(self, args); }, self);
+}
+
+
+bool asked_as_played_ready() { return g_played_ready.load(std::memory_order_acquire); }
+
+static played::Ticket played_ticket_of(uintptr_t ctx) {
+    namespace ic = ck3::interaction_ctx;
+    return {safe_read<uintptr_t>(ctx + ic::INTERACTION_TYPE_PTR), safe_read<uint32_t>(ctx + ic::ACTOR_CHAR_REF),
+            safe_read<uint32_t>(ctx + ic::TARGET_CHAR_REF), safe_read<uint32_t>(ctx + ic::SECONDARY_ACTOR_REF),
+            safe_read<uint32_t>(ctx + ic::SECONDARY_RECIPIENT_REF), 0};
+}
+
+uint32_t asked_as_played_actor(uintptr_t ctx, uintptr_t ret, played::SendStep* step) {
+    *step = played::SendStep::Other;
+    if (!ctx || !asked_as_played_ready() || !g_played_tickets.any()) return 0;
+    *step = played::send_step(safe_read<uintptr_t>(ctx - ck3::send_interaction_cmd::CTX),
+                              g_base_addr + ck3::funcs::SEND_INTERACTION_CMD_VTABLE, ret,
+                              bridge::game_fn(ck3::send_interaction_cmd::EXECUTE_TRY_SEND_RET));
+    return *step == played::SendStep::Other ? 0 : g_played_tickets.take(played_ticket_of(ctx));
+}
+
+void asked_as_played_over(uintptr_t ctx, played::SendStep step, bool yes) {
+    if (!played::ticket_over(step, yes)) return;
+    if (g_played_tickets.drop(played_ticket_of(ctx)))
+        ADLOG("asked_as_played: the command %s; its ticket is gone\n", yes ? "ran" : "was refused");
+}
+
+// The ticket of a command that never came to be posted goes with the function that made it, a jump out of the engine
+// included (declared before the sigsetjmp, as PlayedScope is).
+struct TicketUntilPosted {
+    played::Ticket t;
+    volatile bool posted = false;
+    ~TicketUntilPosted() { if (!posted && t.itype) g_played_tickets.drop(t); }
+};
+
+uint32_t seat_ruler(uint32_t id) {
+    const uint32_t low = id & 0xFFFFFF;
+    if (!low) return 0;
+    bool held = false;
+    {
+        std::lock_guard<std::mutex> lk(g_controlled_mutex);
+        for (uint32_t c : g_controlled_chars) held = held || (c & 0xFFFFFF) == low;
+    }
+    return held ? living_full_char_id(low) : 0;
+}
+
+// ── the events an act puts off (asked_as_played.h kMark) ──
+using fn_queue_entry = void (*)(void* mgr, void* entry);
+using fn_execute_option = void (*)(void* event, void* ctx, int option, void* a, void* b, void* c);
+static std::atomic<fn_queue_entry> g_orig_enqueue{nullptr}, g_orig_run_due{nullptr};
+static std::atomic<fn_execute_option> g_orig_execute_option{nullptr};
+// The engine's own function: another thread may enter a hook in the moment before its store.
+template <class F>
+static F orig_of(const std::atomic<F>& a) {
+    F f;
+    while (!(f = a.load(std::memory_order_acquire))) std::this_thread::yield();
+    return f;
+}
+static std::atomic<uint32_t> g_mark_id{0};
+
+// The mark's id in the game's registry of scope names, made on first use and read back; 0 = not had. Asked under a
+// name of ours only, so no script's own name is touched.
+static uint32_t mark_id() {
+#ifdef _WIN32
+    return 0;
+#else
+    if (const uint32_t have = g_mark_id.load(std::memory_order_acquire)) return have;
+    struct { const char* p; int32_t n; } name{played::kMark, static_cast<int32_t>(strlen(played::kMark))};
+    const uintptr_t reg = g_base_addr + ck3::globals::SCOPE_NAME_REGISTRY;
+    if (safe_read<int32_t>(reg + ck3::scope_name_registry::NAMES_COUNT) <= 0) return 0;
+    const uint32_t id = reinterpret_cast<uint32_t (*)(void*, void*)>(bridge::game_fn(ck3::saved_scopes::INTERN))(
+        reinterpret_cast<void*>(reg), &name);
+    if (scope_name_for_id(id) != played::kMark) return 0;
+    g_mark_id.store(id, std::memory_order_release);
+    return id;
+#endif
+}
+
+#ifndef _WIN32
+static uintptr_t entry_scopes(void* entry) {
+    return reinterpret_cast<uintptr_t>(entry) + ck3::event_queue::ENTRY_SCOPE + ck3::saved_scopes::IN_SCOPE_OBJECT;
+}
+
+// An event put off while the ruler is asked as played: its scopes say so.
+static void on_enqueue(void* mgr, void* entry) {
+    const uint32_t actor = played::scope_state().actor;
+    if (actor && entry) {
+        if (const uint32_t mark = mark_id()) {
+            alignas(8) uint8_t v[16] = {};
+            *reinterpret_cast<uint16_t*>(v + ck3::scope_value::TYPE) = played::kScopeCharacter;
+            *reinterpret_cast<uint32_t*>(v + ck3::scope_value::VALUE) = actor;
+            reinterpret_cast<void (*)(void*, uint32_t, void*)>(bridge::game_fn(ck3::saved_scopes::SET))(
+                reinterpret_cast<void*>(entry_scopes(entry)), mark, v);
+            played::witness().marked.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    orig_of(g_orig_enqueue)(mgr, entry);
+}
+
+// A due entry: held as played while it fires when its scopes carry the mark. No jump leaves this frame but the
+// drain's, and the sweep after it clears what that leaves.
+static void on_run_due(void* mgr, void* entry) {
+    uint32_t actor = 0;
+    if (entry && asked_as_played_ready()) {
+        const uintptr_t m = entry_scopes(entry);
+        const auto* a = *reinterpret_cast<const played::SavedScope* const*>(m + ck3::saved_scopes::ARRAY);
+        const int n = *reinterpret_cast<const int32_t*>(m + ck3::saved_scopes::COUNT);
+        if (n > 0) actor = played::marked_ruler(a, n, mark_id());
+    }
+    if (!actor) { orig_of(g_orig_run_due)(mgr, entry); return; }
+    played::PlayedScope as_played(actor);
+    played::BridgeCall call(played::Where::Later);
+    played::witness().marked_run.fetch_add(1, std::memory_order_relaxed);
+    orig_of(g_orig_run_due)(mgr, entry);
+}
+
+// The option an answer of ours takes is carried out as a played ruler's.
+static void on_execute_option(void* event, void* ctx, int option, void* a, void* b, void* c) {
+    const uint32_t actor = played::take_answer(reinterpret_cast<uintptr_t>(event), reinterpret_cast<uintptr_t>(ctx), option);
+    if (!actor) { orig_of(g_orig_execute_option)(event, ctx, option, a, b, c); return; }
+    played::PlayedScope as_played(actor);
+    played::BridgeCall call(played::Where::Answer);
+    orig_of(g_orig_execute_option)(event, ctx, option, a, b, c);
+}
+#endif
+
+// ── the places of the script answered for him as for a player (played_places.h) ──
+// Looked for once a session holds a ruler (the script is read long before), on a thread of its own: the game's memory is
+// gone through whole, which takes seconds. Until that is done, and for good when they are not found, seduce, or the search of a
+// court for secrets, is refused.
+enum class Places : int { NotLooked = 0, Looking, Found, NotFound };
+static std::atomic<Places> g_places[played::kGroupCount] = {};          // NotLooked
+static std::atomic<const char*> g_places_why[played::kGroupCount] = {};
+static std::atomic<bool> g_places_scan{false};                          // one thread looks at a time
+static bool places_on(int group) { return group == played::kSpyPlaces ? acts_reopened() : reopened::on(reopened::Act::Seduce); }
+static std::atomic<int64_t> g_places_ms{-1};
+static std::atomic<uint64_t> g_places_bytes{0}, g_places_unread{0};
+static std::atomic<int> g_places_objects{0};
+
+// The game's own file, <game>/common/..., beside the program's directory.
+std::string game_script_text(const char* rel) {
+#ifdef _WIN32
+    wchar_t exe[1024] = {};
+    const DWORD n = GetModuleFileNameW(nullptr, exe, 1024);
+    if (n == 0 || n >= 1024) return "";
+    std::wstring dir(exe, n);
+    for (int i = 0; i < 2; ++i) dir.erase(dir.find_last_of(L"\\/") == std::wstring::npos ? 0 : dir.find_last_of(L"\\/"));
+    dir += L"\\game\\";
+    for (const char* c = rel; *c; ++c) dir += static_cast<wchar_t>(static_cast<unsigned char>(*c));      // our own names, ASCII
+    FILE* const f = _wfopen(dir.c_str(), L"rb");
+#else
+    char exe[512] = {};
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n <= 0) return "";
+    std::string dir(exe, static_cast<size_t>(n));
+    for (int i = 0; i < 2; ++i) dir.erase(dir.find_last_of('/') == std::string::npos ? 0 : dir.find_last_of('/'));
+    FILE* const f = fopen((dir + "/game/" + rel).c_str(), "rb");
+#endif
+    std::string text;
+    if (f) {
+        char buf[65536];
+        for (size_t got; (got = fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, got);
+        fclose(f);
+    }
+    return text;
+}
+
+#ifndef _WIN32
+static void look_for_places() {
+    sigset_t all;
+    sigemptyset(&all);
+    sigaddset(&all, SIGALRM);                     // the watchdog's, meant for the game thread
+    pthread_sigmask(SIG_BLOCK, &all, nullptr);
+    const auto t0 = std::chrono::steady_clock::now();
+    played::ScanStats st;
+    std::vector<played::Hit> hits;
+    const char* text_why[played::kGroupCount] = {};
+    bool any = false;
+    for (int k = 0; k < played::kGroupCount; ++k) {
+        if (g_places[k].load(std::memory_order_acquire) != Places::Looking) continue;
+        const std::string text = game_script_text(played::kGroups[k].file);
+        text_why[k] = text.empty() ? "file_unread" : played::text_differs(text, k);
+        any = any || !text_why[k];
+    }
+    const bool scanned = any && played::scan_is_ai(g_base_addr + ck3::is_ai_trigger::VTABLE, &hits, &st);
+    g_places_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+    g_places_bytes.store(st.bytes);
+    g_places_unread.store(st.unread);
+    g_places_objects.store(st.objects);
+    for (int k = 0; k < played::kGroupCount; ++k) {
+        if (g_places[k].load(std::memory_order_acquire) != Places::Looking) continue;
+        played::Found f;
+        if (text_why[k]) f.why = text_why[k];
+        else if (!scanned) f.why = "memory_not_scanned";
+        else f = played::judge(hits, k);
+        played::publish_places(f, k);
+        g_places_why[k].store(f.why);
+        g_places[k].store(f.why ? Places::NotFound : Places::Found, std::memory_order_release);
+        ADLOG("played_places: %s: %s (%d is_ai triggers alive, %llu MB read in %lld ms)\n", played::kGroups[k].file,
+              f.why ? f.why : "both found", st.objects, static_cast<unsigned long long>(st.bytes >> 20),
+              static_cast<long long>(g_places_ms.load()));
+    }
+    g_places_scan.store(false, std::memory_order_release);
+}
+
+// Look for every group that is switched on and not looked for, unless a look runs: then the next sweep starts it.
+static void start_looking() {
+    if (g_places_scan.exchange(true, std::memory_order_acq_rel)) return;
+    bool any = false;
+    for (int k = 0; k < played::kGroupCount; ++k) {
+        Places was = Places::NotLooked;
+        if (places_on(k) && g_places[k].compare_exchange_strong(was, Places::Looking, std::memory_order_acq_rel)) any = true;
+    }
+    if (!any) { g_places_scan.store(false, std::memory_order_release); return; }
+#ifdef CK3_TARGET_1_21_2   // a trigger there keeps the number of its place in the script (+0x10), no file and no line
+    for (int k = 0; k < played::kGroupCount; ++k) {
+        Places was = Places::Looking;
+        if (g_places[k].compare_exchange_strong(was, Places::NotFound, std::memory_order_acq_rel)) g_places_why[k].store("no_line_on_this_build");
+    }
+    g_places_scan.store(false, std::memory_order_release);
+    return;
+#endif
+    try {
+        std::thread(look_for_places).detach();
+    } catch (...) {
+        for (int k = 0; k < played::kGroupCount; ++k) {
+            Places was = Places::Looking;
+            if (g_places[k].compare_exchange_strong(was, Places::NotFound, std::memory_order_acq_rel)) g_places_why[k].store("no_thread");
+        }
+        g_places_scan.store(false, std::memory_order_release);
+    }
+}
+
+enum class PlacesNow { Yes, NotYet, NotFound };
+static PlacesNow places_now(int group) {
+    const Places at = g_places[group].load(std::memory_order_acquire);
+    if (at == Places::NotFound) return PlacesNow::NotFound;
+    if (at != Places::Found) return PlacesNow::NotYet;
+    for (int i = 0; i < played::kPlaceCount; ++i) {
+        if (played::kPlaces[i].group != group) continue;
+        // Still the object found? The script may have been read anew since.
+        const uintptr_t o = played::place_table().obj[i].load(std::memory_order_acquire);
+        if (safe_read<uintptr_t>(o) == g_base_addr + ck3::is_ai_trigger::VTABLE &&
+            safe_read<int32_t>(o + ck3::trigger_struct::SOURCE_LINE) == played::kPlaces[i].line) continue;
+        played::Found none;
+        none.why = "moved";
+        played::publish_places(none, group);
+        g_places[group].store(Places::NotLooked, std::memory_order_release);
+        start_looking();
+        return PlacesNow::NotYet;
+    }
+    return PlacesNow::Yes;
+}
+#endif
+
+const char* seduce_places_refusal(uint32_t full_id) {
+#ifdef _WIN32
+    (void)full_id;
+    return "seduce_places_not_found";
+#else
+    if (!reopened::on(reopened::Act::Seduce)) return "seduce_not_switched_on";
+    const PlacesNow at = places_now(played::kSeducePlaces);
+    if (at == PlacesNow::NotFound) return "seduce_places_not_found";
+    if (at == PlacesNow::NotYet) return "seduce_places_not_looked_for_yet";
+    return played::place_holds(full_id) ? nullptr : "seduce_places_not_for_this_ruler";
+#endif
+}
+
+const char* spy_places_refusal(uint32_t full_id) {
+#ifdef _WIN32
+    (void)full_id;
+    return "council_court_task_closed";
+#else
+    if (!acts_reopened()) return "council_court_task_closed";
+    const PlacesNow at = places_now(played::kSpyPlaces);
+    if (at == PlacesNow::NotFound) return "spy_places_not_found";
+    if (at == PlacesNow::NotYet) return "spy_places_not_looked_for_yet";
+    return played::place_holds(full_id) ? nullptr : "spy_places_not_for_this_ruler";
+#endif
+}
+
+// After each drain, on the game thread: whom the places are answered for, and the first look for them.
+static void places_sweep() {
+#ifndef _WIN32
+    bool any = false;
+    for (int k = 0; k < played::kGroupCount; ++k) any = any || places_on(k);
+    if (!any || !asked_as_played_ready()) return;
+    std::vector<uint32_t> low, full;
+    { std::lock_guard<std::mutex> lk(g_controlled_mutex); low.assign(g_controlled_chars.begin(), g_controlled_chars.end()); }
+    for (uint32_t id : low)
+        if (const uint32_t f = living_full_char_id(id & 0xFFFFFF)) full.push_back(f);
+    played::set_held(full);
+    bool look = false;
+    for (int k = 0; k < played::kGroupCount; ++k)
+        look = look || (places_on(k) && g_places[k].load(std::memory_order_acquire) == Places::NotLooked);
+    if (!full.empty() && look) start_looking();
+#endif
+}
+
+void asked_as_played_sweep() {
+    places_sweep();
+    if (played::sweep_stale()) ADLOG("asked_as_played: a scope was still armed after the drain; cleared\n");
+    if (!asked_as_played_ready() || g_mark_id.load(std::memory_order_acquire)) return;
+    bool seats;
+    { std::lock_guard<std::mutex> lk(g_controlled_mutex); seats = !g_controlled_chars.empty(); }
+    if (seats) mark_id();     // here, on the game thread, so that chain_ready() asks nothing of the game
+}
+
+bool chain_ready() { return asked_as_played_ready() && g_orig_enqueue.load() && g_orig_run_due.load() &&
+           g_mark_id.load(std::memory_order_acquire) != 0; }
+bool answers_ready() { return acts_reopened() && asked_as_played_ready() && g_orig_execute_option.load(); }
+
+bool events_at_once() {
+#ifdef _WIN32
+    return false;
+#else
+    const uintptr_t root = safe_read<uintptr_t>(g_base_addr + ck3::globals::GAME_STATE_ROOT);
+    const uintptr_t state = root ? safe_read<uintptr_t>(root + 0xA0) : 0;
+    if (!state) return false;
+    const uintptr_t mgr = state + ck3::event_queue::MANAGER_IN_STATE;
+    return safe_read<uint8_t>(mgr + ck3::event_queue::RUNS) != 0 &&
+           (safe_read<uint8_t>(mgr + ck3::event_queue::FAN_OUT) & 1) == 0 &&
+           safe_read<uint8_t>(g_base_addr + ck3::event_queue::SERIAL) != 0;
+#endif
+}
+
+bool act_as_played_ready(bool later) {
+    return acts_reopened() && asked_as_played_ready() && on_game_thread() && events_at_once() && (!later || chain_ready());
+}
+
+// Overrides one vtable slot, once, and only when the class and the function in it are the ones known.
+// Anything else leaves the slot alone, and the interactions that need it are refused, never asked as an AI.
+void init_asked_as_played() {
+#if defined(_WIN32) && !defined(CK3_TARGET_1_21_2)
+    ADLOG("asked_as_played: not mapped on this build; the interactions that need it are refused\n");
+#else
+    if (asked_as_played_ready() || !reopened::any_on()) return;       // no switch on: nothing is hooked
+    const uintptr_t vt = g_base_addr + ck3::is_ai_trigger::VTABLE;
+    const uintptr_t leaf = bridge::game_fn(ck3::is_ai_trigger::LEAF);
+    const uintptr_t slot = vt + ck3::is_ai_trigger::SLOT_LEAF;
+    char name[32] = {};
+    const bool known = is_mapped(vt - 8) && is_mapped(slot) && game_rtti_name(vt, name, sizeof name) &&
+                       strcmp(name, "12CIsAITrigger") == 0 && safe_read<uintptr_t>(slot) == leaf;
+    if (!known) {
+        ADLOG("asked_as_played: NOT installed (slot %p is not CIsAITrigger's leaf)\n", reinterpret_cast<void*>(slot));
+        return;
+    }
+    g_orig_is_ai_leaf = reinterpret_cast<fn_is_ai_leaf>(leaf);
+    const uintptr_t mine = reinterpret_cast<uintptr_t>(&is_ai_leaf_override);
+    if (!write_code_bytes(slot, &mine, sizeof mine) || safe_read<uintptr_t>(slot) != mine) {
+        ADLOG("asked_as_played: NOT installed (the slot could not be written)\n");
+        return;
+    }
+    register_world_reset("asked_as_played_tickets", [] {
+        g_played_tickets.clear();
+        g_mark_id.store(0, std::memory_order_release);   // asked again of the next world's registry
+    });
+#ifndef _WIN32   // the queue of later events is not mapped there: chain_ready and answers_ready stay false
+    auto hook = [](uintptr_t off, auto* fn) { return install_hook(bridge::game_fn(off), reinterpret_cast<void*>(fn)); };
+    g_orig_enqueue = reinterpret_cast<fn_queue_entry>(hook(ck3::event_queue::ENQUEUE, on_enqueue));
+    g_orig_run_due = reinterpret_cast<fn_queue_entry>(hook(ck3::event_queue::RUN_DUE, on_run_due));
+    g_orig_execute_option = reinterpret_cast<fn_execute_option>(hook(ck3::event_queue::EXECUTE_OPTION, on_execute_option));
+    ADLOG("asked_as_played: later events %s, answers %s\n", g_orig_enqueue.load() && g_orig_run_due.load() ? "hooked" : "NOT hooked",
+          g_orig_execute_option.load() ? "hooked" : "NOT hooked");
+#endif
+    g_played_ready.store(true, std::memory_order_release);
+    ADLOG("asked_as_played: installed at %p\n", reinterpret_cast<void*>(slot));
+#endif
+}
+
+#ifdef CK3_BRIDGE_DEBUG_VERBS
+// query_asked_as_played {character_id}: the slot's counters since the bridge loaded, what is armed on the game
+// thread now, and the slot asked once about that ruler beside the engine's own function. Served on the game thread.
+// It writes nothing of the game; `character_id` becomes the ruler whose questions outside our calls are counted.
+bool do_query_asked_as_played(const char* params_json, std::string* out) {
+    FaultScope fault_scope("query_asked_as_played", out);
+    constexpr auto rx = std::memory_order_relaxed;
+    played::Witness& w = played::witness();
+    const int cid = json_get_int(params_json, "character_id");
+    void* const him = cid > 0 ? lookup_character(static_cast<uint32_t>(cid) & 0xFFFFFF) : nullptr;
+    if (cid > 0 && (!him || is_sentinel(him))) {
+        *out = R"({"success":false,"action":"query_asked_as_played","error":"character_not_found"})";
+        return true;
+    }
+    if (cid > 0) w.watch.store(static_cast<uint32_t>(cid) & 0xFFFFFF, rx);
+    ResponseBuilder r; r.begin_object();
+    r.key("success"); r.value_bool(true);
+    r.key("action"); r.value_string("query_asked_as_played");
+    r.key("installed"); r.value_bool(asked_as_played_ready());
+    r.key("try_send_hooked"); r.value_bool(interaction_try_send_hooked());
+    r.key("on_game_thread"); r.value_bool(on_game_thread());
+    r.key("game_thread_id"); r.value_int(current_tid());
+    r.key("armed_for"); r.value_uint(played::scope_state().actor & 0xFFFFFF);
+    r.key("in_bridge_call"); r.value_bool(played::where_state() != played::Where::Outside);
+    r.key("tickets_live"); r.value_int(g_played_tickets.live());
+    r.key("stale_cleared"); r.value_uint(w.stale.load(rx));
+    r.key("later_ready"); r.value_bool(chain_ready());
+    r.key("answers_ready"); r.value_bool(answers_ready());
+    r.key("events_at_once"); r.value_bool(events_at_once());
+    r.key("later_marked"); r.value_uint(w.marked.load(rx));
+    r.key("later_run"); r.value_uint(w.marked_run.load(rx));
+    r.key("watched_id"); r.value_uint(w.watch.load(rx));
+    static const char* const kStates[] = {"not_looked", "looking", "found", "not_found"};
+    const played::PlaceTable& pt = played::place_table();
+    r.key("places"); r.begin_object();
+    r.key("state"); r.value_string(kStates[static_cast<int>(g_places[played::kSeducePlaces].load())]);
+    if (const char* why = g_places_why[played::kSeducePlaces].load()) { r.key("why"); r.value_string(why); }
+    r.key("spy_state"); r.value_string(kStates[static_cast<int>(g_places[played::kSpyPlaces].load())]);
+    if (const char* why = g_places_why[played::kSpyPlaces].load()) { r.key("spy_why"); r.value_string(why); }
+    r.key("ms"); r.value_int(g_places_ms.load());
+    r.key("mb_read"); r.value_uint(g_places_bytes.load() >> 20);
+    r.key("mb_unread"); r.value_uint(g_places_unread.load() >> 20);
+    r.key("is_ai_objects"); r.value_int(g_places_objects.load());
+    r.key("held"); r.value_bool(him && played::place_holds(safe_read<uint32_t>(reinterpret_cast<uintptr_t>(him) + ck3::character::ID)));
+    r.key("moved"); r.value_uint(pt.moved.load(rx));
+    for (int i = 0; i < played::kPlaceCount; ++i) {
+        char key[32];
+        snprintf(key, sizeof key, "asked_%d", played::kPlaces[i].line);
+        r.key(key); r.value_uint(pt.asked[i].load(rx));
+        snprintf(key, sizeof key, "ours_%d", played::kPlaces[i].line);
+        r.key(key); r.value_uint(pt.ours[i].load(rx));
+    }
+    r.end_object();
+    const int used = w.used.load(rx);
+    r.key("threads_past_table"); r.value_int(used > played::kRows ? used - played::kRows : 0);
+    r.key("threads"); r.begin_array();
+    for (int i = 0; i <= played::kRows; ++i) {
+        const played::ThreadRow& t = w.rows[i];
+        if (!t.calls.load(rx)) continue;
+        r.begin_object();
+        r.key("tid"); r.value_int(t.tid.load(rx));           // 0: the row of the threads past the table
+        r.key("calls"); r.value_uint(t.calls.load(rx));
+        r.key("no_in_check_or_send"); r.value_uint(t.no[1].load(rx));
+        r.key("no_in_ticket"); r.value_uint(t.no[2].load(rx));
+        r.key("no_in_act"); r.value_uint(t.no[3].load(rx));
+        r.key("no_in_answer"); r.value_uint(t.no[4].load(rx));
+        r.key("no_in_later_event"); r.value_uint(t.no[5].load(rx));
+        r.key("no_at_a_place"); r.value_uint(t.no[6].load(rx));
+        r.key("no_outside"); r.value_uint(t.no[0].load(rx));
+        r.key("watched_outside"); r.value_uint(t.watched.load(rx));
+        r.key("watched_outside_no"); r.value_uint(t.watched_no.load(rx));
+        r.end_object();
+    }
+    r.end_array();
+    // The slot itself, now: called as the game calls it, with the ruler's scope value (the leaf reads
+    // nothing of `this`: 0x0675cea0 loads [rsi] and never rdi).
+    const uintptr_t c = reinterpret_cast<uintptr_t>(him);
+    if (c && asked_as_played_ready()) {
+        alignas(8) uint8_t sv[16] = {};
+        *reinterpret_cast<uint16_t*>(sv + ck3::scope_value::TYPE) = played::kScopeCharacter;
+        *reinterpret_cast<uint32_t*>(sv + ck3::scope_value::VALUE) = safe_read<uint32_t>(c + ck3::character::ID);
+        void* args[1] = {sv};
+        const uintptr_t in_slot = safe_read<uintptr_t>(g_base_addr + ck3::is_ai_trigger::VTABLE + ck3::is_ai_trigger::SLOT_LEAF);
+        r.key("slot_is_ours"); r.value_bool(in_slot == reinterpret_cast<uintptr_t>(&is_ai_leaf_override));
+        r.key("is_ai_by_slot"); r.value_bool(reinterpret_cast<fn_is_ai_leaf>(in_slot)(nullptr, args) != 0);
+        r.key("is_ai_by_engine"); r.value_bool(g_orig_is_ai_leaf(nullptr, args) != 0);
+    }
+    r.end_object();
+    *out = r.take();
+    return true;
+}
+#endif
+
+// A secondary character as the window would have him: listed (his liege or the court he is in) and, with
+// `pick`, let through by can_be_picked, asked with him as root as the window's list asks it. The engine's
+// send asks neither (re_asked_as_played.md section 4). nullptr = yes. Inside the pipeline's protected region.
+static const char* secondary_not_offered(void* tls_ctx, void* interaction, bridge::played::Second want,
+                                         uint32_t actor, uint32_t who, bool pick) {
+    if (want == bridge::played::Second::None) return nullptr;
+    const uintptr_t c = reinterpret_cast<uintptr_t>(lookup_character(who & 0xFFFFFF));
+    if (!c) return "not_living";
+    const uintptr_t cd = safe_read<uintptr_t>(c + ck3::character::COURTIER_DATA);
+    const uint32_t court = cd && is_mapped(cd) ? safe_read<uint32_t>(cd + ck3::courtier_data::LIEGE_CHAR_REF) : 0;
+    if (!bridge::played::listed(want, actor, who, get_liege_id_from_addr(c), court)) return "not_listed";
+    if (!pick) return nullptr;
+#ifdef _WIN32
+    (void)tls_ctx; (void)interaction;
+    return "pick_unread";      // the evaluator is not mapped there (validity_failed_stage)
+#else
+    const uintptr_t blk = reinterpret_cast<uintptr_t>(interaction) + ck3::interaction_def::CAN_BE_PICKED_TRIGGER;
+    const uintptr_t trig = bridge::game_fn(ck3::trigger_eval_funcs::SCRIPT_TRIGGER_EVALUATOR);
+    uint8_t* root = reinterpret_cast<uint8_t*>(tls_ctx) + ck3::interaction_ctx::SCOPE_LIST;
+    // An interaction's own scopes have no root: its type there is 0 (unset), and the evaluator (0x07528500) takes the
+    // first value of what it is given as root and as `this`. Any other type is a layout not known.
+    const uint16_t was = *reinterpret_cast<uint16_t*>(root + ck3::scope_value::TYPE);
+    if (safe_read<uintptr_t>(blk) == 0 || !is_mapped(trig) ||
+        (was != ::scope_value_type::UNSET && was != bridge::played::kScopeCharacter)) {
+        ADLOG("TLS_PIPELINE: can_be_picked not asked: block %d, root type %u\n", safe_read<uintptr_t>(blk) != 0, was);
+        return "pick_unread";
+    }
+    uint8_t saved[win_anchor::buffer_size(ck3::scope_value::SIZE)], him[win_anchor::buffer_size(ck3::scope_value::SIZE)] = {};
+    memcpy(saved, root, sizeof saved);
+    *reinterpret_cast<uint16_t*>(him + ck3::scope_value::TYPE) = bridge::played::kScopeCharacter;
+    *reinterpret_cast<uint64_t*>(him + ck3::scope_value::VALUE) = living_full_char_id(who);
+    memcpy(root, him, sizeof him);
+    const bool ok = reinterpret_cast<bool (*)(uintptr_t, uintptr_t)>(trig)(blk, reinterpret_cast<uintptr_t>(root));
+    memcpy(root, saved, sizeof saved);
+    return ok ? nullptr : "can_be_picked";
+#endif
+}
+
 // Which stage of the game's validity check said no, for a refusal the
 // engine's text path (INTERACTION_CTX_VALIDATE_WITH_TEXT) gave no words for. The text
 // path's core (FUN_06b41a50) runs VALIDATE_HARDCODED (FUN_06b41e70: both characters
@@ -660,6 +1195,52 @@ static const char* validity_failed_stage(void* tls_ctx) {
 #endif
 }
 
+// The first requested option whose is_shown, is_valid or can_be_changed the game answers no to for this
+// context, or "" when all pass. An evaluator that is not there refuses: the name comes back, the option is not sent.
+static std::string shut_send_option(void* tls_ctx, void* interaction, const std::vector<std::string>& names,
+                                    const std::string& req) {
+#ifdef _WIN32
+    const uintptr_t trig = g_base_addr + ck3_win::funcs::SCRIPT_TRIGGER_EVALUATOR;
+#else
+    const uintptr_t trig = bridge::game_fn(ck3::trigger_eval_funcs::SCRIPT_TRIGGER_EVALUATOR);
+#endif
+    const uintptr_t arr = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(interaction) + ck3::interaction_def::OPTION_ARRAY_PTR);
+    const uintptr_t sel = safe_read<uintptr_t>(reinterpret_cast<uintptr_t>(tls_ctx) + ck3::interaction_ctx::OPTION_SELECTION_PTR);
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (req.find("," + names[i] + ",") == std::string::npos) continue;
+        if (!is_mapped(trig) || !arr || !sel) return names[i];
+        if (safe_read<uint8_t>(sel + i) != 1) continue;      // another option of the same name was the one selected
+        const uintptr_t opt = arr + i * ck3::interaction_def::OPT_STRIDE;
+        for (size_t slot : {ck3::interaction_def::OPT_IS_SHOWN, ck3::interaction_def::OPT_IS_VALID,
+                            ck3::interaction_def::OPT_FAILURES_ONLY}) {
+            if (safe_read<uintptr_t>(opt + slot) == 0) continue;
+            if (!reinterpret_cast<bool (*)(uintptr_t, uintptr_t)>(trig)(
+                    opt + slot, reinterpret_cast<uintptr_t>(tls_ctx) + ck3::interaction_ctx::SCOPE_LIST))
+                return names[i];
+        }
+    }
+    return {};
+}
+
+// A character id as a reference field holds it, 24-bit; 0 for none.
+static uint32_t ref24(uintptr_t field) { return bridge::family_ids::parent_id(safe_read<uint32_t>(field)) % 0xFFFFFFu; }
+
+// Whose courtier and whose child he is (interaction_window::on_side).
+static bridge::interaction_window::Person window_person(uint32_t id) {
+    bridge::interaction_window::Person p;
+    const uintptr_t ch = id ? reinterpret_cast<uintptr_t>(lookup_character(id)) : 0;
+    if (!ch || !is_mapped(ch)) return p;
+    p.id = id;
+    const uintptr_t cd = safe_read<uintptr_t>(ch + ck3::character::COURTIER_DATA);
+    if (cd && is_mapped(cd)) p.court_of = ref24(cd + ck3::courtier_data::LIEGE_CHAR_REF);
+    const uintptr_t fam = safe_read<uintptr_t>(ch + ck3::character::FAMILY_DATA);
+    if (fam && is_mapped(fam)) {
+        p.father = ref24(fam + ck3::family::FATHER_ID);
+        p.mother = ref24(fam + ck3::family::MOTHER_ID);
+    }
+    return p;
+}
+
 // Write the secondary characters, the title target and the requested send options into
 // the TLS context, the way the interaction window does, then read the selection back.
 // Runs inside the pipeline's protected region. Returns false with intent->rejection_reason
@@ -670,6 +1251,30 @@ bool apply_interaction_window_choices(Intent* intent, void* tls_ctx, void* inter
     using fn_select = void (*)(uintptr_t ctx, int index);
     const uintptr_t ctx = reinterpret_cast<uintptr_t>(tls_ctx);
     const uintptr_t c = reinterpret_cast<uintptr_t>(tls_ctx);
+
+    namespace iw = bridge::interaction_window;
+    const char* const iname = intent->interaction_name.c_str();
+    // Two whose window lists other people have a rule of their own (asked_as_played.h), held to after the game's check.
+    const bridge::played::Rule* const own = bridge::played::open_rule_for(iname);
+    const bool pair = iw::takes_pair(iname);
+    if ((intent->secondary_actor_id && !pair && !(own && own->sec_actor != bridge::played::Second::None)) ||
+        (intent->secondary_recipient_id && !pair && !(own && own->sec_recipient != bridge::played::Second::None))) {
+        snprintf(intent->rejection_reason, sizeof(intent->rejection_reason), "secondary_not_offered");
+        return false;
+    }
+    if (intent->title_id > 0 && iw::title_of(iname, acts_reopened()) == iw::TitleOf::kNone) {
+        snprintf(intent->rejection_reason, sizeof(intent->rejection_reason), "title_not_offered:%d", intent->title_id);
+        return false;
+    }
+
+    {
+        const uintptr_t him = reinterpret_cast<uintptr_t>(lookup_character(ref24(c + ck3::interaction_ctx::TARGET_CHAR_REF)));
+        const uintptr_t realm = him ? safe_read<uintptr_t>(him + ck3::character::TITLE_REALM_DATA) : 0;
+        if (iw::arrest_refused(iname, realm != 0, him ? read_government_key(reinterpret_cast<void*>(him)) : std::string())) {
+            snprintf(intent->rejection_reason, sizeof(intent->rejection_reason), "adventurer_arrest_not_checked");
+            return false;
+        }
+    }
 
     struct SecondarySlot { uint32_t id; uintptr_t fn; const char* what; };
     const SecondarySlot slots[2] = {
@@ -688,6 +1293,23 @@ bool apply_interaction_window_choices(Intent* intent, void* tls_ctx, void* inter
         reinterpret_cast<fn_set_char>(bridge::game_fn(s.fn))(ctx, full, 1);
     }
 
+    // The pair as the context now holds it, against the lists of the two the context now names (the game's redirect may
+    // have put a matchmaker in the target's place).
+    if (pair && (intent->secondary_actor_id || intent->secondary_recipient_id)) {
+        const struct { bool given; size_t who, side; const char* what; } picks[2] = {
+            {intent->secondary_actor_id != 0, ck3::interaction_ctx::SECONDARY_ACTOR_REF, ck3::interaction_ctx::ACTOR_CHAR_REF, "secondary_actor"},
+            {intent->secondary_recipient_id != 0, ck3::interaction_ctx::SECONDARY_RECIPIENT_REF, ck3::interaction_ctx::TARGET_CHAR_REF, "secondary_recipient"},
+        };
+        for (const auto& p : picks) {
+            if (!p.given) continue;
+            const uint32_t who = ref24(c + p.who), side = ref24(c + p.side);
+            if (!iw::on_side(window_person(who), side)) {
+                snprintf(intent->rejection_reason, sizeof(intent->rejection_reason), "%s_not_offered:%u", p.what, who);
+                return false;
+            }
+        }
+    }
+
     if (intent->title_id > 0) {
         const uintptr_t tobj = lookup_title_obj(static_cast<uint32_t>(intent->title_id));
         if (!tobj || !is_mapped(tobj)) {
@@ -695,8 +1317,17 @@ bool apply_interaction_window_choices(Intent* intent, void* tls_ctx, void* inter
                      "title_not_found:%d", intent->title_id);
             return false;
         }
+        const iw::TitleOf whose = iw::title_of(iname, acts_reopened());
+        const uint32_t holder = ref24(tobj + ck3::title_obj::HOLDER_CHAR_ID);
+        const uint32_t must = ref24(c + (whose == iw::TitleOf::kActor ? ck3::interaction_ctx::ACTOR_CHAR_REF
+                                         : whose == iw::TitleOf::kNamed ? ck3::interaction_ctx::SECONDARY_RECIPIENT_REF
+                                                                        : ck3::interaction_ctx::TARGET_CHAR_REF));
+        if (!holder || holder != must) {
+            snprintf(intent->rejection_reason, sizeof(intent->rejection_reason), "title_not_held_by_him:%d", intent->title_id);
+            return false;
+        }
         const uint32_t full_tid = safe_read<uint32_t>(tobj + ck3::title_obj::TITLE_ID);
-        alignas(16) uint8_t sv[ck3::scope_value::SIZE] = {};
+        alignas(16) uint8_t sv[win_anchor::buffer_size(ck3::scope_value::SIZE)] = {};
         *reinterpret_cast<uint16_t*>(sv + ck3::scope_value::TYPE) = ::scope_value_type::TITLE;   // global namespace in ck3_offsets.h
         *reinterpret_cast<uint64_t*>(sv + ck3::scope_value::VALUE) = full_tid;
         ADLOG("TLS_PIPELINE: target title = %u\n", full_tid & 0xFFFFFF);
@@ -769,6 +1400,13 @@ bool apply_interaction_window_choices(Intent* intent, void* tls_ctx, void* inter
                 return false;
             }
         }
+        // Selecting asks nothing of the game (INTERACTION_SELECT_OPTION only sets the byte), and the window lists only an
+        // option its triggers allow, so each one asked for is put to its own triggers, in the scopes as they now stand.
+        const std::string blocked = shut_send_option(tls_ctx, interaction, names, "," + req + ",");
+        if (!blocked.empty()) {
+            snprintf(intent->rejection_reason, sizeof(intent->rejection_reason), "send_option_not_offered:%s", blocked.c_str());
+            return false;
+        }
         // The selection as the engine holds it now (options that start enabled included).
         std::string applied;
         const int32_t sel_count = safe_read<int32_t>(c + ck3::interaction_ctx::OPTION_SELECTION_COUNT);
@@ -818,6 +1456,51 @@ static const char* const kCostSlotNames[10] = {
     "gold", "prestige", "piety", "renown", "influence", "herd", "treasury", "gold_addend", "merit",
     "barter_goods"};
 
+// Where an interaction's CScriptedCost begins: InteractionTrySend adds it before the cost gate.
+#if defined(CK3_TARGET_1_21_2) && defined(_WIN32)
+static constexpr uintptr_t kInteractionCost = 0x40;   // InteractionTrySend there, 0x36418ea
+#elif defined(CK3_TARGET_1_21_2)
+static constexpr uintptr_t kInteractionCost = 0x38;   // 0x6ed7b40
+#else
+static constexpr uintptr_t kInteractionCost = 0x30;   // 0x6a44015
+#endif
+
+// An empty string of the game's kind for one of its functions to write its words in (engine_string.h). On Windows a long
+// text stays with the game's heap, so there one string serves every call: these run on the game thread alone.
+#ifdef _WIN32
+#define GAME_WORDS(name) static bridge::EngineString name; name.empty_words()
+#else
+#define GAME_WORDS(name) bridge::EngineString name
+#endif
+static constexpr size_t kGameWordsMax = 65536;
+
+// The recipient's score (GET_AI_ACCEPT_NEGOT_SCORE), fixed point /100000. On Windows the game writes it through a hidden
+// second argument and returns that pointer: called the Linux way it writes to whatever address was left there.
+static int64_t recipient_score(uintptr_t score_fn, uintptr_t* tls_ctx) {
+#ifdef _WIN32
+    int64_t out = 0;
+    reinterpret_cast<int64_t* (*)(uintptr_t*, int64_t*)>(score_fn)(tls_ctx, &out);
+    return out;
+#else
+    return reinterpret_cast<int64_t (*)(uintptr_t*)>(score_fn)(tls_ctx);
+#endif
+}
+
+// The recipient's answer where the game has no function of its own for it (1.21.2): the send's answer check decides in place,
+// asked with no text as InteractionTrySend asks it. 0 yes, 1 maybe, 2 no; -1 not had.
+static int send_answer(uintptr_t* tls_ctx) {
+#ifdef CK3_TARGET_1_21_2
+    using fn_answer = uint64_t (*)(uintptr_t*, intptr_t, intptr_t, intptr_t, intptr_t);
+    const uintptr_t f = bridge::game_fn(ck3::funcs::INTERACTION_TRY_SEND_V2);
+    if (!is_mapped(f)) return -1;
+    const int a = static_cast<int>(reinterpret_cast<fn_answer>(f)(tls_ctx, 0, 0, 0, 0) & 0xFF);
+    return a <= 2 ? a : -1;
+#else
+    (void)tls_ctx;
+    return -1;
+#endif
+}
+
 // The interaction's price as the send's cost gate computes it (FUN_06b91a10 over the
 // cost block at itype+0x30, the scopes at ctx+8), and, on a refusal, the gate's own words
 // (InteractionTrySend_Cost with a text: "RESOURCE_MISSING_<currency>" lines). Both are the
@@ -828,24 +1511,27 @@ static bool interaction_cost_read(uintptr_t* tls_ctx, int64_t out[10]) {
     const uintptr_t itype = tls_ctx ? tls_ctx[0] : 0;
     if (!is_mapped(f) || !itype || !is_mapped(itype)) return false;
     for (int i = 0; i < 10; ++i) out[i] = 0;
-    reinterpret_cast<fn_cost>(f)(itype + 0x30, reinterpret_cast<uintptr_t>(tls_ctx) + 8, out);
+    reinterpret_cast<fn_cost>(f)(itype + kInteractionCost, reinterpret_cast<uintptr_t>(tls_ctx) + 8, out);
     return true;
 }
 
 static std::string interaction_cost_refusal_text(uintptr_t* tls_ctx, void* actor) {
-    using fn_cost_gate = uint64_t (*)(uintptr_t, uintptr_t, void*, std::string*);
+    using fn_cost_gate = uint64_t (*)(uintptr_t, uintptr_t, void*, void*);
     const uintptr_t f = bridge::game_fn(ck3::funcs::INTERACTION_TRY_SEND_COST);
     const uintptr_t itype = tls_ctx ? tls_ctx[0] : 0;
-    std::string text;
-    if (!is_mapped(f) || !itype || !is_mapped(itype) || !actor) return text;
-    reinterpret_cast<fn_cost_gate>(f)(itype + 0x30, reinterpret_cast<uintptr_t>(tls_ctx) + 8, actor, &text);
-    return text;
+    if (!is_mapped(f) || !itype || !is_mapped(itype) || !actor) return {};
+    GAME_WORDS(words);
+    reinterpret_cast<fn_cost_gate>(f)(itype + kInteractionCost, reinterpret_cast<uintptr_t>(tls_ctx) + 8, actor, words.engine_out());
+    return words.engine_words(kGameWordsMax);
 }
 
 static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void* interaction,
                                           InteractionCheck* check = nullptr) {
     uint32_t actor_id = read<uint32_t>(reinterpret_cast<uintptr_t>(character) + ck3::character::ID);
-    uint32_t target_id = intent->target_id;
+    // The whole id (engine_id.h): SET_TARGET compares it with the stored one, and a person born in play in a slot used
+    // before carries a non-zero top byte. With the low 24 bits the context named nobody, and every interaction on
+    // that person was refused.
+    const uint32_t target_id = engine_char_id(intent->target_id);
 
     ADLOG("TLS_PIPELINE: === BEGIN === interaction=%s actor=%u target=%u\n",
           intent->interaction_name.c_str(), actor_id & 0xFFFFFF, target_id & 0xFFFFFF);
@@ -856,6 +1542,30 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
                  "tls_pipeline_requires_target");
         return false;
     }
+
+    // What this interaction needs named, and whether the ruler is asked about as a played one.
+    const bridge::played::Rule* rule = bridge::played::open_rule_for(intent->interaction_name.c_str());
+    if (rule) {
+        const char* why = bridge::played::missing_argument(*rule, actor_id, target_id, intent->secondary_actor_id,
+                                                           intent->secondary_recipient_id, intent->has_target_war,
+                                                           intent->title_id > 0);
+        // The window lists the recipient's own titles (target_filter = recipient_domain_titles); the send asks no such thing.
+        if (!why && rule->needs_title) {
+            const uintptr_t t = lookup_title_obj(static_cast<uint32_t>(intent->title_id));
+            why = bridge::played::title_not_offered(
+                t && is_mapped(t) ? safe_read<uint32_t>(t + ck3::title_obj::HOLDER_CHAR_ID) : 0xFFFFFFFFu, target_id);
+        }
+        if (!why && rule->as_played &&
+            !(bridge::asked_as_played_ready() && bridge::interaction_try_send_hooked())) why = "asked_as_played_unavailable";
+        if (!why && bridge::reopened::act_of(rule->name) == bridge::reopened::Act::Seduce)
+            why = bridge::seduce_places_refusal(bridge::seat_ruler(actor_id));
+        if (why) {
+            snprintf(intent->rejection_reason, sizeof(intent->rejection_reason), "%s", why);
+            return false;
+        }
+    }
+    // Declared before every sigsetjmp below, so a jump out of the engine leaves it to end at the return.
+    bridge::played::PlayedScope as_played(rule && rule->as_played ? actor_id : 0);
 
     // --- Step 1: locate this thread's TLS context and ensure it is initialized ---
     uint8_t* guard_byte = nullptr;
@@ -882,7 +1592,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
             bridge::game_fn(ck3::funcs::INTERACTION_TLS_CONSTRUCT));
 
         if (!is_mapped(reinterpret_cast<uintptr_t>(tls_construct))) {
-            ADLOG("TLS_PIPELINE: TLS_CONSTRUCT at 0x%lx not mapped\n",
+            ADLOG("TLS_PIPELINE: TLS_CONSTRUCT at 0x%" PRIxPTR " not mapped\n",
                   bridge::game_fn(ck3::funcs::INTERACTION_TLS_CONSTRUCT));
             snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
                      "tls_construct_not_mapped");
@@ -966,7 +1676,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
     if (!build_cmd_addr) build_cmd_addr = bridge::game_fn(ck3::funcs::BUILD_SEND_CMD_FROM_BUF);
 #endif
     if (!build_cmd_addr || !is_mapped(build_cmd_addr)) {
-        ADLOG("TLS_PIPELINE: BUILD_SEND_CMD not resolved (0x%lx)\n", build_cmd_addr);
+        ADLOG("TLS_PIPELINE: BUILD_SEND_CMD not resolved (0x%" PRIxPTR ")\n", build_cmd_addr);
         snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
                  "build_send_cmd_not_resolved");
         return false;
@@ -976,7 +1686,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
     // Pass the ADDRESS of the struct directly.
     uintptr_t dispatch_mgr_ptr = g_base_addr + g_dispatch_mgr_offset;
     if (!is_mapped(dispatch_mgr_ptr)) {
-        ADLOG("TLS_PIPELINE: dispatch_mgr not available (0x%lx)\n", dispatch_mgr_ptr);
+        ADLOG("TLS_PIPELINE: dispatch_mgr not available (0x%" PRIxPTR ")\n", dispatch_mgr_ptr);
         snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
                  "dispatch_mgr_not_available");
         return false;
@@ -1084,7 +1794,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
                 void* defender = lookup_character(target_id);
 
                 if (attacker && defender && cb_arr && is_mapped(cb_arr)) {
-                    auto cb_validity_check = reinterpret_cast<bool(*)(void*, void*, void*, void*, int)>(
+                    auto cb_validity_check = reinterpret_cast<bridge::CbValidityCheck>(
                         bridge::game_fn(ck3::funcs::CB_VALIDITY_CHECK));
 
                     bool want_claim = (intent->title_id > 0);
@@ -1121,7 +1831,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
                         if (!enabled) continue;
 
                         if (want_claim) {
-                            int32_t tmode = safe_read<int32_t>(cb_type + ck3::cb_type::TARGET_MODE);
+                            int32_t tmode = read_cb_target_mode(cb_type);
                             if (tmode != ck3::cb_type::TARGET_CLAIM) continue;
                         }
 
@@ -1150,27 +1860,15 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
                             // The CB-option buffer: shared large BSS buffer instead of a
                             // 32-entry stack array — see g_cb_option_storage.
                             memset(g_cb_option_storage, 0, sizeof(g_cb_option_storage));
-                            void* alloc_vtable = reinterpret_cast<void*>(g_base_addr + pdx_array::CB_OPTION_ALLOCATOR_VTABLE);
-                            struct {
-                                void*    data;
-                                uint32_t capacity;
-                                uint32_t count;
-                                void**   allocator;
-                            } cb_output_list;
-                            void* alloc_obj = alloc_vtable;
-                            cb_output_list.data = g_cb_option_storage;
-                            cb_output_list.capacity = kCBOptionEntryCap;
-                            cb_output_list.count = 0;
-                            cb_output_list.allocator = &alloc_obj;
+                            bridge::cb_options::List cb_output_list(g_cb_option_storage, kCBOptionEntryCap);
 
                             valid = cb_validity_check(
                                 reinterpret_cast<void*>(cb_type),
                                 &cb_output_list,
-                                attacker, defender, 0);
+                                attacker, defender, bridge::kCbAskEveryTrigger, 0);
                             if (cb_output_list.count >= kCBOptionEntryCap) {
                                 ADLOG("TLS_PIPELINE: WAR — CB option buffer full: CB option enumeration "
-                                      "for %s filled the %u-entry buffer — the fatal engine "
-                                      "growth path was one entry away; raise kCBOptionEntryCap\n",
+                                      "for %s filled the %u-entry buffer; raise kCBOptionEntryCap\n",
                                       cb_name_buf, kCBOptionEntryCap);
                             }
                         } catch (...) {
@@ -1330,8 +2028,10 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
             std::string engine_why;
             const uintptr_t with_text = bridge::game_fn(ck3::funcs::INTERACTION_CTX_VALIDATE_WITH_TEXT);
             if (is_mapped(with_text)) {
-                reinterpret_cast<uint64_t (*)(uintptr_t*, std::string*)>(with_text)(
-                    reinterpret_cast<uintptr_t*>(tls_ctx), &engine_why);
+                GAME_WORDS(words);
+                reinterpret_cast<uint64_t (*)(uintptr_t*, void*)>(with_text)(
+                    reinterpret_cast<uintptr_t*>(tls_ctx), words.engine_out());
+                engine_why = words.engine_words(kGameWordsMax);
             }
             ADLOG("TLS_PIPELINE: CTX_VALIDATE returned 0 — interaction not valid for this target: %s\n",
                   engine_why.c_str());
@@ -1350,24 +2050,50 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
         }
         ADLOG("TLS_PIPELINE: CTX_VALIDATE returned true (valid)\n");
 
+        // Step 5.1: the secondary characters, once the game has said it offers the interaction at all.
+        if (rule) {
+            const uintptr_t c = reinterpret_cast<uintptr_t>(tls_ctx);
+            const struct { bridge::played::Second want; uint32_t id; size_t ref; const char* what; } secs[2] = {
+                {rule->sec_actor, intent->secondary_actor_id, ck3::interaction_ctx::SECONDARY_ACTOR_REF, "secondary_actor"},
+                {rule->sec_recipient, intent->secondary_recipient_id, ck3::interaction_ctx::SECONDARY_RECIPIENT_REF, "secondary_recipient"}};
+            for (const auto& s : secs) {
+                if (s.want == bridge::played::Second::None) continue;
+                const char* why = (safe_read<uint32_t>(c + s.ref) & 0xFFFFFF) == (s.id & 0xFFFFFF)
+                    ? secondary_not_offered(tls_ctx, interaction, s.want, actor_id, s.id, rule->pick) : "not_taken";
+                if (!why) continue;
+                ADLOG("TLS_PIPELINE: %s %u refused: %s\n", s.what, s.id & 0xFFFFFF, why);
+                snprintf(intent->rejection_reason, sizeof(intent->rejection_reason), "%s_%s:%u", s.what, why, s.id & 0xFFFFFF);
+                intent->failed_check = why;
+                g_in_protected_region = false;
+                watchdog_disarm();
+                return false;
+            }
+        }
+
         // Step 5.5 (query_interaction_check only): the recipient's pre-answer and the
         // ai_accept score, the two numbers a player reads in the interaction window
         // ("might succeed", the chance). The engine computes both again inside
         // InteractionTrySend_V2 and BUILD_SEND_CMD; neither sends anything.
         if (check) {
             using fn_decision = uint64_t (*)(uintptr_t*, int, std::string*);
-            using fn_score = int64_t (*)(uintptr_t*);
             const uintptr_t decision_fn = bridge::game_fn(ck3::funcs::ACCEPTANCE_DECISION);
             const uintptr_t score_fn = bridge::game_fn(ck3::funcs::GET_AI_ACCEPT_NEGOT_SCORE);
             if (is_mapped(decision_fn) && is_mapped(score_fn)) {
                 std::string text;
                 check->answer = static_cast<int>(reinterpret_cast<fn_decision>(decision_fn)(
                     reinterpret_cast<uintptr_t*>(tls_ctx), 1, &text) & 0xFF);
-                check->accept_score = reinterpret_cast<fn_score>(score_fn)(
-                    reinterpret_cast<uintptr_t*>(tls_ctx));
+                check->accept_score = recipient_score(score_fn, reinterpret_cast<uintptr_t*>(tls_ctx));
                 check->answer_text = clean_engine_text(text);
                 check->scored = true;
                 ADLOG("TLS_PIPELINE: CHECK answer=%d accept_score=%lld\n", check->answer,
+                      (long long)check->accept_score);
+            } else if (is_mapped(score_fn)) {
+                check->answer = send_answer(reinterpret_cast<uintptr_t*>(tls_ctx));
+                if (check->answer >= 0) {
+                    check->accept_score = recipient_score(score_fn, reinterpret_cast<uintptr_t*>(tls_ctx));
+                    check->scored = true;
+                }
+                ADLOG("TLS_PIPELINE: CHECK answer=%d accept_score=%lld (the send's check)\n", check->answer,
                       (long long)check->accept_score);
             }
         }
@@ -1397,14 +2123,14 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
             // Where the two checks cannot be called (a build that does not map them), the
             // refusal keeps the undivided name.
             const char* why = "target_would_reject";
-            std::string cascade_text;   // the cascade's failure text (its 4th argument, a std::string*)
+            GAME_WORDS(cascade_text);   // the cascade's failure text (its 4th argument, a string of the game's)
             if (is_mapped(cascade_fn) && is_mapped(answer_fn)) {
                 why = "send_cost_unaffordable";
                 if (!reinterpret_cast<fn_cascade>(cascade_fn)(
                         reinterpret_cast<uintptr_t*>(tls_ctx), 1, 1,
-                        reinterpret_cast<intptr_t>(&cascade_text))) {
+                        reinterpret_cast<intptr_t>(cascade_text.engine_out()))) {
                     why = "send_conditions_not_met";
-                    intent->console_output = cascade_text.substr(0, 1024);
+                    intent->console_output = cascade_text.engine_words(kGameWordsMax).substr(0, 1024);
                 } else if (reinterpret_cast<fn_answer>(answer_fn)(
                                reinterpret_cast<uintptr_t*>(tls_ctx), 0, 0, 0, 0) == 2) {
                     why = "target_would_reject";
@@ -1413,7 +2139,6 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
                     // shows it, the ai_accept sum and the pre-answer sentence, the same two
                     // calls query_interaction_check makes (Step 5.5).
                     using fn_decision = uint64_t (*)(uintptr_t*, int, std::string*);
-                    using fn_score = int64_t (*)(uintptr_t*);
                     const uintptr_t decision_fn = bridge::game_fn(ck3::funcs::ACCEPTANCE_DECISION);
                     const uintptr_t score_fn = bridge::game_fn(ck3::funcs::GET_AI_ACCEPT_NEGOT_SCORE);
                     intent->failed_check = "ai_accept";
@@ -1421,13 +2146,17 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
                         std::string text;
                         reinterpret_cast<fn_decision>(decision_fn)(
                             reinterpret_cast<uintptr_t*>(tls_ctx), 1, &text);
-                        const int64_t score = reinterpret_cast<fn_score>(score_fn)(
-                            reinterpret_cast<uintptr_t*>(tls_ctx));
+                        const int64_t score = recipient_score(score_fn, reinterpret_cast<uintptr_t*>(tls_ctx));
                         char head[64];
                         snprintf(head, sizeof head, "ai_accept %.2f", static_cast<double>(score) / 100000.0);
                         const std::string words = clean_engine_text(text);
                         intent->console_output = (std::string(head) + (words.empty() ? "" : ": " + words))
                                                      .substr(0, 1024);
+                    } else if (is_mapped(score_fn)) {
+                        char head[64];
+                        snprintf(head, sizeof head, "ai_accept %.2f",
+                                 static_cast<double>(recipient_score(score_fn, reinterpret_cast<uintptr_t*>(tls_ctx))) / 100000.0);
+                        intent->console_output = head;
                     }
                 } else {
                     // The cost gate's own words (which currency is short, by how much):
@@ -1458,8 +2187,17 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
     watchdog_disarm();
 
     if (!pipeline_ok) return false;
+    if (rule && rule->as_played)
+        ADLOG("asked_as_played: %s actor=%u answered=%u\n", rule->name, actor_id & 0xFFFFFF, as_played.answered());
     // query_interaction_check: the send's own checks all passed; nothing is built or sent.
     if (check) return true;
+    // The question is over. The game asks it once more when the command runs: the ticket has it asked alike.
+    as_played.end();
+    bridge::TicketUntilPosted ticket{};
+    if (rule && rule->as_played) {
+        ticket.t = bridge::played_ticket_of(reinterpret_cast<uintptr_t>(tls_ctx));
+        g_played_tickets.add(ticket.t);
+    }
 
     // --- Steps 7-9: BUILD_SEND_CMD → Clone → DISPATCH ---
     // Build the wrapper command object on the stack
@@ -1488,14 +2226,14 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
         // The real function signature: void fn(void* out_cmd, uintptr_t tls_ctx_addr)
         // where tls_ctx_addr is the address of the TLS context (not a pointer to it).
         auto build_send_cmd = reinterpret_cast<void(*)(void*, uintptr_t)>(build_cmd_addr);
-        ADLOG("TLS_PIPELINE: BUILD_SEND_CMD(wrapper=%p, tls_ctx=0x%lx) via 0x%lx\n",
+        ADLOG("TLS_PIPELINE: BUILD_SEND_CMD(wrapper=%p, tls_ctx=0x%" PRIxPTR ") via 0x%" PRIxPTR "\n",
               wrapper_ptr, reinterpret_cast<uintptr_t>(tls_ctx), build_cmd_addr);
         build_send_cmd(wrapper_ptr, reinterpret_cast<uintptr_t>(tls_ctx));
 
         // Validate: wrapper should now have a vtable pointer at offset 0
         uintptr_t wrapper_vtable = *reinterpret_cast<uintptr_t*>(wrapper_ptr);
         if (!wrapper_vtable || !is_mapped(wrapper_vtable)) {
-            ADLOG("TLS_PIPELINE: wrapper vtable invalid after BUILD_SEND_CMD (0x%lx)\n",
+            ADLOG("TLS_PIPELINE: wrapper vtable invalid after BUILD_SEND_CMD (0x%" PRIxPTR ")\n",
                   wrapper_vtable);
             snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
                      "wrapper_vtable_invalid");
@@ -1503,12 +2241,12 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
             watchdog_disarm();
             return false;
         }
-        ADLOG("TLS_PIPELINE: wrapper vtable = 0x%lx\n", wrapper_vtable);
+        ADLOG("TLS_PIPELINE: wrapper vtable = 0x%" PRIxPTR "\n", wrapper_vtable);
 
         // Step 8: Clone via the vtable (Linux [9], MSVC [8]: game_command_clone_fn)
         uintptr_t clone_fn_ptr = game_command_clone_fn(wrapper_ptr);
         if (!clone_fn_ptr || !is_mapped(clone_fn_ptr)) {
-            ADLOG("TLS_PIPELINE: clone vtable slot invalid (0x%lx)\n", clone_fn_ptr);
+            ADLOG("TLS_PIPELINE: clone vtable slot invalid (0x%" PRIxPTR ")\n", clone_fn_ptr);
             snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
                      "clone_vtable_entry_invalid");
             destroy_game_command_in_place(wrapper_ptr);   // cleanup wrapper before returning
@@ -1519,7 +2257,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
 
         // Clone allocates internally via operator new(0x368) and returns it through
         // an out pointer (argument order per ABI: clone_game_command).
-        ADLOG("TLS_PIPELINE: CLONE via vtable slot at 0x%lx (wrapper=%p)\n",
+        ADLOG("TLS_PIPELINE: CLONE via vtable slot at 0x%" PRIxPTR " (wrapper=%p)\n",
               clone_fn_ptr, wrapper_ptr);
         void* clone_ptr = clone_game_command(clone_fn_ptr, wrapper_ptr);
 
@@ -1543,7 +2281,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
             auto game_dispatch = reinterpret_cast<fn_game_cmd_dispatch>(
                 bridge::game_fn(ck3::funcs::GAME_COMMAND_DISPATCH));
 
-            ADLOG("TLS_PIPELINE: GAME_COMMAND_DISPATCH(mgr=0x%lx, clone=%p, priority=7, 0)\n",
+            ADLOG("TLS_PIPELINE: GAME_COMMAND_DISPATCH(mgr=0x%" PRIxPTR ", clone=%p, priority=7, 0)\n",
                   dispatch_mgr_ptr, clone_ptr);
             {
                 // Mark this post as the bridge's own for the AI veto's cross-check
@@ -1560,6 +2298,7 @@ static bool execute_tls_pipeline_dispatch(Intent* intent, void* character, void*
             }
 
             dispatched = true;
+            ticket.posted = true;
             ADLOG("TLS_PIPELINE: GAME_COMMAND_DISPATCH returned — command sent\n");
         }
 
@@ -1717,7 +2456,8 @@ static bool is_direct_dispatch_interaction(const char* name) {
     for (const char** p = direct_list; *p; ++p) {
         if (strcmp(name, *p) == 0) return true;
     }
-    return false;
+    // Those with a rule of their own (what they need named, asked as played): asked_as_played.h kRules.
+    return bridge::played::open_rule_for(name) != nullptr;
 }
 
 
@@ -1737,9 +2477,9 @@ bool execute_direct_dispatch(Intent* intent, void* character, void* interaction)
           character, interaction);
     ADLOG("  secondary_actor_id=0x%08x secondary_recipient_id=0x%08x\n",
           intent->secondary_actor_id, intent->secondary_recipient_id);
-    ADLOG("  force_bypass=%d queued_tick=%lu ttl_ticks=%u request_id='%s'\n",
+    ADLOG("  force_bypass=%d queued_tick=%" PRIu64 " ttl_ticks=%u request_id='%s'\n",
           intent->force_bypass,
-          (unsigned long)intent->queued_tick,
+          (uint64_t)intent->queued_tick,
           intent->ttl_ticks, intent->request_id.c_str());
 
     // RAII scope-exit logger: log return value and final rejection reason regardless of exit point.
@@ -1761,19 +2501,11 @@ bool execute_direct_dispatch(Intent* intent, void* character, void* interaction)
                      intent->target_id & 0xFFFFFF,
                      intent, &_ret };
 
-    // Preserve the TLS rejection reason through v5 fallback. Previously
-    // the v5 path cleared intent->rejection_reason and overwrote it with
-    // "ai_no_valid_target", masking which specific TLS step had failed. The
-    // harness sees only the final intent result, not bridge logs, so the
-    // original TLS reason was invisible to scenario assertions. Now v5 appends
-    // "; tls=<reason>" so both halves of the failure surface in one place.
-    char tls_reason_saved[128] = {0};
-
     // DISPATCH PRIORITY (current):
     //   1. TLS pipeline (v6): CTX_INIT/Reset/SetRecipient/IsValid -> BUILD -> Clone -> Dispatch.
     //      Used by targeted non-war interactions (marriage, gift, sway, vassalization, etc.).
-    //   2. v5 scoring hook: AI_INTERACTION_DECISION with score manipulation. Fallback
-    //      for interactions not on the direct-dispatch list.
+    //   2. v5 scoring hook: AI_INTERACTION_DECISION with score manipulation. Only
+    //      for interactions not on the direct-dispatch list; never after a refusal.
     //
     // DEAD_FOR_WAR_PER_CKE58L17.1: declare_war no longer reaches execute_direct_dispatch.
     // WAR_DECLARE intents go through drain_and_execute_intents → execute_war_intent.
@@ -1783,6 +2515,7 @@ bool execute_direct_dispatch(Intent* intent, void* character, void* interaction)
         is_direct_dispatch_interaction(intent->interaction_name.c_str())) {
         ADLOG("DISPATCH: target_id=%u + interaction '%s' — trying the TLS pipeline\n",
               intent->target_id & 0xFFFFFF, intent->interaction_name.c_str());
+        played::BridgeCall in_pipeline(played::Where::Pipeline);
         bool tls_result = execute_tls_pipeline_dispatch(intent, character, interaction);
         if (tls_result) {
             ADLOG("DISPATCH: chose path=TLS (succeeded)\n");
@@ -1791,52 +2524,26 @@ bool execute_direct_dispatch(Intent* intent, void* character, void* interaction)
         }
         ADLOG("DISPATCH: TLS pipeline failed — reason='%s' — path=TLS\n", intent->rejection_reason);
 
-        // Non-war peaceful/scheme interactions: if TLS rejection is a LEGITIMATE
-        // game-logic rejection (not a pipeline bug), propagate it. v5 fallback
-        // calls AI_INTERACTION_DECISION which walks the actor's own target pool
-        // and dispatches to its best-scoring target — which is NOT our requested
-        // target when CTX_VALIDATE already rejected (actor,target). The score
-        // hook only tilts scoring for targets that pass CtxValidate in the inner
-        // loop, so a rejected target never wins; v5 silently delivers to some
-        // other character and marks the intent "success":
-        // gift_interaction CONTROL reported success but recipient gold didn't
-        // move because v5 gifted a different character. Fix: don't mask the
-        // real reason with a misleading success.
-        {
-            const char* rej = intent->rejection_reason;
-            // The engine's own verdicts and the window choices the bridge could
-            // not apply are authoritative too; the v5 fallback would send the
-            // interaction without them (or to another target).
-            bool legitimate_game_reject =
-                strcmp(rej, "interaction_not_valid_for_target") == 0 ||
-                strcmp(rej, "target_would_reject") == 0 ||
-                strcmp(rej, "send_conditions_not_met") == 0 ||
-                strcmp(rej, "send_cost_unaffordable") == 0 ||
-                strncmp(rej, "send_option_", 12) == 0 ||
-                strncmp(rej, "secondary_actor_not_living", 26) == 0 ||
-                strncmp(rej, "secondary_recipient_not_living", 30) == 0 ||
-                strncmp(rej, "title_not_found", 15) == 0 ||
-                strcmp(rej, "title_offer_allocator_unreadable") == 0;
-            if (legitimate_game_reject) {
-                ADLOG("DISPATCH: TLS game-reject '%s' is authoritative, NOT falling back to the scoring hook (would deliver to wrong target)\n",
-                      rej);
-                ADLOG("DISPATCH: chose path=TLS (rejected)\n");
-                _ret = false;
-                return false;
-            }
-            ADLOG("DISPATCH: TLS pipeline bug '%s', falling back path=scoring_hook\n", rej);
-            // Save the TLS reason so v5 can surface it in the final
-            // rejection string if v5 also fails.
-            snprintf(tls_reason_saved, sizeof(tls_reason_saved), "%s", rej);
-            intent->rejection_reason[0] = '\0';
-        }
-    } else if (intent->target_id != 0) {
+        // Whatever refused it, the refusal is final. The path below lets the ruler's own AI choose among its own targets:
+        // it would send the act to someone, or about a title, the caller never named and call that a success.
+        if (!intent->rejection_reason[0])
+            snprintf(intent->rejection_reason, sizeof(intent->rejection_reason), "not_sent");
+        _ret = false;
+        return false;
+    }
+    if (is_direct_dispatch_interaction(intent->interaction_name.c_str())) {
+        // one of these with nobody named: the same choice would be the AI's
+        snprintf(intent->rejection_reason, sizeof(intent->rejection_reason), "target_id_required");
+        _ret = false;
+        return false;
+    }
+    if (intent->target_id != 0) {
         ADLOG("DISPATCH: target_id=%u specified but '%s' not on direct dispatch list "
               "— using the scoring hook\n",
               intent->target_id & 0xFFFFFF, intent->interaction_name.c_str());
     }
 
-    // Targeted AI_INTERACTION_DECISION dispatch — v5 (fallback)
+    // Targeted AI_INTERACTION_DECISION dispatch — v5 (only what is not on the direct-dispatch list)
     //
     // Strategy: Hook GetAiWillDoScore to force our desired target to score
     // highest, enable yesmen to force acceptance, then call AI_INTERACTION_DECISION.
@@ -1917,13 +2624,8 @@ bool execute_direct_dispatch(Intent* intent, void* character, void* interaction)
         const char* sig_name = (sig == 1) ? "SIGSEGV" :
                                (sig == 2) ? "SIGALRM_TIMEOUT" : "UNKNOWN";
         ADLOG("DISPATCH score_hook: crashed/timed out (%s)\n", sig_name);
-        if (tls_reason_saved[0]) {
-            snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
-                     "ai_decide_%s; tls=%s", sig_name, tls_reason_saved);
-        } else {
-            snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
-                     "ai_decide_%s", sig_name);
-        }
+        snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
+                 "ai_decide_%s", sig_name);
         ADLOG("DISPATCH: chose path=scoring_hook (crashed)\n");
         _ret = false;
         return false;
@@ -1946,13 +2648,8 @@ bool execute_direct_dispatch(Intent* intent, void* character, void* interaction)
             bridge::pulse_exit_addr(reinterpret_cast<uintptr_t>(bypass_flag));  // R1c
         }
         ADLOG("DISPATCH score_hook: exception\n");
-        if (tls_reason_saved[0]) {
-            snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
-                     "ai_decide_exception; tls=%s", tls_reason_saved);
-        } else {
-            snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
-                     "ai_decide_exception");
-        }
+        snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
+                 "ai_decide_exception");
         ADLOG("DISPATCH: chose path=scoring_hook (exception)\n");
         _ret = false;
         return false;
@@ -1980,13 +2677,8 @@ bool execute_direct_dispatch(Intent* intent, void* character, void* interaction)
         ADLOG("DISPATCH score_hook: AI_INTERACTION_DECISION returned false for %s "
               "(actor=%u, target=%u) — no valid target or preconditions failed\n",
               intent->interaction_name.c_str(), actor_id & 0xFFFFFF, target_id & 0xFFFFFF);
-        if (tls_reason_saved[0]) {
-            snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
-                     "ai_no_valid_target; tls=%s", tls_reason_saved);
-        } else {
-            snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
-                     "ai_no_valid_target");
-        }
+        snprintf(intent->rejection_reason, sizeof(intent->rejection_reason),
+                 "ai_no_valid_target");
         ADLOG("DISPATCH: chose path=scoring_hook (returned false)\n");
     }
 
@@ -2070,6 +2762,8 @@ static void execute_interaction_check_intent(Intent* real, void* character, void
         if (one.secondary_recipient_id) {
             r.key("secondary_recipient_id"); r.value_uint(one.secondary_recipient_id & 0xFFFFFF);
         }
+        if (one.title_id > 0) { r.key("title_id"); r.value_uint(static_cast<uint32_t>(one.title_id)); }
+        if (one.has_target_war) { r.key("war_id"); r.value_uint(one.target_war_id); }
         void* tc = lookup_character(t);
         if (!tc || is_sentinel(tc)) {
             r.key("sendable"); r.value_bool(false);
@@ -2078,6 +2772,7 @@ static void execute_interaction_check_intent(Intent* real, void* character, void
             continue;
         }
         InteractionCheck chk;
+        played::BridgeCall in_pipeline(played::Where::Pipeline);
         const bool sendable = execute_tls_pipeline_dispatch(&one, character, interaction, &chk);
         r.key("sendable"); r.value_bool(sendable);
         if (!sendable) {
@@ -2196,6 +2891,8 @@ void process_acceptance_query() {
         return;
     }
 
+    bool valid = true;
+#ifndef CK3_TARGET_1_21_2   // its table has no such stub: slot 7 there is a 711-instruction method with other arguments
     // Vtable-dispatch sanity ping via CInteractionDef slot 7 (offset 0x38).
     // Decomp-verified this slot is a trivial "return 1" stub on CCharacterInteractionType
     // (body: mov al,1; ret at 0x03a5c3e0), so the call does NOT filter invalid interactions — its
@@ -2214,7 +2911,7 @@ void process_acceptance_query() {
     }
     auto is_valid_fn = reinterpret_cast<bool(*)(void*)>(is_valid_addr);
 
-    bool valid = false;
+    valid = false;
     // Protected call for is_valid
     watchdog_arm(2);
     g_in_protected_region = true;
@@ -2237,6 +2934,7 @@ void process_acceptance_query() {
     }
     g_in_protected_region = false;
     watchdog_disarm();
+#endif
 
     if (!valid) {
         g_acceptance_query.valid = false;
@@ -2280,6 +2978,9 @@ void process_acceptance_query() {
     // Call AI_INTERACTION_DECISION with SIGSEGV recovery
     watchdog_arm(5);
     g_in_protected_region = true;
+#ifdef CK3_TARGET_1_21_2
+    int
+#endif
     sig = sigsetjmp(g_recovery_point, 1);
     if (sig != 0) {
         g_in_protected_region = false;
@@ -2340,6 +3041,12 @@ void process_acceptance_query() {
           would_accept ? "ACCEPTED" : "REJECTED");
 }
 
+// The causes whose check did not finish, named in the reply being written (read_gaps.h). For the thread that reads the slot.
+void name_unanswered_causes() {
+    for (const std::string& cb : g_cb_query.not_answered)
+        bridge::read_gaps::unread(("the game's check of the cause " + cb).c_str());
+}
+
 // =============================================================================
 // Deferred CB Validity Query — evaluate on game thread
 // =============================================================================
@@ -2368,13 +3075,17 @@ void process_cb_query() {
 
     volatile uint32_t actor_id = g_cb_query.actor_id;
     volatile uint32_t target_id = g_cb_query.target_id;
+    // The seat's ruler is asked as a played one, as his declaration will be. Declared before every sigsetjmp below.
+    const uint32_t seat = acts_reopened() && asked_as_played_ready() ? seat_ruler(actor_id) : 0;
+    played::PlayedScope as_played(seat ? seat : played::scope_state().actor);
+    played::BridgeCall call(seat ? played::Where::Act : played::where_state());
 
-    ADLOG("CB_QUERY: evaluating actor=%u target=%u service_latency_us=%lu "
-          "submit_tick=%lu service_tick=%lu\n",
+    ADLOG("CB_QUERY: evaluating actor=%u target=%u service_latency_us=%" PRIu64 " "
+          "submit_tick=%" PRIu64 " service_tick=%" PRIu64 "\n",
           actor_id & 0xFFFFFF, target_id & 0xFFFFFF,
-          (unsigned long)service_latency_us,
-          (unsigned long)g_cb_query.submit_tick.load(std::memory_order_relaxed),
-          (unsigned long)g_cb_query.service_tick.load(std::memory_order_relaxed));
+          (uint64_t)service_latency_us,
+          (uint64_t)g_cb_query.submit_tick.load(std::memory_order_relaxed),
+          (uint64_t)g_cb_query.service_tick.load(std::memory_order_relaxed));
 
     auto stamp_service_end = []() {
         g_cb_query.service_end_ns.store(
@@ -2430,7 +3141,7 @@ void process_cb_query() {
     }
 
     // CB_VALIDITY_CHECK: bool(void* cb_type, void* output, void* attacker, void* defender, int skip_against)
-    auto cb_validity_check = reinterpret_cast<bool(*)(void*, void*, void*, void*, int)>(
+    auto cb_validity_check = reinterpret_cast<bridge::CbValidityCheck>(
         bridge::game_fn(ck3::funcs::CB_VALIDITY_CHECK));
     // A build with no address for the engine's check (Windows: poisoned until
     // mapped) refuses here, instead of faulting once per CB and answering with
@@ -2453,13 +3164,13 @@ void process_cb_query() {
     g_cb_query.disabled_count = 0;
     g_cb_query.disabled_cb_names.clear();
     g_cb_query.option_capacity_hits = 0;  // the buffer-full tripwire, per service
+    g_cb_query.not_answered.clear();
 
     const bool strict_mode = g_cb_query.strict_mode;
     int strict_dropped_disabled_group = 0;
     int strict_dropped_stage2_flag    = 0;
     int strict_dropped_no_group       = 0;
     int strict_dropped_outer_trigger  = 0;  // Group-level is_valid drop count
-    int strict_dropped_kind_relation  = 0;  // Per-CB I2 relation-mode drops
     int strict_dropped_per_cb_outer   = 0;  // Per-CB allowed_for_character drop count
     int strict_per_cb_outer_evaluated = 0;  // Per-CB triggers actually evaluated
     int dropped_script_only_group     = 0;
@@ -2508,14 +3219,21 @@ void process_cb_query() {
     bool stage2_buf_constructed  = false;
     int  group_trigger_evaluated = 0;
     int  group_trigger_passed    = 0;
-    alignas(8) uint8_t scope_buf[ck3::interaction_cmd::CMD_BUF_SIZE] = {};
+    alignas(8) uint8_t scope_buf[win_anchor::buffer_size(ck3::interaction_cmd::CMD_BUF_SIZE)] = {};
 
     static const bool stage2_disabled = []() {
         const char* env = getenv("BRIDGE_NO_STAGE2_GROUP_TRIGGER");
         return env && env[0] == '1';
     }();
 
-    if (strict_mode && !stage2_disabled) {
+    // The two checks this sets up decide nothing unless this switch is on (see "Trust the inner engine CB_VALIDITY_CHECK"
+    // below), and asking them costs a hundred script errors a target in the game's error.log: they ask of an empty root.
+    static const bool distrust_inner_cb_validity = []() {
+        const char* env = getenv("BRIDGE_DISTRUST_INNER_CB_VALIDITY");
+        return env && env[0] == '1';
+    }();
+
+    if (strict_mode && !stage2_disabled && distrust_inner_cb_validity) {
         // --- Step 1: resolve declare_war_interaction (drives the scope keys). ---
         void* declare_war = lookup_interaction("declare_war_interaction");
         if (!declare_war) {
@@ -2580,7 +3298,7 @@ void process_cb_query() {
                                      declare_war, attacker);
                             ctx_reset(reinterpret_cast<uintptr_t*>(scope_buf));
                             ctx_set_target(reinterpret_cast<uintptr_t*>(scope_buf),
-                                           target_id, 1);
+                                           char_get_id(defender), 1);
                             stage2_eval_ok = true;
                         } catch (...) {
                             ADLOG("CB_QUERY: scope setup threw\n");
@@ -2607,43 +3325,6 @@ void process_cb_query() {
             }
         }
     }
-
-    // Stage 3 I2: per-CB AI_CB_TITLE_RELATION_MODE × alliance/truce gate.
-    //
-    // Mirrors AI_CB_EVALUATE_ALL decomp lines 229-241 (flag construction) and
-    // lines 374-377 (gate). Flags are query-scope (one alliance + one truce
-    // lookup per actor/target pair) and consumed per-CB in the loop below
-    // alongside AI_CB_TITLE_RELATION_MODE(cb_type, actor) which classifies
-    // title.+0x738 → 0/1/2/...
-    //
-    // Truth table:
-    //   in_alliance | in_truce | passes for relation mode ∈
-    //   0           | 0        | {0, 3+}
-    //   0           | 1        | {0, 2, 3+}
-    //   1           | 0        | {0, 1, 2, 3+}
-    //   1           | 1        | {0, 1, 2, 3+}
-    // Equivalent boolean:
-    //   passes = (in_alliance || mode != 1) && (mode != 2 || in_alliance || in_truce)
-    //
-    // Searching for
-    // target_char_ptr (vs the realm-walked derived key the engine uses at
-    // FUN_06831c70) is the simpler engine-faithful read — under-rejects the
-    // doctrine-positive case (faith doctrine 0x247 fast-path at decomp lines
-    // 242-260) but never over-rejects. The doctrine fast-path is not mirrored.
-    //
-    // Failure modes (all → i2_eval_ok=false → gate skipped, results match
-    // legacy 5-gate behavior): helpers not mapped, list pointers unmapped,
-    // bilateral lookup crash/throw, count out of bounds.
-    //
-    // Disable switch: env BRIDGE_NO_STAGE3_KIND_RELATION_MODE=1.
-    uint8_t i2_in_alliance = 0;
-    uint8_t i2_in_truce    = 0;
-    bool    i2_eval_ok     = false;
-
-    static const bool i2_disabled = []() {
-        const char* env = getenv("BRIDGE_NO_STAGE3_KIND_RELATION_MODE");
-        return env && env[0] == '1';
-    }();
 
     // Per-CB allowed_for_character trigger gate killswitch. Disabled
     // when stage2_eval_ok==false (no scope buffer set up) — safe degrade to
@@ -2674,107 +3355,22 @@ void process_cb_query() {
     // prosecutes). Since CB_VALIDITY_CHECK evaluates those triggers
     // faithfully right here in the loop, the standalone pre-drops are
     // redundant and only ever produce false-negatives — so they are
-    // demoted to DIAGNOSTIC-ONLY (still evaluated + counted for telemetry,
-    // never emit a `dropped` result; the CB falls through to the inner
-    // check, which is the verdict). The cheap STRUCTURAL gates (script-only
+    // not evaluated at all without the switch (read above, at their set-up); the CB falls through to
+    // the inner check, which is the verdict. The cheap STRUCTURAL gates (script-only
     // group, disabled/stage2/no-members group flags) stay hard drops — they
-    // filter CBs the inner check can't distinguish. kind_relation_mode is
-    // diagnostic-only too (see its site below).
+    // filter CBs the inner check can't distinguish.
     // Killswitch BRIDGE_DISTRUST_INNER_CB_VALIDITY=1 restores the old
     // pre-drop behavior for A/B debugging.
-    static const bool distrust_inner_cb_validity = []() {
-        const char* env = getenv("BRIDGE_DISTRUST_INNER_CB_VALIDITY");
-        return env && env[0] == '1';
-    }();
 
-    if (strict_mode && !i2_disabled) {
-        // Alliance via the AUTHORITATIVE relation array (core_data+0x20 →
-        // CDiplomaticRelation; allied == REASON_COUNT@+0x94 != 0 && BROKEN_FLAG@+0x189
-        // == 0), mirroring engine IsAlliedTo. The previous MAYBE_GET_ALLIANCE_LIST
-        // (+0x578) search matched WAR PARTICIPANTS, corrupting the relation-mode gate
-        // (false in_alliance). TRUCE keeps GET_TRUCE_LIST (+0x6A0 = genuine truce list).
-        auto get_truce_list = reinterpret_cast<uintptr_t(*)(void*)>(
-            bridge::game_fn(ck3::funcs::GET_TRUCE_LIST));
-        auto simd_find = reinterpret_cast<uintptr_t(*)(uintptr_t, uintptr_t, void*)>(
-            bridge::game_fn(ck3::funcs::SIMD_FIND_LONG));
-
-        const bool i2_funcs_mapped =
-            is_mapped(reinterpret_cast<uintptr_t>(get_truce_list))    &&
-            is_mapped(reinterpret_cast<uintptr_t>(simd_find));
-
-        if (!i2_funcs_mapped) {
-            ADLOG("CB_QUERY: bilateral helpers not mapped, "
-                  "relation gate disabled for this query\n");
-        } else {
-            watchdog_arm(2);
-            g_in_protected_region = true;
-            int isig = sigsetjmp(g_recovery_point, 1);
-            if (isig != 0) {
-                g_in_protected_region = false;
-                watchdog_disarm();
-                ADLOG("CB_QUERY: bilateral lookup crashed (sig=%d), "
-                      "relation gate disabled for this query\n", isig);
-            } else {
-                try {
-                    // --- Alliance: authoritative relation-array walk ---
-                    uint32_t def_idm = target_id & 0xFFFFFF;
-                    uintptr_t atk_core = safe_read<uintptr_t>(
-                        reinterpret_cast<uintptr_t>(attacker) + ck3::character::REALM_DATA);
-                    if (atk_core && is_mapped(atk_core) && def_idm != 0) {
-                        uintptr_t rel_arr = safe_read<uintptr_t>(atk_core + ck3::relation_container::ARRAY_PTR);
-                        int32_t   rel_cnt = safe_read<int32_t>(atk_core + ck3::relation_container::COUNT);
-                        if (rel_cnt < 0 || rel_cnt > 5000) rel_cnt = 0;
-                        if (rel_arr && is_mapped(rel_arr) && rel_cnt > 0) {
-                            for (int32_t ri = 0; ri < rel_cnt; ri++) {
-                                uintptr_t ent = rel_arr + ri * ck3::relation_container::ENTRY_STRIDE;
-                                uint32_t oid = safe_read<uint32_t>(ent + ck3::relation_container::ENTRY_KEY) & 0xFFFFFF;
-                                if (oid != def_idm) continue;
-                                uintptr_t rel = safe_read<uintptr_t>(ent + ck3::relation_container::ENTRY_PTR);
-                                if (rel && is_mapped(rel)) {
-                                    int32_t reasons = safe_read<int32_t>(rel + ck3::alliance::REASON_COUNT);
-                                    uint8_t broken  = safe_read<uint8_t>(rel + ck3::alliance::BROKEN_FLAG);
-                                    if (reasons > 0 && reasons <= 20 && broken == 0) i2_in_alliance = 1;
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    uintptr_t tlist = get_truce_list(attacker);
-                    if (tlist && is_mapped(tlist)) {
-                        uintptr_t t_begin = safe_read<uintptr_t>(tlist + 0);
-                        int32_t   t_count = safe_read<int32_t>(tlist + pdx_array::COUNT);
-                        if (t_begin && is_mapped(t_begin) &&
-                            t_count > 0 && t_count < 1000) {
-                            uintptr_t t_end = t_begin + (size_t)t_count * 8;
-                            uintptr_t hit = simd_find(t_begin, t_end, defender);
-                            i2_in_truce = (hit != 0 && hit != t_end) ? 1 : 0;
-                        }
-                    }
-                    i2_eval_ok = true;
-                } catch (...) {
-                    ADLOG("CB_QUERY: bilateral lookup threw, "
-                          "relation gate disabled for this query\n");
-                }
-                g_in_protected_region = false;
-                watchdog_disarm();
-            }
-            ADLOG("CB_QUERY: bilateral flags actor=%u target=%u "
-                  "in_alliance=%u in_truce=%u eval_ok=%d\n",
-                  actor_id & 0xFFFFFF, target_id & 0xFFFFFF,
-                  i2_in_alliance, i2_in_truce, i2_eval_ok ? 1 : 0);
-        }
-    }
-
-    for (int32_t i = 0; i < cb_count && i < 100; i++) {
+    for (int32_t i = 0; i < cb_count && i < 500; i++) {   // 119 in 1.18.3: a bound of 100 cut off every one after the hundredth
         uintptr_t cb_type = safe_read<uintptr_t>(cb_arr + i * 8);
         if (!cb_type || !is_mapped(cb_type)) continue;
 
-        // Check if CB is enabled
-        uint8_t enabled = safe_read<uint8_t>(cb_type + ck3::cb_type::ENABLED_FLAG);
+        // The flag is the file's `ai` key (casus_belli_types: `ai = no` stands on independence_war and
+        // hungarian_migration_cb, the two that read 0): the game's AI does not pick such a war, a player may. It is
+        // counted and named, and the game's check decides as for any other.
+        const uint8_t enabled = safe_read<uint8_t>(cb_type + ck3::cb_type::ENABLED_FLAG);
         if (!enabled) {
-            // Capture the DLC-disabled / has_game_rule subset for
-            // the current install. Disabled CBs never reach `results`, so
-            // count + name them here for the summary block.
             g_cb_query.disabled_count++;
             const char* dn_ptr = nullptr;
             size_t dn_len = 0;
@@ -2786,13 +3382,13 @@ void process_cb_query() {
                 snprintf(fallback, sizeof(fallback), "cb_idx_%u", dn_idx);
                 g_cb_query.disabled_cb_names.emplace_back(fallback);
             }
-            continue;
+        } else {
+            g_cb_query.enabled_count++;
         }
-        g_cb_query.enabled_count++;
 
         // Read CB metadata (pure memory reads, safe)
         uint32_t cb_idx = safe_read<uint32_t>(cb_type + ck3::cb_type::DB_INDEX);
-        int32_t target_mode = safe_read<int32_t>(cb_type + ck3::cb_type::TARGET_MODE);
+        int32_t target_mode = read_cb_target_mode(cb_type);
 
         // Read CB name (used by both outer-drop result entries and inner-eval
         // result entries below).
@@ -2831,24 +3427,14 @@ void process_cb_query() {
                 group_name[gn_copy] = '\0';
             }
         }
-        // FIXPLAN A8: added "independence" to the drop set. The `independence`
-        // group (CB_GROUP_DB idx 12) has exactly two members —
-        // independence_war (idx 8, engine-DISABLED enabled=0) and
-        // tributary_independence_war (idx 50) — both VASSAL-initiated
-        // independence revolts (group=independence, kind=relational/liege_relation),
-        // NOT a top-liege offensive attack CB. Verified against
-        // re/findings/registries/cb_groups.json (idx 12, member_count 2) +
-        // re_a1_67cb_rejection_classification_2026-04-25.md + re_cb_type_params.md.
-        // Before this they leaked into the strict enumerator as bogus
-        // attacker-declarable candidates (CB_VALIDITY_CHECK could pass their
-        // is_valid), misleading find-and-declare callers into a wasted/illegal
-        // declare. No legitimate AI offensive declare uses this group.
+        // The `independence` group is not one of them: its file entry has no can_only_start_via_script
+        // (common/casus_belli_groups), a vassal's window offers independence_war on his liege and a tributary's
+        // tributary_independence_war on his suzerain, and each one's allowed_against_character keeps it off anyone else.
         const bool group_script_only =
             group_name[0] != '\0' &&
             (strcmp(group_name, "civil_war") == 0 ||
              strcmp(group_name, "event") == 0 ||
              strcmp(group_name, "migration") == 0 ||
-             strcmp(group_name, "independence") == 0 ||
              strcmp(group_name, "religious_script_only") == 0);
         if (group_script_only) {
             dropped_script_only_group++;
@@ -2943,8 +3529,8 @@ void process_cb_query() {
                                 g_in_protected_region = false;
                                 watchdog_disarm();
                                 ADLOG("CB_QUERY: group_trigger crashed "
-                                      "(sig=%d) for group=0x%lx, treating as fail\n",
-                                      gsig, (unsigned long)group_ptr);
+                                      "(sig=%d) for group=0x%" PRIxPTR ", treating as fail\n",
+                                      gsig, (uintptr_t)group_ptr);
                                 grp_trigger_ok = false;
                             } else {
                                 try {
@@ -2954,8 +3540,8 @@ void process_cb_query() {
                                 } catch (...) {
                                     grp_trigger_ok = false;
                                     ADLOG("CB_QUERY: group_trigger threw "
-                                          "for group=0x%lx, treating as fail\n",
-                                          (unsigned long)group_ptr);
+                                          "for group=0x%" PRIxPTR ", treating as fail\n",
+                                          (uintptr_t)group_ptr);
                                 }
                                 g_in_protected_region = false;
                                 watchdog_disarm();
@@ -2976,10 +3562,10 @@ void process_cb_query() {
                             outer_drop_reason = "group_outer_trigger";
                         } else {
                             ADLOG("CB_QUERY: outer trigger — group_outer_trigger would "
-                                  "drop cb=%s (group=0x%lx) but inner "
+                                  "drop cb=%s (group=0x%" PRIxPTR ") but inner "
                                   "CB_VALIDITY_CHECK is authoritative; "
                                   "diagnostic-only\n",
-                                  cb_name, (unsigned long)group_ptr);
+                                  cb_name, (uintptr_t)group_ptr);
                         }
                     }
                 }
@@ -3000,89 +3586,6 @@ void process_cb_query() {
                 dropped.inner_status[sizeof(dropped.inner_status) - 1] = '\0';
                 g_cb_query.results.push_back(dropped);
                 continue;
-            }
-        }
-
-        // Stage 3 I2: per-CB AI_CB_TITLE_RELATION_MODE × alliance/truce
-        // gate. Mirrors AI_CB_EVALUATE_ALL decomp lines 374-377. Bilateral
-        // flags `i2_in_alliance` / `i2_in_truce` were computed once before the
-        // loop. Skipped silently when `i2_eval_ok==false` (helpers unmapped,
-        // setup crash, or BRIDGE_NO_STAGE3_KIND_RELATION_MODE=1) — bridge
-        // candidate set then matches legacy 5-gate behavior (a SUPERSET of
-        // engine's, the safe direction).
-        if (strict_mode && i2_eval_ok) {
-            auto get_relation_mode = reinterpret_cast<int(*)(void*, void*)>(
-                bridge::game_fn(ck3::funcs::AI_CB_TITLE_RELATION_MODE));
-            int  relation_mode    = 0;
-            bool relation_mode_ok = false;
-            if (is_mapped(reinterpret_cast<uintptr_t>(get_relation_mode))) {
-                watchdog_arm(2);
-                g_in_protected_region = true;
-                int rsig = sigsetjmp(g_recovery_point, 1);
-                if (rsig != 0) {
-                    g_in_protected_region = false;
-                    watchdog_disarm();
-                    ADLOG("CB_QUERY: AI_CB_TITLE_RELATION_MODE "
-                          "crashed (sig=%d) for cb=%s, skipping the relation gate for this CB\n",
-                          rsig, cb_name);
-                } else {
-                    try {
-                        relation_mode = get_relation_mode(
-                            reinterpret_cast<void*>(cb_type), attacker);
-                        relation_mode_ok = true;
-                    } catch (...) {
-                        ADLOG("CB_QUERY: AI_CB_TITLE_RELATION_MODE "
-                              "threw for cb=%s\n", cb_name);
-                    }
-                    g_in_protected_region = false;
-                    watchdog_disarm();
-                }
-            }
-            if (relation_mode_ok) {
-                const bool passes =
-                    (i2_in_alliance != 0 || relation_mode != 1) &&
-                    (relation_mode != 2 || i2_in_alliance != 0 ||
-                     i2_in_truce != 0);
-                // This gate is the AI's own
-                // candidate filter in ai_cb_evaluate_all, keyed on the CB's TARGET
-                // mode (maybe_ai_cb_title_relation_mode reads cb_type+0x738) and on
-                // two engine lists the bridge approximates as alliance/truce. It
-                // says which CBs an AI considers, not which a ruler may declare:
-                // A war test run dropped invasion_war, claim_cb and county_conquest_cb
-                // against every unallied, untruced target. The inner
-                // CB_VALIDITY_CHECK is the verdict, as for the pre-drops;
-                // BRIDGE_DISTRUST_INNER_CB_VALIDITY=1 restores the drop.
-                if (!passes && !distrust_inner_cb_validity) {
-                    strict_dropped_kind_relation++;
-                    ADLOG("CB_QUERY: kind_relation_mode would drop cb=%s mode=%d "
-                          "in_alliance=%u in_truce=%u; the inner check decides\n",
-                          cb_name, relation_mode, i2_in_alliance, i2_in_truce);
-                } else if (!passes) {
-                    strict_dropped_kind_relation++;
-                    CBQueryResult dropped;
-                    dropped.cb_index = cb_idx;
-                    strncpy(dropped.cb_name, cb_name,
-                            sizeof(dropped.cb_name) - 1);
-                    dropped.cb_name[sizeof(dropped.cb_name) - 1] = '\0';
-                    dropped.valid = false;
-                    dropped.target_mode = target_mode;
-                    dropped.eval_us = 0;
-                    strncpy(dropped.outer_status, "dropped",
-                            sizeof(dropped.outer_status) - 1);
-                    dropped.outer_status[sizeof(dropped.outer_status) - 1] = '\0';
-                    strncpy(dropped.outer_reason, "kind_relation_mode_filter",
-                            sizeof(dropped.outer_reason) - 1);
-                    dropped.outer_reason[sizeof(dropped.outer_reason) - 1] = '\0';
-                    strncpy(dropped.inner_status, "unrun",
-                            sizeof(dropped.inner_status) - 1);
-                    dropped.inner_status[sizeof(dropped.inner_status) - 1] = '\0';
-                    g_cb_query.results.push_back(dropped);
-                    ADLOG("CB_QUERY: drop cb=%s mode=%d "
-                          "in_alliance=%u in_truce=%u\n",
-                          cb_name, relation_mode,
-                          i2_in_alliance, i2_in_truce);
-                    continue;
-                }
             }
         }
 
@@ -3193,6 +3696,8 @@ void process_cb_query() {
 
         // Call CB_VALIDITY_CHECK with SIGSEGV recovery
         bool valid = false;
+        std::vector<bridge::offered_wars::Option> offered;
+        bool offered_read = false;
         const uint64_t cb_t0_ns = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -3205,54 +3710,44 @@ void process_cb_query() {
             const uint64_t cb_crash_ns = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count());
-            ADLOG("CB_QUERY: CB_VALIDITY_CHECK crashed for %s (sig=%d) after %lu us\n",
-                  cb_name, sig, (unsigned long)((cb_crash_ns - cb_t0_ns) / 1000ULL));
-            continue;  // skip this CB, try the next
+            ADLOG("CB_QUERY: CB_VALIDITY_CHECK crashed for %s (sig=%d) after %" PRIu64 " us\n",
+                  cb_name, sig, (uint64_t)((cb_crash_ns - cb_t0_ns) / 1000ULL));
+            g_cb_query.not_answered.emplace_back(cb_name);
+            continue;  // no row: neither yes nor no
         }
         try {
             // CB_VALIDITY_CHECK output param is a CDynArray*, NOT a flat buffer.
             // Layout: {void* data(+0), uint32 capacity(+8), uint32 count(+0xC), void** allocator(+0x10)}
             // For claim_cb (mode=6), the function appends 0x98-byte entries.
             //
-            // D8 (probe P4): THIS was the crashing site of the 07-31/08-01
-            // minidumps — the old 32-entry STACK buffer hit capacity==count==32
-            // and the engine took the growth path through the invalid
-            // CB_OPTION_ALLOCATOR_VTABLE (SIGSEGV inside engine code that the
-            // sigsetjmp wrap cannot catch; CK3's crash handler owns the
-            // signal). Use the shared large BSS buffer so the growth path is
-            // unreachable, and tripwire loudly if an enumeration ever fills it.
+            // A list past the buffer moves to a grown one through the list's own
+            // allocator (cb_option_list.h); of such a list only the verdict is read.
+            // Its rows are kept (the claimants and titles of the game's war window): offered_wars.h.
             memset(g_cb_option_storage, 0, sizeof(g_cb_option_storage));
-            void* alloc_vtable = reinterpret_cast<void*>(g_base_addr + pdx_array::CB_OPTION_ALLOCATOR_VTABLE);
-            struct {
-                void*    data;
-                uint32_t capacity;
-                uint32_t count;
-                void**   allocator;
-            } cb_output_list;
-            void* alloc_obj = alloc_vtable;
-            cb_output_list.data = g_cb_option_storage;
-            cb_output_list.capacity = kCBOptionEntryCap;
-            cb_output_list.count = 0;
-            cb_output_list.allocator = &alloc_obj;
+            bridge::cb_options::List cb_output_list(g_cb_option_storage, kCBOptionEntryCap);
 
             valid = cb_validity_check(
                 reinterpret_cast<void*>(cb_type),
                 &cb_output_list,
                 attacker,
                 defender,
-                0          // skip_against = 0 (check all triggers)
+                bridge::kCbAskEveryTrigger,   // check all triggers
+                0
             );
             if (cb_output_list.count >= kCBOptionEntryCap) {
                 g_cb_query.option_capacity_hits++;
                 ADLOG("CB_QUERY: CB option buffer full: option enumeration for %s filled the "
-                      "%u-entry buffer (count=%u) — the fatal engine growth path "
-                      "was one entry away; option data truncated, raise "
-                      "kCBOptionEntryCap\n",
+                      "%u-entry buffer (count=%u); offered_wars_of answers unread for "
+                      "such a list: raise kCBOptionEntryCap\n",
                       cb_name, kCBOptionEntryCap, cb_output_list.count);
             }
+            offered_read = read_cb_options(cb_output_list, &offered);
         } catch (...) {
-            valid = false;
             ADLOG("CB_QUERY: CB_VALIDITY_CHECK exception for %s\n", cb_name);
+            g_in_protected_region = false;
+            watchdog_disarm();
+            g_cb_query.not_answered.emplace_back(cb_name);
+            continue;
         }
         g_in_protected_region = false;
         watchdog_disarm();
@@ -3270,6 +3765,7 @@ void process_cb_query() {
         result.valid = valid;
         result.target_mode = target_mode;
         result.eval_us = cb_eval_us;
+        if (valid && offered_read) { result.offered_read = true; result.offered = std::move(offered); }
         // Strict-mode verdict surface: inner check ran here, so
         // outer is implicitly "pass" under our Stage 1+2 mirror. In non-strict
         // mode the outer fields stay empty; legacy callers ignore them.
@@ -3287,9 +3783,9 @@ void process_cb_query() {
         }
         g_cb_query.results.push_back(result);
 
-        ADLOG("CB_QUERY: CB_VALIDITY_CHECK(%s, idx=%u, mode=%d) returned %d (%lu us)\n",
+        ADLOG("CB_QUERY: CB_VALIDITY_CHECK(%s, idx=%u, mode=%d) returned %d (%" PRIu64 " us)\n",
               cb_name, cb_idx, target_mode, valid ? 1 : 0,
-              (unsigned long)cb_eval_us);
+              (uint64_t)cb_eval_us);
     }
 
     g_cb_query.error[0] = '\0';
@@ -3345,37 +3841,31 @@ void process_cb_query() {
                                   + strict_dropped_stage2_flag
                                   + strict_dropped_no_group
                                   + strict_dropped_outer_trigger
-                                  + strict_dropped_kind_relation
                                   + strict_dropped_per_cb_outer
                                   + dropped_script_only_group;
     const uint64_t total_service_us = (svc_end_ns - svc_start_ns) / 1000ULL;
     ADLOG("CB_QUERY: done — %d/%zu valid CBs for actor=%u target=%u "
-          "total_service_us=%lu total_eval_us=%lu slowest=%s(%lu us) "
+          "total_service_us=%" PRIu64 " total_eval_us=%" PRIu64 " slowest=%s(%" PRIu64 " us) "
           "strict_mode=%d outer_filter_dropped=%d "
           "strict_drops(disabled=%d,stage2=%d,no_group=%d,outer_trigger=%d,"
-          "kind_relation=%d,per_cb_outer=%d,script_only=%d) "
+          "per_cb_outer=%d,script_only=%d) "
           "scope(scope_ok=%d,grp_eval=%d,grp_pass=%d) "
-          "bilateral(i2_eval_ok=%d,in_alliance=%u,in_truce=%u) "
           "afc(per_cb_outer_eval=%d)\n",
           valid_count, g_cb_query.results.size(),
           actor_id & 0xFFFFFF, target_id & 0xFFFFFF,
-          (unsigned long)total_service_us, (unsigned long)total_eval_us,
-          slowest_name, (unsigned long)slowest_us,
+          (uint64_t)total_service_us, (uint64_t)total_eval_us,
+          slowest_name, (uint64_t)slowest_us,
           strict_mode ? 1 : 0,
           outer_dropped_total,
           strict_dropped_disabled_group,
           strict_dropped_stage2_flag,
           strict_dropped_no_group,
           strict_dropped_outer_trigger,
-          strict_dropped_kind_relation,
           strict_dropped_per_cb_outer,
           dropped_script_only_group,
           stage2_eval_ok ? 1 : 0,
           group_trigger_evaluated,
           group_trigger_passed,
-          i2_eval_ok ? 1 : 0,
-          i2_in_alliance,
-          i2_in_truce,
           strict_per_cb_outer_evaluated);
 }
 
@@ -3479,6 +3969,7 @@ int cb_query_count_valid_sync(uint32_t actor_id,
                 g_cb_query.state.store(0, std::memory_order_release);
                 return -2;
             }
+            name_unanswered_causes();
             int valid_count = 0;
             int total = static_cast<int>(g_cb_query.results.size());
             for (const auto& cb : g_cb_query.results) {
@@ -3651,6 +4142,7 @@ int cb_query_count_valid_strict(uint32_t actor_id,
                 g_cb_query.state.store(0, std::memory_order_release);
                 return -2;
             }
+            name_unanswered_causes();
             int valid_count = 0;
             int total = static_cast<int>(g_cb_query.results.size());
             for (const auto& cb : g_cb_query.results) {
@@ -3785,6 +4277,7 @@ int cb_query_strict_full_sync(uint32_t actor_id,
                 g_cb_query.state.store(0, std::memory_order_release);
                 return -2;
             }
+            name_unanswered_causes();
             // Aggregate summary + copy results out.
             int outer_dropped = 0;
             int candidates_post_outer = 0;
@@ -3829,6 +4322,65 @@ int cb_query_strict_full_sync(uint32_t actor_id,
     }
     set_err("cb_query_timeout");
     return -3;
+}
+
+bridge::offered_wars::Offered offered_wars_of(uint32_t attacker_id, uint32_t defender_id, const std::string& cb) {
+    bridge::offered_wars::Offered out;
+    void* attacker = lookup_character(attacker_id);
+    void* defender = lookup_character(defender_id);
+    const uintptr_t db = safe_read<uintptr_t>(g_base_addr + ck3::globals::CASUS_BELLI_DB);
+    auto check = reinterpret_cast<bridge::CbValidityCheck>(
+        bridge::game_fn(ck3::funcs::CB_VALIDITY_CHECK));
+    if (!attacker || !defender || !db || !is_mapped(db) || !is_mapped(reinterpret_cast<uintptr_t>(check))) return out;
+    const uintptr_t arr = safe_read<uintptr_t>(db + ck3::game_db::ENTRIES_ARRAY);
+    const int32_t n = safe_read<int32_t>(db + ck3::game_db::LIVE_COUNT);
+    if (!arr || !is_mapped(arr) || n <= 0 || n > 500) return out;
+    uintptr_t type = 0;
+    for (int32_t i = 0; i < n && !type; ++i) {
+        const uintptr_t t = safe_read<uintptr_t>(arr + i * 8);
+        const char* name = nullptr;
+        size_t len = 0;
+        if (t && is_mapped(t) && read_db_obj_name(t, name, len) && std::string(name, len) == cb) type = t;
+    }
+    if (!type) return out;
+    out.mode = read_cb_target_mode(type);
+
+    memset(g_cb_option_storage, 0, sizeof(g_cb_option_storage));
+    bridge::cb_options::List list(g_cb_option_storage, kCBOptionEntryCap);
+    volatile bool valid = false;
+    uint64_t saved_rng = 0;
+    const bool rng_armed = arm_fake_random_scope(&saved_rng);
+    watchdog_arm(2);
+    g_in_protected_region = true;
+    int sig = sigsetjmp(g_recovery_point, 1);
+    if (sig != 0) {
+        if (rng_armed) restore_fake_random_scope(saved_rng);
+        g_in_protected_region = false;
+        watchdog_disarm();
+        list.data = g_cb_option_storage;   // left in the middle of a growth: a leak, never a second free
+        ADLOG("OFFERED_WARS: the check faulted for %s (sig=%d)\n", cb.c_str(), sig);
+        return out;
+    }
+    try {
+        valid = check(reinterpret_cast<void*>(type), &list, attacker, defender, bridge::kCbAskEveryTrigger, 0);
+    } catch (...) {
+        if (rng_armed) restore_fake_random_scope(saved_rng);
+        g_in_protected_region = false;
+        watchdog_disarm();
+        ADLOG("OFFERED_WARS: the check threw for %s\n", cb.c_str());
+        return out;
+    }
+    if (rng_armed) restore_fake_random_scope(saved_rng);
+    g_in_protected_region = false;
+    watchdog_disarm();
+    if (!read_cb_options(list, &out.options)) return out;
+    size_t titles = 0;
+    for (const auto& o : out.options) titles += o.titles.size();
+    out.valid = valid;
+    out.read = true;
+    ADLOG("OFFERED_WARS: %s %u -> %u valid=%d options=%u titles=%zu\n", cb.c_str(), attacker_id & 0xFFFFFF,
+          defender_id & 0xFFFFFF, valid ? 1 : 0, list.count, titles);
+    return out;
 }
 
 // =============================================================================
@@ -3995,7 +4547,7 @@ static bool loud_extract_slot_key(uintptr_t trigger_block,
 static const struct {
     int         slot;
     const char* name;
-    uint32_t    offset;
+    uintptr_t   offset;
 } g_trigger_slots[] = {
     // The offsets by their header names (the Linux values unchanged; the Windows
     // build's header carries the measured +0x18 band). The slot names are the
@@ -4177,7 +4729,7 @@ void process_trigger_query() {
     try {
         ctx_init(reinterpret_cast<uintptr_t*>(tls_ctx), interaction, character);
         ctx_reset(reinterpret_cast<uintptr_t*>(tls_ctx));
-        ctx_set_target(reinterpret_cast<uintptr_t*>(tls_ctx), target_id, 1);
+        ctx_set_target(reinterpret_cast<uintptr_t*>(tls_ctx), trigger_target ? char_get_id(trigger_target) : target_id, 1);
     } catch (...) {
         g_in_protected_region = false;
         watchdog_disarm();
@@ -4206,7 +4758,7 @@ void process_trigger_query() {
         return;
     }
 
-    ADLOG("TRIGGER_QUERY: interaction_def=0x%lx scope_ctx=0x%lx\n",
+    ADLOG("TRIGGER_QUERY: interaction_def=0x%" PRIxPTR " scope_ctx=0x%" PRIxPTR "\n",
           interaction_def, scope_ctx);
 
     // Resolve trigger evaluator function
@@ -4232,7 +4784,7 @@ void process_trigger_query() {
         res.slot = g_trigger_slots[s].slot;
         strncpy(res.name, g_trigger_slots[s].name, sizeof(res.name) - 1);
         res.name[sizeof(res.name) - 1] = '\0';
-        res.offset = g_trigger_slots[s].offset;
+        res.offset = static_cast<uint32_t>(g_trigger_slots[s].offset);
         res.loc_key[0] = '\0';
 
         // Check if trigger block exists (first qword non-null means trigger is defined)
@@ -4243,7 +4795,7 @@ void process_trigger_query() {
             res.present = false;
             res.result = true;  // absent trigger = auto-pass
             ADLOG("TRIGGER_QUERY: slot %d (%s) at +0x%x: NOT PRESENT (auto-pass)\n",
-                  s, g_trigger_slots[s].name, g_trigger_slots[s].offset);
+                  s, g_trigger_slots[s].name, static_cast<uint32_t>(g_trigger_slots[s].offset));
             result_idx++;
             continue;
         }
@@ -4277,7 +4829,7 @@ void process_trigger_query() {
 
         res.result = eval_result;
         ADLOG("TRIGGER_QUERY: slot %d (%s) at +0x%x: %s\n",
-              s, g_trigger_slots[s].name, g_trigger_slots[s].offset,
+              s, g_trigger_slots[s].name, static_cast<uint32_t>(g_trigger_slots[s].offset),
               eval_result ? "PASS" : "FAIL");
 
         // Opt-in loc-key extraction on failing slots via the loud
@@ -4490,13 +5042,13 @@ void drain_and_execute_intents() {
             // war intent at the moment dispatch begins.
             ADLOG("DRAIN_INTENTS: dequeued WAR_DECLARE actor=%u target=%u "
                   "cb_index=%d title_id=%d claimant=%u force_bypass=%d "
-                  "queued_tick=%lu age=%lu ttl=%u request_id='%s'\n",
+                  "queued_tick=%" PRIu64 " age=%" PRIu64 " ttl=%u request_id='%s'\n",
                   real->actor_id & 0xFFFFFF, real->target_id & 0xFFFFFF,
                   real->cb_index, real->title_id,
                   real->claimant_id & 0xFFFFFF,
                   real->force_bypass ? 1 : 0,
-                  (unsigned long)real->queued_tick,
-                  (unsigned long)(g_tick_id.load(std::memory_order_relaxed) - real->queued_tick),
+                  (uint64_t)real->queued_tick,
+                  (uint64_t)(g_tick_id.load(std::memory_order_relaxed) - real->queued_tick),
                   real->ttl_ticks,
                   real->request_id.c_str());
             execute_war_intent(real);
@@ -4607,13 +5159,13 @@ void init_tls_offsets() {
     } else {
         g_tls_offsets_discovered = false;
         ADLOG("WARNING: TLS offset discovery failed, using ck3_offsets.h "
-              "(guard=0x%lx, context=0x%lx)\n",
-              (unsigned long)g_tls_guard_offset, (unsigned long)g_tls_context_offset);
+              "(guard=0x%" PRIxPTR ", context=0x%" PRIxPTR ")\n",
+              (uintptr_t)g_tls_guard_offset, (uintptr_t)g_tls_context_offset);
     }
 
-    ADLOG("TLS offsets initialized (guard=0x%lx, context=0x%lx, source=%s). "
+    ADLOG("TLS offsets initialized (guard=0x%" PRIxPTR ", context=0x%" PRIxPTR ", source=%s). "
           "Intents execute from the game-thread drain.\n",
-          (unsigned long)g_tls_guard_offset, (unsigned long)g_tls_context_offset,
+          (uintptr_t)g_tls_guard_offset, (uintptr_t)g_tls_context_offset,
           g_tls_offsets_discovered ? "discovered" : "ck3_offsets.h");
 }
 
@@ -4621,7 +5173,7 @@ void init_tls_offsets() {
 // Called once during deferred initialization from the first on_tick.
 // Diagnostic: hex dump + Zydis instruction decode for a function address
 static void dump_function_diagnostics(const char* label, uintptr_t addr) {
-    ADLOG("RUNTIME_DIAG: %s at 0x%lx (base=0x%lx + 0x%lx)\n",
+    ADLOG("RUNTIME_DIAG: %s at 0x%" PRIxPTR " (base=0x%" PRIxPTR " + 0x%" PRIxPTR ")\n",
           label, addr, g_base_addr, addr - g_base_addr);
 
     if (!is_mapped(addr)) {
@@ -4678,12 +5230,12 @@ void init_runtime_discovery() {
     uintptr_t vtable2 = ck3_resolver::discover_send_cmd_vtable2(g_base_addr);
     if (vtable2) {
         uintptr_t new_offset = vtable2 - g_base_addr;
-        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE2 = 0x%lx (was 0x%lx, delta=%+ld)\n",
+        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE2 = 0x%" PRIxPTR " (was 0x%" PRIxPTR ", delta=%+ld)\n",
               new_offset, g_send_cmd_vtable2_offset,
               (long)(new_offset - g_send_cmd_vtable2_offset));
         g_send_cmd_vtable2_offset = new_offset;
     } else {
-        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE2 discovery failed, using hardcoded 0x%lx\n",
+        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE2 discovery failed, using hardcoded 0x%" PRIxPTR "\n",
               g_send_cmd_vtable2_offset);
     }
 
@@ -4691,15 +5243,14 @@ void init_runtime_discovery() {
     uintptr_t vtable1 = ck3_resolver::discover_send_cmd_vtable(g_base_addr);
     if (vtable1) {
         uintptr_t new_offset = vtable1 - g_base_addr;
-        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE = 0x%lx (was 0x%lx, delta=%+ld)\n",
+        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE = 0x%" PRIxPTR " (was 0x%" PRIxPTR ", delta=%+ld)\n",
               new_offset, g_send_cmd_vtable_offset,
               (long)(new_offset - g_send_cmd_vtable_offset));
         g_send_cmd_vtable_offset = new_offset;
     } else if (vtable2) {
-        // Derive vtable1 from vtable2: in the VPS binary, vtable1 is 0xB0 bytes
-        // before vtable2 (0x0bc73ee8 - 0x0bc73e38 = 0xB0). This relationship
-        // holds because they're adjacent vtables in the same class hierarchy.
-        static constexpr uintptr_t VTABLE_DELTA = 0xB0;
+        // Derive vtable1 from vtable2: the two tables of one class, as far apart as the build's own header has them.
+        static constexpr uintptr_t VTABLE_DELTA =
+            ck3::funcs::SEND_INTERACTION_CMD_VTABLE2 - ck3::funcs::SEND_INTERACTION_CMD_VTABLE;
         uintptr_t derived = vtable2 - VTABLE_DELTA;
         uintptr_t derived_offset = derived - g_base_addr;
 
@@ -4711,19 +5262,19 @@ void init_runtime_discovery() {
         bool entry0_valid = entry0 > g_base_addr && is_mapped(entry0);
 
         if (entry0_valid) {
-            ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE = 0x%lx (DERIVED from vtable2 - 0x%lx, "
-                  "entry[0]=0x%lx VALID)\n",
+            ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE = 0x%" PRIxPTR " (DERIVED from vtable2 - 0x%" PRIxPTR ", "
+                  "entry[0]=0x%" PRIxPTR " VALID)\n",
                   derived_offset, VTABLE_DELTA, entry0);
             g_send_cmd_vtable_offset = derived_offset;
         } else {
             ADLOG("RUNTIME_DISCOVERY: vtable1 derivation from vtable2 FAILED — "
-                  "derived=0x%lx entry[0]=0x%lx (valid=%d)\n",
+                  "derived=0x%" PRIxPTR " entry[0]=0x%" PRIxPTR " (valid=%d)\n",
                   derived, entry0, entry0_valid);
-            ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE using hardcoded 0x%lx\n",
+            ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE using hardcoded 0x%" PRIxPTR "\n",
                   g_send_cmd_vtable_offset);
         }
     } else {
-        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE discovery failed, using hardcoded 0x%lx\n",
+        ADLOG("RUNTIME_DISCOVERY: SEND_CMD_VTABLE discovery failed, using hardcoded 0x%" PRIxPTR "\n",
               g_send_cmd_vtable_offset);
     }
 
@@ -4731,7 +5282,7 @@ void init_runtime_discovery() {
     uintptr_t mgr = ck3_resolver::discover_dispatch_mgr(g_base_addr);
     if (mgr) {
         uintptr_t new_offset = mgr - g_base_addr;
-        ADLOG("RUNTIME_DISCOVERY: DISPATCH_MGR = 0x%lx (was 0x%lx, delta=%+ld)\n",
+        ADLOG("RUNTIME_DISCOVERY: DISPATCH_MGR = 0x%" PRIxPTR " (was 0x%" PRIxPTR ", delta=%+ld)\n",
               new_offset, g_dispatch_mgr_offset,
               (long)(new_offset - g_dispatch_mgr_offset));
         g_dispatch_mgr_offset = new_offset;
@@ -4740,15 +5291,15 @@ void init_runtime_discovery() {
         uintptr_t mgr_value = safe_read<uintptr_t>(mgr);
         if (mgr_value && is_mapped(mgr_value)) {
             uintptr_t recorder = safe_read<uintptr_t>(mgr_value + ck3::dispatch_mgr::RECORDER_PTR);
-            ADLOG("RUNTIME_DISCOVERY: dispatch_mgr validation: *mgr=0x%lx (mapped), "
-                  "recorder(+0x3f0)=0x%lx\n", mgr_value, recorder);
+            ADLOG("RUNTIME_DISCOVERY: dispatch_mgr validation: *mgr=0x%" PRIxPTR " (mapped), "
+                  "recorder=0x%" PRIxPTR "\n", mgr_value, recorder);
         } else {
-            ADLOG("RUNTIME_DISCOVERY: WARNING — dispatch_mgr at 0x%lx contains 0x%lx "
+            ADLOG("RUNTIME_DISCOVERY: WARNING — dispatch_mgr at 0x%" PRIxPTR " contains 0x%" PRIxPTR " "
                   "(null or unmapped). May not be initialized yet.\n",
                   mgr, mgr_value);
         }
     } else {
-        ADLOG("RUNTIME_DISCOVERY: DISPATCH_MGR discovery failed, using hardcoded 0x%lx\n",
+        ADLOG("RUNTIME_DISCOVERY: DISPATCH_MGR discovery failed, using hardcoded 0x%" PRIxPTR "\n",
               g_dispatch_mgr_offset);
     }
 
@@ -4771,12 +5322,12 @@ void init_runtime_discovery() {
     // The fix: use BUILD_SEND_CMD_FROM_BUF directly. It takes (void* out_cmd, uintptr_t tls_ctx).
     {
         g_real_build_send_cmd_addr = bridge::game_fn(ck3::funcs::BUILD_SEND_CMD_FROM_BUF);
-        ADLOG("RUNTIME_DISCOVERY: BUILD_SEND_CMD = 0x%lx (direct, no thunk follow)\n",
+        ADLOG("RUNTIME_DISCOVERY: BUILD_SEND_CMD = 0x%" PRIxPTR " (direct, no thunk follow)\n",
               g_real_build_send_cmd_addr);
     }
 
-    ADLOG("RUNTIME_DISCOVERY: Complete — vtable1=0x%lx vtable2=0x%lx dispatch_mgr=0x%lx "
-          "real_build_cmd=0x%lx\n",
+    ADLOG("RUNTIME_DISCOVERY: Complete — vtable1=0x%" PRIxPTR " vtable2=0x%" PRIxPTR " dispatch_mgr=0x%" PRIxPTR " "
+          "real_build_cmd=0x%" PRIxPTR "\n",
           g_send_cmd_vtable_offset, g_send_cmd_vtable2_offset, g_dispatch_mgr_offset,
           g_real_build_send_cmd_addr);
 }
@@ -4806,8 +5357,8 @@ bool queue_intent(uint32_t actor_id, uint32_t target_id,
         req_id = request_id_in;
     } else {
         char req_id_buf[64];
-        snprintf(req_id_buf, sizeof(req_id_buf), "qi_%u_%lu_%u",
-                 actor_id & 0xFFFFFF, (unsigned long)current_tick,
+        snprintf(req_id_buf, sizeof(req_id_buf), "qi_%u_%" PRIu64 "_%u",
+                 actor_id & 0xFFFFFF, (uint64_t)current_tick,
                  generate_rng() & 0xFFFF);
         req_id = req_id_buf;
     }

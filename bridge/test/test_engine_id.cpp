@@ -143,11 +143,11 @@ int main(int argc, char** argv) {
     check(has(hire, "engine_id::full_or(company_id") && has(hire, "ENTRY_KEY_REF"),
           "hire: the company's whole id is read off its database entry");
     check(has(hire, "= actor_id;") && has(hire, "= company_full;"), "hire: the Windows stores take the same ids");
-    check(has(hire, "uint32_t actor_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + 0x18);"),
+    check(has(hire, "uint32_t actor_id = safe_read<uint32_t>(reinterpret_cast<uintptr_t>(actor) + ck3::character::ID);"),
           "hire: actor_id is the actor's whole id (+0x18)");
 
     const std::string maa = body_of(a, "bool do_maa_recruit(");
-    check(has(maa, "ctor(cmd, actor_id, actor_id,"), "maa_recruit: the owner goes in whole");
+    check(has(maa, "ctor(cmd, 2 , actor_id,"), "maa_recruit: the owner goes in whole");
     check(has(maa, "(cmd + 0x28) = actor_id;"), "maa_recruit: the Windows store takes the same id");
 
     const std::string ap = body_of(a, "bool do_appoint_councillor(");
@@ -164,6 +164,23 @@ int main(int argc, char** argv) {
     check(has(wcc, "atk_full = char_get_id(attacker)") && has(wcc, "def_full = char_get_id(defender)") &&
           has(wcc, "claimant_full = engine_char_id(claimant)"),
           "war creation: the whole ids are read off the resolved characters");
+
+    // The interaction window's context (SET_TARGET, BUILD_SEND_INTERACTION_CMD) compares the whole id too: with the low
+    // 24 bits the check of a person born in play in a slot used before named nobody, and refused everything.
+    const std::string ev = strip_comments(read_file(dir + "/src/ai_eval_hook.cpp"));
+    const std::string q = strip_comments(read_file(dir + "/src/query_handlers.cpp"));
+    check(has(ev, "const uint32_t target_id = engine_char_id(intent->target_id);"), "send and check: the recipient goes in whole");
+    size_t sets = 0, whole = 0;
+    for (size_t at = ev.find("ctx_set_target(reinterpret_cast"); at != std::string::npos; at = ev.find("ctx_set_target(reinterpret_cast", at + 1)) {
+        const std::string call = ev.substr(at, ev.find(';', at) - at);
+        ++sets;
+        whole += has(call, "char_get_id(defender)") || has(call, "char_get_id(trigger_target)") || has(call, "(tls_ctx), target_id, 1)");
+    }
+    check(sets == 3 && whole == 3, "the three calls of SET_TARGET get a whole id");
+    check(has(q, "interaction, engine_char_id(actor_id), engine_char_id(target_id), 0, 1)"), "the option list's command: both whole");
+    check(has(q, "WAR_TARGET_REF) = engine_char_id(target_id);") && has(q, "CLAIMANT_REF) = engine_char_id(claimant_id);"),
+          "the option list's war target and claimant: whole");
+    check(has(idp, "title_data[0] = engine_id::full_or("), "war creation: the title goes in whole");
 
     check(has(dr, "uint32_t engine_char_id(uint32_t char_id)") && has(dr, "engine_id::full_or(char_id, char_get_id(ch))"),
           "engine_char_id reads the whole id off the character the slot holds");

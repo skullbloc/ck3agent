@@ -4,6 +4,7 @@
 //   personality.cpp, ai_eval_hook.cpp
 #pragma once
 
+#include "offered_wars.h"
 #include "faction_war.h"
 #include "bridge.h"
 #include "engine_bool.h"     // A game function's bool is its AL
@@ -28,6 +29,7 @@
 #include <asm/prctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include "win_anchor_refusal.h"
 
 // Local logging macro -- writes to g_logfile only (stderr is unsafe in pressure-vessel)
 #define ADLOG(fmt, ...) do { \
@@ -339,12 +341,39 @@ DejureShare dejure_share(uint32_t title_id, uint32_t ruler, std::vector<DejureCo
 // =============================================================================
 
 std::string ad_read_std_string(uintptr_t str_addr);
+// A title's display name and a culture's script key: the two texts that are not at one
+// offset on every build. 1.21.2 keeps a title's names in an object of their own (the name
+// given by a player at +NAME_GIVEN when its length is not 0, else the ordinary one), and a
+// culture's texts in a block of theirs.
+inline std::string title_display_name(uintptr_t title) {
+#ifdef CK3_TARGET_1_21_2
+    const uintptr_t names = safe_read<uintptr_t>(title + ck3::title_obj::NAMES_PTR);
+    if (!names) return std::string();
+    const bool given = safe_read<uint64_t>(names + ck3::title_obj::NAME_GIVEN + 8) != 0;
+    return ad_read_std_string(names + (given ? ck3::title_obj::NAME_GIVEN : ck3::title_obj::NAME_PLAIN));
+#else
+    return ad_read_std_string(title + ck3::title_obj::TITLE_DISPLAY_NAME);
+#endif
+}
+inline std::string culture_script_key(uintptr_t culture_obj) {
+#ifdef CK3_TARGET_1_21_2
+    const uintptr_t block = safe_read<uintptr_t>(culture_obj + ::culture::BLOCK_PTR);
+    return block ? ad_read_std_string(block + ::culture::BLOCK_SCRIPT_KEY) : std::string();
+#else
+    return ad_read_std_string(culture_obj + ::culture::SCRIPT_KEY);
+#endif
+}
 // The character's government type key (title_realm GOVERNMENT_TYPE_PTR ->
 // name, HIGH), "" when any link of the chain is not read. maa_currency.h decides the recruit currency from it.
 std::string read_government_key(void* character);
 // The actor's one-way truce on target_id, from the actor's slot in
 // their CDiplomaticRelation (bridge/include/truce_read.h): the has_truce rule.
 bool truce_slot_active(void* actor_char, uint32_t target_id);
+// Whether their relation holds an alliance (REASON_COUNT, not broken).
+bool is_allied_via_relation(uintptr_t attacker_addr, uint32_t defender_id);
+// The truce with its end (raw date) and whether it was read at all.
+struct TruceState { bool read = false; bool active = false; int32_t expiry = 0; };
+TruceState truce_slot_state(void* actor_char, uint32_t target_id);
 
 // The war's CB script name ("county_conquest_cb"): the CCasusBelli sub-object's
 // type ref (war_obj::CB_TYPE_REF, HIGH) names a CB db object whose NAME_KEY is
@@ -361,6 +390,13 @@ inline std::string war_cb_type_name(uintptr_t war_ptr) {
 }
 
 uintptr_t ad_db_lookup(uintptr_t db_global, uint32_t id);
+
+// The faction that is none: what the game returns for a refused creation and for an id nobody has. The slot HOLDS its
+// address (GET_OR_CREATE_AND_JOIN loads it from there); 0 where this build has no slot.
+inline uintptr_t null_faction() {
+    constexpr uintptr_t slot = ck3::faction_write::NULL_FACTION_SENTINEL;
+    return bridge::win_anchor::rva_unmapped(slot) ? 0 : safe_read<uintptr_t>(g_base_addr + slot);
+}
 uintptr_t ad_db_lookup_keyed(uintptr_t db_global, uint32_t id, size_t key_offset);
 
 // The name of a
@@ -386,7 +422,8 @@ bool marriage_is_matrilineal(uintptr_t char_a, uintptr_t char_b);
 struct CharName {
     std::string name;     // the localized display name, or empty
     std::string key;      // the localization key on the object (diagnostic, not a name)
-    bool        pending;  // true: the name is queued for the game thread; `key` is set
+    bool        pending;  // true: the name is queued for the game thread; `key` is set. Never of the dead: the game
+                          // no longer names them, so a dead person has his key alone
 };
 CharName ad_read_char_name_full(uintptr_t c);
 // The localized name, or EMPTY on a cache miss (the miss queues resolution).
@@ -396,6 +433,10 @@ std::string ad_read_char_name(uintptr_t c);
 // and `name_pending: true` (no `name`). Every character-bearing reply that
 // carries a top-level `name` goes through this.
 void emit_char_name(ResponseBuilder& r, uintptr_t c);
+// The same under a field of its own ("holder_name"): the name, or on a miss its key under the second
+// ("holder_name_key"). A name that is
+// not there yet is said so, not left out as if there were nobody.
+void emit_char_name_as(ResponseBuilder& r, const char* name_key, const char* script_key, uintptr_t c);
 void emit_char_names(ResponseBuilder& r, uintptr_t c);
 std::string dynasty_name(uintptr_t dyn_obj);    // THE dynasty-name reader: NAME (+0x80); "" when absent
 std::string char_dynasty_name(uintptr_t c);     // a character's dynasty, through dynasty_name; "" when it does not resolve
@@ -435,6 +476,7 @@ const char* trait_category_name(uint8_t cat);
 // =============================================================================
 
 void* lookup_decision(const char* decision_type);
+void* decision_by_hash(uint32_t hash);   // reads only; the name's hash is the game's own call (game_string_hash)
 void* lookup_interaction(const char* interaction_type);
 
 // =============================================================================
@@ -570,8 +612,8 @@ bool do_query_partition_preview(const char* params_json, std::string* out);
 bool do_query_succession_simulation(const char* params_json, std::string* out);
 bool do_query_building_types(const char* params_json, std::string* out);
 bool do_query_memory_probe(const char* params_json, std::string* out);
-bool do_query_character_memories(const char* params_json, std::string* out);
 bool do_query_resolve_global(const char* params_json, std::string* out);
+bool do_query_asked_as_played(const char* params_json, std::string* out);
 bool do_query_trait_db(const char* params_json, std::string* out);
 bool do_query_trait_compatibility(const char* params_json, std::string* out);
 bool do_query_realm_laws(const char* params_json, std::string* out);
@@ -714,6 +756,7 @@ bool clock_verb_unpause(ClockOrigin origin, const char* params_json);
 bool clock_verb_speed(ClockOrigin origin, const char* params_json);
 bool do_inject_mouse_click(const char* params_json, std::string* response_out);
 bool do_select_observe_default(const char* params_json, std::string* response_out);
+bool do_quit_game(const char* params_json, std::string* response_out);
 bool do_enter_observe_mode(const char* params_json, std::string* response_out);
 bool do_set_character_ai(const char* params_json);
 
@@ -745,7 +788,7 @@ void process_faction_query();
 bool faction_query_pending();
 bool do_set_faction_demand_response(const char* params_json, std::string* out);
 void emit_demand_response_state(ResponseBuilder& r, uint32_t liege_id);
-// The seat's event answer table (route E2) and its AI budget read (route P3).
+// The seat's event answer table and its AI budget read.
 // seat_levers.cpp holds the table, the per-pick rule, the verbs and the budget read;
 // factions.cpp's AI_PICK_EVENT_OPTION hook calls event_rules_on_pick and lends it these.
 int event_rules_seat_count();
@@ -800,10 +843,16 @@ bool emit_others_in_counties(ResponseBuilder& r, const char* county_ids, uint32_
 // `war_id`, the war's full handle as every war read gives it.
 FactionWar faction_war(uintptr_t faction);
 void emit_faction_war(ResponseBuilder& r, uintptr_t faction);
+// A faction's power and the power its demand needs, as the factions window compares them: `power_ratio`
+// (faction_v2::POWER_RATIO) and `power_threshold` (faction_v2::POWER_THRESHOLD, left out when it did not read).
+// Returns the power.
+double emit_faction_power(ResponseBuilder& r, uintptr_t faction);
 // A faction's date field (faction_v2::ULTIMATUM_FIRE_DATE, COOLDOWN_DATE): the
 // raw int32 date, or 0 when it holds the engine's "never" date. The one reading
 // for every faction reply (factions.cpp, query_factions, query_faction_threat).
 int32_t faction_date(uintptr_t faction, size_t field);
+//: The discontent at which a faction can send its demand, fixed point (the define DISCONTENT_THRESHOLD, 100).
+int64_t faction_discontent_threshold();
 // A faction's demand state: the ONE classification every faction reply gives
 // (factions.cpp query_joinable_factions demand rows and press_demand's
 // state_after; query_handlers.cpp query_faction_threat; the MCP server's
@@ -845,6 +894,24 @@ struct CreateTitlePrice {
     const char* why = "";
 };
 CreateTitlePrice create_title_price(void* ruler, uintptr_t title_obj);
+// Did IsValid count the land for this ruler? It answers yes without looking when the game's title-creation bypass is
+// on; false too when that flag cannot be read (the Windows build). Then the base bar (dejure_bar.h) stands.
+bool create_title_land_judged();
+// The de jure land the game asks of `ruler` for `title_obj`: the share from the function its own check calls
+// (DEJURE_CREATE_THRESHOLD_FN: his legitimacy is in it), the counties by the check's arithmetic. `known` is false
+// (with `why`) when the check's land leg is not certain or the function is unmapped. `tributaries`: his government
+// counts his tributaries' counties too, which `held` does not. Game thread, inside a protected region.
+struct CreateTitleLand {
+    bool known = false;
+    int tier = -1;
+    int held = 0;
+    int total = 0;
+    int64_t share = 0;           // fixed-point, /100000
+    int64_t need = 0;            // counties
+    bool tributaries = false;
+    const char* why = "";
+};
+CreateTitleLand create_title_land(void* ruler, uint32_t ruler_handle, uintptr_t title_obj, uint32_t title_id);
 // The CCreateTitleCommand POD (0x28 bytes) for ruler_handle (char+0x18, the full
 // id) and title_id, built as the engine's ctor FUN_067cabb0 builds it. The caller
 // runs base_dtor on it.
@@ -852,6 +919,7 @@ void fill_create_title_cmd(uint8_t* cmd, uint32_t ruler_handle, uint32_t title_i
 // Read-only: the engine's verdict on creating one title (IsValid with its reasons)
 // and its price. A game-thread read (snapshot.cpp is_game_thread_read).
 bool do_query_create_title_cost(const char* params_json, std::string* out);
+bool do_query_maa_check(const char* params_json, std::string* out);
 bool do_dispatch_faction_intent(const char* params_json, std::string* out);
 // LEGITIMATE start-a-scheme
 // (murder / fabricate_hook / claim_throne) via CreateActiveScheme forward, which
@@ -948,6 +1016,11 @@ struct CBQueryResult {
     char     outer_status[16];
     char     outer_reason[64];
     char     inner_status[16];
+
+    // The wars the game lists for it on this defender (offered_wars.h: claimant and titles), as its war window has
+    // them; offered_read false: not valid, or the list did not read whole.
+    bool     offered_read = false;
+    std::vector<bridge::offered_wars::Option> offered;
 };
 
 struct CBQuery {
@@ -976,11 +1049,12 @@ struct CBQuery {
 
     // The buffer-full tripwire: number of CB_VALIDITY_CHECK calls in the
     // last serviced query whose option enumeration FILLED the shared output
-    // buffer to capacity — i.e. one entry away from the engine's CDynArray
-    // growth path through the invalid CB_OPTION_ALLOCATOR_VTABLE (a SIGSEGV of
-    // the game). Reset per service by process_cb_query; copied into
+    // buffer to capacity (the list then grows: cb_option_list.h). Reset per service by process_cb_query; copied into
     // CBStrictSummary::option_capacity_hits.
     int option_capacity_hits;
+
+    // The causes whose check did not come to an end in this service (a fault caught): neither yes nor no.
+    std::vector<std::string> not_answered;
 
     // --- Synchronization ---
     // 0=empty, 1=pending, 2=done, 3=error, 4=in-progress
@@ -1007,6 +1081,7 @@ extern std::atomic<uint64_t> g_cb_query_busy_count;
 // Process the pending CB validity query on the game thread.
 // Called from drain_and_execute_intents().
 void process_cb_query();
+void name_unanswered_causes();   // into the reply being written, by the thread that reads the slot
 
 // The game-thread query slots (cb / acceptance / trigger / decision eval
 // / faction / cascade). service_query_slots evaluates every pending slot (the
@@ -1040,6 +1115,13 @@ int cb_query_count_valid_sync(uint32_t actor_id,
                               int*     out_total,
                               char*    out_error,
                               size_t   error_size);
+
+// The wars the game lists for this casus belli on this defender (offered_wars.h), by the engine's own enumeration.
+// GAME THREAD ONLY; `read` stays false when it could not be asked.
+bridge::offered_wars::Offered offered_wars_of(uint32_t attacker_id, uint32_t defender_id, const std::string& cb);
+
+// A title's key as script resolves it, "" (with WHY) when it has none (action_handlers.cpp).
+std::string title_key_of(uint32_t tid, const char** why);
 
 // Strict variant of cb_query_count_valid_sync: applies AI_CB_EVALUATE_ALL's
 // Stage 1 bilateral pre-filter (target IsRuler + IsAlive + actor!=target)

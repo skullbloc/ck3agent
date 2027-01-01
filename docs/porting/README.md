@@ -1,6 +1,9 @@
 # Helping with the Windows and macOS port
 
-ck3agent supports one binary: CK3 1.18.3.1 on Linux x86_64. The plan is
+ck3agent supports CK3 1.21.2 on Linux x86_64 and on Windows x86_64. The port
+notes below were written before that, against CK3 1.18.3.1, and are kept as
+they were, also where they say that the Windows bridge has no hooks or listener:
+it has both now ([windows.md](../windows.md)). The plan is
 `docs/adr/0001-windows-macos-port.md` (phases P0 to P7). Windows comes first,
 macOS is deferred. Most of P0 to P3 needs no Windows or Mac machine.
 
@@ -42,10 +45,10 @@ Each call returns a typed `Result` (`ok` / `failed` / `not_routed` /
   `unavailable_on_platform` — a proxy DLL replaces it).
 - **Portable helpers** used by the cells live beside the layer and build on all
   three OSes: `bridge/src/os/sha256.cpp`, `pe_image.cpp`, `win_paths.cpp`.
-- **The Windows DLL** `ck3_bridge_win` is built as `version.dll` (phase P4): the
-  layer, a forward for every export of the real `version.dll`
-  (`windows/proxy.cpp`; the `.def` is generated from `windows/version_exports.h`
-  and `version_exports_extra.h`), and a `DllMain` that starts one init thread.
+- **The Windows DLL** `ck3_bridge_win` is built as `msacm32.dll` (`version.dll` until
+  2026.12.13): the layer, a forward for every export of the real `msacm32.dll`
+  (`windows/proxy.cpp`, which says why this name; the `.def` is generated from
+  `windows/acm_exports.h`), and a `DllMain` that starts one init thread.
   That thread runs the identity gate against the pinned 1.18.3.1 `ck3.exe`
   (`windows/pinned_identity.h`) and logs `match` or `REFUSED`; it starts nothing
   else (no hooks, no IPC listener) on either. Tests: `test_os_win_identity_gate`,
@@ -85,7 +88,7 @@ Replacing a refusal with a real cell is a port task.
   decompilations in issues or PRs. Hashes, offsets and short quotes are fine.
 - Own a licensed copy. The Paradox EULA and Steam Subscriber Agreement are on
   you. Single-player only.
-- One game version everywhere: 1.18.3.1, from the Steam Betas rollback branch.
+- The Windows port was made for 1.18.3.1 and then carried to 1.21.2; new work is for the version the release supports.
 - Offsets are load-base-relative (a PE offset is an RVA). Grade findings: HIGH is
   three sources or a decompile, MEDIUM two, LOW one. Never replace HIGH with a guess.
 - Proton results are MEDIUM until repeated on real Windows.

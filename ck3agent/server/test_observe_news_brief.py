@@ -1,6 +1,7 @@
 """Items D and H: observe's `news` (the diff between two observes) and the brief's
 military, liege, council and money unit."""
 import asyncio
+from pathlib import Path
 
 import news
 import redesign as R
@@ -36,7 +37,7 @@ class Gw:
             return {"council": [{"position_key": "councillor_chancellor", "holder_id": 7, "vacant": False,
                                  "current_task": self.task}]}
         if action == "query_levy_readiness":
-            return {"military_current": 1450, "military_max": 1800, "levy_own_domain_max": 900,
+            return {"military_current": 1450, "military_max": 1800, "military_max_without_hires": 900,
                     "regiments": [{"type": "levy", "current": 700}, {"type": "armored_footmen", "current": 100},
                                   {"type": "light_horsemen", "current": 50}]}
         if action == "query_war_history":
@@ -136,3 +137,27 @@ def test_the_brief_carries_military_liege_council_and_the_money_unit():
     assert res["council"] == [{"seat": "councillor_chancellor", "holder_id": 7, "vacant": False,
                                "task": "task_domestic_affairs"}]
     assert res["money"]["monthly_income"] == 3.25 and "per game month" in res["money"]["unit"]
+
+
+def test_a_hired_companys_men_are_not_the_rulers_own():
+    regs = [{"regiment_id": 7, "source": "personal", "type": "bowmen", "current": 90}, {"regiment_id": 8, "source": "mercenary", "type": "bowmen", "current": 200},
+            {"regiment_id": 9, "source": "mercenary", "type": None, "current": 300}, {"regiment_id": 10, "source": "holy_order", "type": "bowmen", "current": 50},
+            {"regiment_id": 11, "source": "event", "type": "bowmen", "current": 400}, {"regiment_id": 12, "source": "event", "type": None, "current": 60},
+            {"regiment_id": 13, "source": "horde", "type": "nomadic_riders", "current": 500}]
+    got = R.military_block({"military_current": 815, "military_max": 851, "military_max_without_hires": 351, "regiments": regs})
+    assert (got["men_at_arms_regiments"], got["men_at_arms_men"], got["men_at_arms_by_type"]) == (1, 90, ["bowmen"])
+
+    class Gw:
+        async def read(self, *a):
+            return {"regiments": regs}
+    import asyncio
+    assert asyncio.run(R._maa_regiments_of_type(Gw(), 1, "bowmen")) == ([7], ["bowmen"])      # `disband` by type sends no hired one
+
+
+def test_the_strength_without_hires_is_not_called_the_levy():
+    """The number at title_realm +0x300 is the save's strength_without_hires, men-at-arms and all (851 beside a levy of
+    fewer, with 263 men-at-arms): served as `levy_own_domain_max` it was the levy to its reader."""
+    got = R.military_block({"military_current": 815, "military_max": 851, "military_max_without_hires": 851, "regiments": []})
+    assert got["strength_max_without_hires"] == 851 and not [k for k in got if "levy" in k]
+    source = (Path(__file__).resolve().parents[2] / "bridge" / "src" / "query_handlers.cpp").read_text()
+    assert "levy_own_domain_max" not in source and "MIL_WITHOUT_HIRES" not in source

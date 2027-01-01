@@ -102,7 +102,7 @@ class Gateway:
                 return {}                      # the read did not come back
             # the title's own row (query_handlers.cpp do_query_title_succession,
             # current_holder_id at 12126): the shape of
-            # l14h-geval-p eval_b_play step inspect(title_succession, 430)
+            # a recorded inspect(title_succession, 430)
             tid = int((params or {}).get("title_id") or 0)
             return {"action": "query_title_succession", "title_id": tid, "title_key": KEY,
                     "tier": 4, "current_holder_id": MURCHAD if self.held_after else 0,
@@ -298,7 +298,7 @@ def test_control_the_title_held_after_the_pass_is_applied():
 
 
 def test_a_kings_new_duchy_is_read_off_the_title_not_the_realms_primary():
-    """l14h geval (2026-10-31), both clock modes: Lothaire II (a king) minted d_bar;
+    """Both clock modes: Lothaire II (a king) minted d_bar;
     the drain ran it and his gold fell by the price, but the readback asked
     query_realm for a primary title or a titles list, and a king's primary stays
     his kingdom while query_realm has no titles list, so a title the game created
@@ -327,10 +327,8 @@ def test_the_dejure_rule_is_one_statement_and_mirrors_the_bridge():
     src = open(os.path.join(os.path.dirname(__file__), "..", "..", "bridge", "include",
                             "dejure_bar.h"), encoding="utf-8").read()
     tier = re.search(r"CREATE_TITLE_DEJURE_MIN_TIER\s*=\s*(\d+)", src)
-    pct = re.search(r"CREATE_TITLE_DEJURE_OTHER_PCT\s*=\s*(\d+)", src)
-    assert tier and pct, "the bridge's de-jure-majority constants moved"
+    assert tier, "the bridge's de-jure-majority constants moved"
     assert int(tier.group(1)) == redesign.MINT_DEJURE_MIN_TIER
-    assert int(pct.group(1)) == round(redesign.MINT_DEJURE_MIN_FRAC * 100)
     assert [redesign.title_tier_of_key(k) for k in ("b_x", "c_x", "d_x", "k_x", "e_x", "x")] == \
         [1, 2, 3, 4, 5, None]
 
@@ -418,7 +416,8 @@ def test_a_kingdom_short_of_the_bar_still_carries_its_price_and_each_requirement
     (row,) = env["result"]["unavailable"]
     req = {r["requirement"]: r for r in row["requirements"]}
     assert req["de_jure_counties"] == {"requirement": "de_jure_counties", "have": 5, "need": 8,
-                                       "of": 14, "met": False}     # More than half (the game's 8 of 14)
+                                       "of": 14, "met": False,     # More than half (the game's 8 of 14)
+                                       "basis": redesign.LAND_BASE_ONLY}
     # A kingdom short of gold also says it in months of income (months_of_income, income_basis)
     # The price's basis and the realised monthly gold (test_do_intent_census)
     assert {k: v for k, v in req["price"].items()

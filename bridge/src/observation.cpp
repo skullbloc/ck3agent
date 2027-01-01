@@ -1,13 +1,16 @@
 // Observation serialization — reads game state and produces JSON
 // for the external agent process.
 
+#include "county_rule.h"
 #include "bridge.h"
+#include "war_reads.h"
 #include "engine_text.h"               // war names are rendered text: one cleaner
 #include "ck3_offsets.h"
 #include "name_tables.h"
 #include "action_dispatch_internal.h"  // resolve_title_realm()
 #include "scheme_engine.h"            // scheme_success_chance
-#include "war_side.h"                 // which side of a war a character is on
+#include "war_side.h"
+#include "war_total.h"                 // which side of a war a character is on
 #include "monthly_currency.h"           // The monthly prestige/piety change
 
 #include <cinttypes>
@@ -235,7 +238,7 @@ static std::string resolve_house_name(uintptr_t char_ptr) {
 // unresolved. Pure read. (family+0x10 is the betrothed, re_interactions.md §4b.)
 static uint32_t house_dynasty_fallback(uintptr_t char_ptr) {
     uint32_t house_id = read<uint32_t>(char_ptr + ck3::character::HOUSE_ID_DIRECT);
-    if (house_id == 0 || house_id == 0xFFFFFFFF) return 0;
+    if (house_id == 0xFFFFFFFF) return 0;   // 0 is a house
     uintptr_t house_obj = db_lookup(ck3::globals::HOUSE_DB, house_id & 0xFFFFFF);
     if (!house_obj) return 0;
     uint32_t d = read<uint32_t>(house_obj + dynasty_house_obj::DYNASTY_ID);
@@ -305,10 +308,9 @@ static void* char_realm(void* character) {
 }
 
 // Get liege character ID from a character pointer.
-// Three resolution paths depending on character type:
-//   1. Rulers: direct liege CCharacter* at title_realm+0x448
-//   2. Rulers (fallback): realm parent at title_realm+0x1C0 → +0x28 (mirrors FUN_067539c0)
-//   3. Courtiers: packed char ref at courtier_data+0xC8, resolved via character DB
+// Two resolution paths depending on character type:
+//   1. Rulers: the realm record at title_realm+0x1C0 → +0x28 (mirrors FUN_067539c0)
+//   2. Courtiers: packed char ref at courtier_data+0xC8, resolved via character DB
 // Returns 0 if independent, unlanded, or liege cannot be resolved.
 static uint32_t get_liege_id(void* character) {
     if (!character) return 0;
@@ -319,20 +321,7 @@ static uint32_t get_liege_id(void* character) {
 
         uint32_t self_id = read<uint32_t>(c + ck3::character::ID) & 0xFFFFFF;
 
-        // PATH 1: Direct liege pointer at title_realm+0x448.
-        // FIX (independence-resolver): +0x448 is unreliable in this build — for independents
-        // it is a non-null mapped sentinel whose id reads 0xFFFFFF. Reject {0, 0xFFFFFF, self}
-        // and fall through to the authoritative PATH 2. (Matches dispatch_router.cpp.)
-        uintptr_t liege_ptr = read<uintptr_t>(title_realm + ck3::title_realm::LIEGE_PTR);
-        if (liege_ptr && liege_ptr > 0x10000 && liege_ptr < 0x7FFFFFFFFFFF) {
-            uint32_t lid = read<uint32_t>(liege_ptr + ck3::character::ID);
-            uint32_t masked = lid & 0xFFFFFF;
-            if (masked > 0 && masked != 0xFFFFFF && masked != self_id) {
-                return masked;
-            }
-        }
-
-        // PATH 2: Realm parent at title_realm+0x1C0 → +0x28 (mirroring FUN_067539c0).
+        // The realm record at title_realm+0x1C0 → +0x28 (mirroring FUN_067539c0).
         // AUTHORITATIVE liege signal; 0xFFFFFF is the engine no-liege sentinel.
         uintptr_t realm_parent = read<uintptr_t>(title_realm + ck3::title_realm::REALM_PARENT_OBJ);
         if (realm_parent && realm_parent > 0x10000 && realm_parent < 0x7FFFFFFFFFFF) {
@@ -345,7 +334,7 @@ static uint32_t get_liege_id(void* character) {
             }
         }
 
-        // Ruler with no liege from either path = independent.
+        // Ruler with no liege = independent.
         return 0;
     }
 
@@ -451,10 +440,6 @@ static void build_basic_stats(JsonBuilder& json, void* ruler) {
         json.key("income_breakdown");
         json.begin_object();
         json.key("total_monthly");     json.value_float(fp_to_float(read<int64_t>(realm_ptr + ck3::core_data::MONTHLY_INCOME)));
-        json.key("gross_domain");      json.value_float(fp_to_float(read<int64_t>(realm_ptr + ck3::core_data::GROSS_DOMAIN_INCOME)));
-        json.key("net_domain");        json.value_float(fp_to_float(read<int64_t>(realm_ptr + ck3::core_data::NET_DOMAIN_INCOME)));
-        json.key("total_expenses");    json.value_float(fp_to_float(read<int64_t>(realm_ptr + ck3::core_data::TOTAL_EXPENSES)));
-        json.key("net_gold");          json.value_float(fp_to_float(read<int64_t>(realm_ptr + ck3::core_data::NET_GOLD_INCOME)));
         json.end_object();
 
         // What the next monthly pass adds to prestige and piety, from the
@@ -505,10 +490,6 @@ static void build_basic_stats(JsonBuilder& json, void* ruler) {
     auto fn_age = reinterpret_cast<int16_t(*)(void*)>(bridge::game_fn(ck3::funcs::GET_AGE));
     int16_t age = fn_age(ruler);
     json.key("age"); json.value_int(age);
-
-    // Birth date index (raw int16 at char+0x6C)
-    int16_t birth_date = read<int16_t>(r + ck3::character::BIRTH_DATE_SHORT);
-    json.key("birth_date"); json.value_int(birth_date);
 
     // Imprisonment status.
     // fix: ck3::funcs::IS_IMPRISONED (0x0664adf0) is NOT an imprisonment
@@ -673,7 +654,8 @@ static void build_family(JsonBuilder& json, void* ruler) {
     // Spouses via family sub-struct + SPOUSE_ARRAY (canonical PDX array path)
     // CK3 supports multiple spouses/concubines — iterate entire array
     {
-        uint32_t first_alive_spouse = 0;
+        uint32_t only_spouse = 0;
+        int living_spouses = 0;
         json.key("spouses");
         json.begin_array();
         if (family_ptr) {
@@ -696,18 +678,19 @@ static void build_family(JsonBuilder& json, void* ruler) {
                     json.key("alive"); json.value_bool(alive);
                     json.end_object();
 
-                    if (alive && first_alive_spouse == 0) {
-                        first_alive_spouse = spouse_id;
+                    if (alive) {
+                        living_spouses++;
+                        only_spouse = spouse_id;
                     }
                 }
             }
         }
         json.end_array();
 
-        // Backward compatibility: first alive spouse (or null)
+        // The one living spouse; of several, which is the primary is not known here (query_character)
         json.key("spouse_id");
-        if (first_alive_spouse != 0) {
-            json.value_uint(first_alive_spouse);
+        if (living_spouses == 1) {
+            json.value_uint(only_spouse);
         } else {
             json.value_null();
         }
@@ -796,7 +779,7 @@ static void build_claims(JsonBuilder& json, void* ruler) {
             // Resolve title name via landed title database
             uintptr_t tobj = title_db_lookup(title_id);
             if (tobj) {
-                auto display_name = read_std_string(tobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+                auto display_name = title_display_name(tobj);
                 if (!display_name.empty()) {
                     json.key("title_name"); json.value_string(display_name.c_str(), display_name.size());
                 }
@@ -886,9 +869,7 @@ static void build_realm_data(JsonBuilder& json, void* ruler) {
         json.key("vassal_limit");       json.value_int(0);
         json.key("military_current");      json.value_int(0);
         json.key("military_max");          json.value_int(0);
-        json.key("levy_own_domain_max");   json.value_int(0);
-        json.key("military_without_hires"); json.value_int(0);
-        json.key("military_hireable");     json.value_int(0);
+        json.key("military_max_without_hires"); json.value_int(0);
         json.key("is_at_war");          json.value_bool(false);
         json.key("realm_tier");         json.value_int(0);
         return;
@@ -942,11 +923,9 @@ static void build_realm_data(JsonBuilder& json, void* ruler) {
                 uint32_t tid = read<uint32_t>(title_ids + i * 4);
                 uintptr_t tptr = title_db_lookup(tid);
                 int32_t tier = title_get_tier(tptr);
-                if (tier == 2) {
+                if (tptr && bridge::county_rule::is_county(tier, read<int32_t>(tptr + ck3::title_obj::SUB_TITLE_COUNT))) {
                     county_count++;
-                }
-                if (tier == 2) {
-                    domain_size++;  // domain = counties only (tier 2)
+                    domain_size++;  // his domain is his counties
                 }
             }
         }
@@ -986,15 +965,11 @@ static void build_realm_data(JsonBuilder& json, void* ruler) {
     if (tr) {
         json.key("military_current");      json.value_int(read<int32_t>(tr + ck3::title_realm::MIL_CURRENT));
         json.key("military_max");          json.value_int(read<int32_t>(tr + ck3::title_realm::MIL_MAX));
-        json.key("levy_own_domain_max");   json.value_int(read<int32_t>(tr + ck3::title_realm::MIL_OWN_DOMAIN_MAX));
-        json.key("military_without_hires"); json.value_int(read<int32_t>(tr + ck3::title_realm::MIL_WITHOUT_HIRES));
-        json.key("military_hireable");     json.value_int(read<int32_t>(tr + ck3::title_realm::MIL_HIREABLE));
+        json.key("military_max_without_hires"); json.value_int(read<int32_t>(tr + ck3::title_realm::MIL_OWN_DOMAIN_MAX));
     } else {
         json.key("military_current");      json.value_int(0);
         json.key("military_max");          json.value_int(0);
-        json.key("levy_own_domain_max");   json.value_int(0);
-        json.key("military_without_hires"); json.value_int(0);
-        json.key("military_hireable");     json.value_int(0);
+        json.key("military_max_without_hires"); json.value_int(0);
     }
 
     // War count via title_realm WAR_REF_ARRAY (not deprecated diplomatic_data path)
@@ -1022,7 +997,7 @@ static void build_realm_data(JsonBuilder& json, void* ruler) {
             json.key("primary_title_id"); json.value_int(primary_tid & 0xFFFFFF);
             uintptr_t tobj = title_db_lookup(primary_tid);
             if (tobj) {
-                auto display_name = read_std_string(tobj + ck3::title_obj::TITLE_DISPLAY_NAME);
+                auto display_name = title_display_name(tobj);
                 if (!display_name.empty()) {
                     json.key("primary_title_name"); json.value_string(display_name.c_str(), display_name.size());
                 }
@@ -1268,14 +1243,15 @@ static void build_wars(JsonBuilder& json, void* ruler) {
                 // never resolve (no occupation → real score never crosses threshold).
                 // Attacker-relative advantage (positive = attacker ahead); bs/ts
                 // are computed attacker-minus-defender (see bridge.h). Used for
-                // the clamped fallback and favored_side.
-                int attacker_advantage = static_cast<int>(bs) + ts;
+                // the clamped fallback.
+                int war_score = war_score_estimate(static_cast<int>(bs), ts);   // the total told; favored_side is its sign
 
                 uint32_t this_war_id = safe_read<uint32_t>(war_ptr + ck3::war_obj::WAR_ID);
                 WarScoreBreakdown wbd{};
                 WarScoreRejectReason wrej = WarScoreRejectReason::None;
                 if (query_war_score_breakdown_fresh(this_war_id, &wbd, &wrej)) {
-                    json.key("war_score"); json.value_int(wbd.total);
+                    war_score = wbd.total;
+                    json.key("war_score"); json.value_int(war_score);
                     json.key("war_score_source"); json.value_string("computed", 8);
                     json.key("score_breakdown"); json.begin_object();
                     json.key("imprisonment"); json.value_int(war_score_imprisonment_net(wbd));
@@ -1291,10 +1267,7 @@ static void build_wars(JsonBuilder& json, void* ruler) {
                     // live battle+ticking estimate instead of a misleading 0.
                     WarScoreBreakdown stale_probe{};
                     bool had_stale = query_war_score_breakdown(this_war_id, &stale_probe);
-                    int fallback = attacker_advantage;
-                    if (fallback > 100) fallback = 100;
-                    if (fallback < -100) fallback = -100;
-                    json.key("war_score"); json.value_int(fallback);
+                    json.key("war_score"); json.value_int(war_score);
                     if (had_stale) {
                         json.key("war_score_source"); json.value_string("computed_stale", 14);
                         const char* rn = war_score_reject_name(wrej);
@@ -1305,10 +1278,8 @@ static void build_wars(JsonBuilder& json, void* ruler) {
                     }
                 }
 
-                // Who is winning, and which side the scope ruler is on (TASK C).
-                const char* favored_side = (attacker_advantage > 0) ? "attacker"
-                                         : (attacker_advantage < 0) ? "defender" : "even";
-                json.key("favored_side"); json.value_string(favored_side);
+                // Who is winning by the total above, and which side the scope ruler is on (TASK C).
+                json.key("favored_side"); json.value_string(war_favored_side(war_score));
 
                 json.key("my_side"); json.value_string(war_side::name(scope_side, my_id));
 
@@ -1324,122 +1295,17 @@ static void build_wars(JsonBuilder& json, void* ruler) {
 // Truces
 // =============================================================================
 
-static void build_truces(JsonBuilder& json, void* ruler) {
-    uintptr_t r = reinterpret_cast<uintptr_t>(ruler);
-    uint32_t my_id = read<uint32_t>(r + ck3::character::ID);
+static void build_truces(JsonBuilder& json, void* /*ruler*/) {
     json.key("truces");
     json.begin_array();
 
-    // truce list via diplomatic_data sub-struct at char+0x1c0
-    // Each entry is a CTruceContainer* with two slots (one per participant).
-    // We find which slot belongs to our character and read the OTHER party's ID.
-    uintptr_t diplo = read<uintptr_t>(r + ck3::character::DIPLOMATIC_DATA);
-    if (diplo) {
-        uintptr_t truce_arr = read<uintptr_t>(diplo + ck3::diplomatic_data::TRUCE_LIST_PTR);
-        int32_t truce_count = read<int32_t>(diplo + ck3::diplomatic_data::TRUCE_LIST_COUNT);
-
-        if (truce_arr && truce_count > 0 && truce_count <= 200) {
-            for (int32_t i = 0; i < truce_count; i++) {
-                uintptr_t tc = read<uintptr_t>(truce_arr + i * 8);
-                if (!tc) continue;
-
-                uint32_t cid1 = read<uint32_t>(tc + ck3::truce_container::CHAR_ID_1);
-                uint32_t cid2 = read<uint32_t>(tc + ck3::truce_container::CHAR_ID_2);
-
-                // Determine which slot is ours and which is the other party
-                uint32_t target_id;
-                size_t my_slot_expiry;
-                size_t my_slot_reason;
-                if (cid1 == my_id) {
-                    target_id = cid2;
-                    my_slot_expiry = ck3::truce_container::SLOT1_EXPIRY;
-                    my_slot_reason = ck3::truce_container::SLOT1_REASON_ENUM;
-                } else if (cid2 == my_id) {
-                    target_id = cid1;
-                    my_slot_expiry = ck3::truce_container::SLOT2_EXPIRY;
-                    my_slot_reason = ck3::truce_container::SLOT2_REASON_ENUM;
-                } else {
-                    continue; // Container doesn't involve us (shouldn't happen)
-                }
-
-                int32_t expiry = read<int32_t>(tc + my_slot_expiry);
-                int32_t reason = read<int32_t>(tc + my_slot_reason);
-
-                // reason==3 means invalid/expired — skip
-                if (reason == 3) continue;
-
-                json.begin_object();
-                json.key("target_id"); json.value_int(target_id);
-                json.key("end_date"); json.value_int(expiry);
-                // 0=attacker, 1=defender, 2=white_peace
-                const char* reason_str = (reason == 0) ? "attacker" :
-                                         (reason == 1) ? "defender" :
-                                         (reason == 2) ? "white_peace" : "unknown";
-                json.key("reason"); json.value_string(reason_str);
-                json.end_object();
-            }
-        }
-    }
-
+    // Not read here: a truce is a slot of the pair's relation (truce_read.h, query_relations).
     json.end_array();
 }
 
 // =============================================================================
 // Council
 // =============================================================================
-
-// Helper: find the council_type_obj by probing pointers on the council instance.
-// Validates by checking RULER_CHAR_ID at +0x3A0 matches and COUNCILLOR_COUNT is sane.
-static uintptr_t obs_find_council_type_obj(uintptr_t council_instance, uint32_t ruler_id) {
-    if (!safe_ptr(council_instance)) return 0;
-
-    // Check if the instance itself IS the council_type_obj
-    {
-        uint32_t ruler_at = safe_read<uint32_t>(council_instance + ck3::council_type_obj::RULER_CHAR_ID);
-        int32_t count_at = safe_read<int32_t>(council_instance + ck3::council_type_obj::COUNCILLOR_COUNT);
-        if ((ruler_at & 0xFFFFFF) == ruler_id && count_at >= 0 && count_at <= 20) {
-            return council_instance;
-        }
-    }
-
-    // Probe pointer fields for a council_type_obj pointer
-    static const size_t probe_offsets[] = { 0x00, 0x08, 0x10, 0x18, 0x20, 0x28, 0x30 };
-    for (size_t off : probe_offsets) {
-        uintptr_t candidate = safe_read<uintptr_t>(council_instance + off);
-        if (!safe_ptr(candidate) || candidate == council_instance) continue;
-        uint32_t ruler_at = safe_read<uint32_t>(candidate + ck3::council_type_obj::RULER_CHAR_ID);
-        int32_t count_at = safe_read<int32_t>(candidate + ck3::council_type_obj::COUNCILLOR_COUNT);
-        if ((ruler_at & 0xFFFFFF) == ruler_id && count_at >= 0 && count_at <= 20) {
-            return candidate;
-        }
-    }
-
-    return 0;
-}
-
-// Helper: scan COUNCIL_TYPE_DB for an entry whose RULER_CHAR_ID (+0x3A0) matches ruler_id.
-// Bypasses the broken instance+0x04 path (which returns 0xFFFFFFFF = lazy init).
-static uintptr_t scan_council_type_db_for_ruler(uint32_t ruler_id) {
-    uintptr_t db = read_offset<uintptr_t>(ck3::globals::COUNCIL_TYPE_DB);
-    if (!db) return 0;
-    uintptr_t table = safe_read<uintptr_t>(db + ck3::hash_map::TABLE_PTR);
-    if (!safe_ptr(table)) return 0;
-    uint32_t capacity = safe_read<uint32_t>(db + ck3::hash_map::CAPACITY);
-    if (capacity == 0 || capacity > 100000) return 0;
-
-    for (uint32_t i = 0; i < capacity; i++) {
-        uintptr_t entry = safe_read<uintptr_t>(table + ck3::hash_map::ENTRY_HEADER_SIZE
-                                               + static_cast<uintptr_t>(i) * ck3::hash_map::ENTRY_STRIDE);
-        if (!safe_ptr(entry)) continue;
-        uint32_t entry_ruler = safe_read<uint32_t>(entry + ck3::council_type_obj::RULER_CHAR_ID);
-        if ((entry_ruler & 0xFFFFFF) != ruler_id) continue;
-        int32_t count = safe_read<int32_t>(entry + ck3::council_type_obj::COUNCILLOR_COUNT);
-        if (count >= 0 && count <= 20) {
-            return entry;
-        }
-    }
-    return 0;
-}
 
 // Helper: emit a single councillor entry into the JsonBuilder. Returns true if emitted.
 static bool obs_emit_councillor(JsonBuilder& json, uint32_t char_id, const char* position_name) {
@@ -1478,133 +1344,14 @@ static void build_council(JsonBuilder& json, void* ruler) {
 
     int emitted = 0;
     uintptr_t r_addr = reinterpret_cast<uintptr_t>(ruler);
-    uint32_t ruler_id = safe_read<uint32_t>(r_addr + ck3::character::ID) & 0xFFFFFF;
 
     // =========================================================================
-    // PRIMARY PATH (v3): Find council_type_obj, read COUNCILLOR_IDS directly
-    // =========================================================================
-    uintptr_t council_type_obj_addr = 0;
-
-    // Step 1: Get council instance via function call
-    uintptr_t ci = 0;
-    if (g_get_council_instance) {
-        void* instance = g_get_council_instance(ruler);
-        ci = reinterpret_cast<uintptr_t>(instance);
-    }
-
-    // Step 1b: If function returned null, try direct memory read from alive_data+0x4E8
-    // CONFIRMED via Ghidra: GetCouncilInstance uses *(char+0x1A8)+0x4E8, NOT char+0x1B8.
-    if (!safe_ptr(ci)) {
-        uintptr_t alive_data = safe_read<uintptr_t>(r_addr + ck3::character::REALM_DATA);
-        if (safe_ptr(alive_data)) {
-            ci = safe_read<uintptr_t>(alive_data + ck3::core_data::COUNCIL_INSTANCE_PTR);
-        }
-    }
-
-    // Step 2: Find the council_type_obj from the council instance
-    if (safe_ptr(ci)) {
-        // First try: DB lookup
-        uint32_t council_type_id = safe_read<uint32_t>(ci + 0x04);
-        if (council_type_id != 0 && council_type_id != 0xFFFFFFFF) {
-            uintptr_t db_result = ad_db_lookup(ck3::globals::COUNCIL_TYPE_DB, council_type_id);
-            if (safe_ptr(db_result)) {
-                uint32_t db_ruler = safe_read<uint32_t>(db_result + ck3::council_type_obj::RULER_CHAR_ID);
-                int32_t db_count = safe_read<int32_t>(db_result + ck3::council_type_obj::COUNCILLOR_COUNT);
-                if ((db_ruler & 0xFFFFFF) == ruler_id && db_count >= 0 && db_count <= 20) {
-                    council_type_obj_addr = db_result;
-                }
-            }
-        }
-
-        // Second try: probe instance for council_type_obj pointer
-        if (!safe_ptr(council_type_obj_addr)) {
-            council_type_obj_addr = obs_find_council_type_obj(ci, ruler_id);
-        }
-    }
-
-    // DB SCAN: If instance+0x04 was invalid (0xFFFFFFFF) and probe failed,
-    // scan COUNCIL_TYPE_DB for an entry whose RULER_CHAR_ID matches our ruler.
-    // This bypasses the broken instance->type_id->DB lookup entirely.
-    if (!safe_ptr(council_type_obj_addr)) {
-        council_type_obj_addr = scan_council_type_db_for_ruler(ruler_id);
-    }
-
-    // Step 3: Read councillors from council_type_obj
-    if (safe_ptr(council_type_obj_addr)) {
-        // 3a: Try position tracker for names + char IDs
-        uintptr_t tracker = safe_read<uintptr_t>(council_type_obj_addr + ck3::council_type_obj::POSITION_TRACKER);
-        if (safe_ptr(tracker)) {
-            uintptr_t assign_arr = safe_read<uintptr_t>(tracker + ck3::pos_tracker::ASSIGN_ARRAY);
-            int32_t assign_count = safe_read<int32_t>(tracker + ck3::pos_tracker::ASSIGN_COUNT);
-            if (safe_ptr(assign_arr) && assign_count > 0 && assign_count <= 20) {
-                for (int32_t i = 0; i < assign_count; i++) {
-                    uint32_t assign_id = safe_read<uint32_t>(assign_arr + i * sizeof(uint32_t));
-                    if (assign_id == 0 || assign_id == 0xFFFFFFFF) continue;
-                    uintptr_t ae = ad_db_lookup(ck3::globals::COUNCIL_POSITION_DB, assign_id);
-                    if (!ae) continue;
-                    uint32_t cid_raw = safe_read<uint32_t>(ae + ck3::council_assign::ASSIGNED_CHAR_ID);
-                    if (cid_raw == 0 || cid_raw == 0xFFFFFFFF) continue;
-
-                    std::string pname = "unknown";
-                    uintptr_t intermediate = safe_read<uintptr_t>(ae + ck3::council_assign::INTERMEDIATE_PTR);
-                    if (safe_ptr(intermediate)) {
-                        uintptr_t pto = safe_read<uintptr_t>(intermediate + 0x30);
-                        if (safe_ptr(pto)) {
-                            std::string raw = ad_read_std_string(pto + ck3::council_pos_type::NAME_KEY);
-                            if (!raw.empty()) pname = raw;
-                        }
-                    }
-                    if (obs_emit_councillor(json, cid_raw & 0xFFFFFF, pname.c_str()))
-                        emitted++;
-                }
-            }
-        }
-
-        // 3b: Fall back to COUNCILLOR_IDS direct array if position tracker yielded nothing
-        if (emitted == 0) {
-            uintptr_t cid_arr = safe_read<uintptr_t>(council_type_obj_addr + ck3::council_type_obj::COUNCILLOR_IDS);
-            int32_t cid_count = safe_read<int32_t>(council_type_obj_addr + ck3::council_type_obj::COUNCILLOR_COUNT);
-            if (safe_ptr(cid_arr) && cid_count > 0 && cid_count <= 20) {
-                for (int32_t i = 0; i < cid_count; i++) {
-                    uint32_t cid_raw = safe_read<uint32_t>(cid_arr + i * sizeof(uint32_t));
-                    if (cid_raw == 0 || cid_raw == 0xFFFFFFFF) continue;
-                    if (obs_emit_councillor(json, cid_raw & 0xFFFFFF, "unknown"))
-                        emitted++;
-                }
-            }
-        }
-    }
-
-    // =========================================================================
-    // SECONDARY: GET_COUNCIL_CONFIG sorted array (config+0x40/+0x4C)
+    // GET_COUNCIL_CONFIG sorted array (config+0x40/+0x4C)
     // =========================================================================
     if (emitted == 0 && g_get_council_config) {
         void* config = g_get_council_config(ruler);
         if (config) {
             uintptr_t cfg = reinterpret_cast<uintptr_t>(config);
-            uintptr_t id_arr = safe_read<uintptr_t>(cfg + ck3::council_member::COUNCILLOR_ARRAY);
-            int32_t count = safe_read<int32_t>(cfg + ck3::council_member::COUNCILLOR_COUNT);
-            if (safe_ptr(id_arr) && count > 0 && count <= 20) {
-                for (int32_t i = 0; i < count; i++) {
-                    uint32_t cid_raw = safe_read<uint32_t>(id_arr + i * sizeof(uint32_t));
-                    if (cid_raw == 0 || cid_raw == 0xFFFFFFFF) continue;
-                    if (obs_emit_councillor(json, cid_raw & 0xFFFFFF, "unknown"))
-                        emitted++;
-                }
-            }
-        }
-    }
-
-    // =========================================================================
-    // TERTIARY: Direct alive_data+0x4F0 read (GetCouncilConfig path)
-    // CONFIRMED via Ghidra: GetCouncilConfig returns *(char+0x1A8)+0x4F0
-    // (alive_data, NOT landed_data at char+0x1B8). Previous "fix" to use 0x1B8
-    // was WRONG — reverted to correct 0x1A8.
-    // =========================================================================
-    if (emitted == 0) {
-        uintptr_t alive_data = safe_read<uintptr_t>(r_addr + ck3::character::REALM_DATA);
-        if (safe_ptr(alive_data)) {
-            uintptr_t cfg = alive_data + ck3::core_data::COUNCIL_OWNER_INLINE;
             uintptr_t id_arr = safe_read<uintptr_t>(cfg + ck3::council_member::COUNCILLOR_ARRAY);
             int32_t count = safe_read<int32_t>(cfg + ck3::council_member::COUNCILLOR_COUNT);
             if (safe_ptr(id_arr) && count > 0 && count <= 20) {
@@ -1732,8 +1479,8 @@ static void build_schemes(JsonBuilder& json, void* ruler) {
         int32_t max_progress = read<int32_t>(scheme_ptr + ck3::active_scheme::MAX_PROGRESS);
         json.key("max_progress"); json.value_int(max_progress);
 
-        // Frozen flag (at +0x108)
-        uint8_t is_frozen = read<uint8_t>(scheme_ptr + ck3::active_scheme::IS_FROZEN);
+        // Frozen (the freeze record's own flag, as scheme_emit_state reads it)
+        uint8_t is_frozen = read<uint8_t>(scheme_ptr + ck3::active_scheme::FREEZE_ACTIVE);
         json.key("is_frozen"); json.value_bool(is_frozen != 0);
 
         // The number of agent slots: named agent_slots, as inspect names it (there

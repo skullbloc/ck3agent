@@ -27,6 +27,21 @@ GOTTFRIED, HENRY = 11030, 6878
 RW_SHIFT = 0x1000
 FACTION_CTORS = {"JOIN_FACTION_CMD_VTABLE": 0x5e99440, "CREATE_FACTION_CMD_VTABLE": 0x5e99b80}
 
+#: these offsets are the 1.18.3.1 binary's; beside another version's files there is another binary
+BINARY_MD5 = "09ba163bbff47f2eb8a69692536307e6"
+
+
+def _the_binary() -> bytes:
+    """The bytes of the 1.18.3.1 binary, or a skip."""
+    import hashlib
+    if not BINARY.is_file():
+        pytest.skip("no binary: the game binary is not installed here")
+    data = BINARY.read_bytes()
+    got = hashlib.md5(data).hexdigest()
+    if got != BINARY_MD5:
+        pytest.skip(f"another build: {got}")
+    return data
+
 
 def _first_lea(data: bytes, va: int) -> int:
     code = data[va:va + 0x40]
@@ -36,9 +51,7 @@ def _first_lea(data: bytes, va: int) -> int:
 
 def test_1_the_faction_vtables_are_what_the_constructors_store_at_cmd_0():
     h = (ROOT / "re" / "offsets" / "ck3_offsets.h").read_text()
-    if not BINARY.is_file():
-        pytest.skip("the game binary is not installed here")
-    data = BINARY.read_bytes()
+    data = _the_binary()
     for name, va in FACTION_CTORS.items():
         m = re.search(rf"constexpr uintptr_t {name}\s*=\s*(0x[0-9a-fA-F]+);", h)
         assert m and int(m.group(1), 16) == _first_lea(data, va), name
@@ -55,9 +68,7 @@ def test_1_the_faction_vtables_are_what_the_constructors_store_at_cmd_0():
 def test_1_CONTROL_the_decoder_reads_the_leave_ctor_as_the_leave_vtable():
     """CLeaveFactionCommand's ctor (FUN_05f996e0, image) stores the vtable re_factions.md section 2 read (image
     0x0bc17b50): the same decoder, a class the veto does not take (the AI's leave is never dropped)."""
-    if not BINARY.is_file():
-        pytest.skip("the game binary is not installed here")
-    assert _first_lea(BINARY.read_bytes(), 0x5e996e0) == 0x0bc17b50 - 0x100000
+    assert _first_lea(_the_binary(), 0x5e996e0) == 0x0bc17b50 - 0x100000
 
 
 def test_2_faction_is_a_kind_and_not_in_the_spending_preset():

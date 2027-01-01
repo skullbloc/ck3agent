@@ -6,6 +6,7 @@ the first is claimed as the primary and every further one is an ADDED claim
 `session(action="add")`: one more ruler, the primary kept, an older bridge that
 ignores `add` (and therefore SWITCHES) reported as such rather than as a bind.
 """
+import os
 import asyncio
 import json
 import sys
@@ -16,6 +17,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import mcp_server  # noqa: E402
 import redesign  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _campaign_mode(monkeypatch):
+    """These rows grade control/add mechanics on arbitrary characters: the setting for
+    several rulers is on. Without it: test_player_parity."""
+    monkeypatch.setenv("CK3_CAMPAIGN_MULTI_REALM", "1")
 
 
 class _Client:
@@ -106,7 +114,7 @@ def test_the_prebind_is_written_into_the_session_record(monkeypatch, tmp_path):
     assert got["prebind"] == [{"character_id": 13902, "ok": True, "reason": None, "bound_at": none},
                               {"character_id": 12145, "ok": True, "reason": None, "bound_at": none}]
     assert got["prebind_wait"] == {"waited_s": 0.0, "polls": 0, "game_active": None}
-    assert (rec.stat().st_mode & 0o777) == 0o600
+    assert os.name == "nt" or (rec.stat().st_mode & 0o777) == 0o600
 
 
 # ── session(action="add") ────────────────────────────────────────────────────

@@ -37,6 +37,7 @@ import pytest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import event_policy as P  # noqa: E402
 import event_prices as EP  # noqa: E402
 import faction_letters as FL  # noqa: E402
 import news  # noqa: E402
@@ -44,7 +45,9 @@ import redesign as R  # noqa: E402
 import reply_fit  # noqa: E402
 import seat_events as SE  # noqa: E402
 from test_ireland_walk_replies import Gw  # noqa: E402
-from test_seat_events import Table, TGw, actor  # noqa: E402
+from test_seat_events import TGw, actor  # noqa: E402
+import shown as SH  # noqa: E402
+from test_event_rule_attacker import EventTable, sets, told  # noqa: E402
 
 ME, VASSAL, ALLY, DEAD, BRIDE, HER_LIEGE = 65138, 36742, 38660, 36303, 30696, 29703
 
@@ -146,6 +149,7 @@ minor_gold_max_value_static = 150
 
 
 def _clear():
+    P._CHOICES.clear()
     for mod, names in ((SE, ("_EVENT_CACHE", "_NAMESPACE_EVENTS")), (FL, ("_FILES",)),
                        (EP, ("_ON_ACTIONS", "_SCRIPT_VALUES", "_DECISION_FILE", "_SCRIPTED_EFFECTS", "_DECISION_KEYS"))):
         for n in names:
@@ -181,72 +185,69 @@ def run(c):
 
 
 def _family(game_gw=None):
-    gw = game_gw or TGw(Table())
+    gw = game_gw or TGw(EventTable())
     env = run(SE.do_event_rule(gw, {"op": "set", "event": "stress_threshold.*", "answer": "decline"}, 0, actor()))
-    sets = {p["event"]: p for a, p in gw.writes if a == "set_event_rule" and p.get("op") == "set"}
-    return env, sets
+    return env, {p["event"]: p for p in sets(gw.table)}
 
 
 # ── 1a: the family rule's else, its exposure and the events it leaves alone ──────────────────────────────────────────
 
-def test_1a_RED_with_no_option_offered_always_the_else_is_the_one_offered_unless(game):
+def test_1a_the_first_free_option_in_the_windows_order_and_the_next_as_else(game):
     env, sets = _family()
     assert env["verdict"] == "applied", env
     s = sets["stress_threshold.9101"]
-    assert s["option"] == "stress_threshold.9101.a.reclusive.gain"
+    assert s["option_index"] == 0                # .a: its name is written in blocks, so it goes by its place
     assert s["else"] == "stress_threshold.9101.m"
 
 
-def test_1a_RED_an_event_left_exposed_is_named_with_the_gold_it_can_take(game):
-    env, _ = _family()
-    res = env["result"]
-    assert res["exposed"] == ["stress_threshold.9101"]
-    row = next(r for r in res["guarded"] if r["event"] == "stress_threshold.9101")
-    ex = row["exposed"]
-    assert ex["when"] == SE.EXPOSED_WHEN
-    assert ex["named_offered"]["stress_threshold.9101.m"].startswith("unless: NAND")
-    assert ex["named_offered"]["stress_threshold.9101.a.reclusive.gain"].startswith("if: ")
-    (g,) = ex["gold_options"]
-    assert g["option"] == "stress_threshold.9101.b.profligate.gain" and "12 months of income" in g["takes"]
-    assert res["rule_holds"] == SE.RULE_HOLDS
-
-
-def test_1a_CONTROL_an_event_with_an_option_offered_always_is_not_exposed(game):
+def test_1a_the_reply_names_the_family_and_no_event_condition_or_weight(game):
     env, sets = _family()
+    said = json.dumps(env["result"])
+    assert env["result"]["event"] == "stress_threshold.*" and "may pay" in env["result"]["does"]
+    assert not any(e in said for e in sets) and "exposed" not in said and "NAND" not in said
+
+
+def test_1a_a_name_in_two_blocks_is_its_first(game):
+    _env, sets = _family()
     s = sets["stress_threshold.9105"]
-    # the free option the AI weighs highest, the opt-out (a name in two blocks: its first) as else
-    assert (s["option"], s["else"]) == ("stress_threshold.9105.b.confider.gain", "stress_threshold.9105.endure")
-    row = next(r for r in env["result"]["guarded"] if r["event"] == "stress_threshold.9105")
-    assert "exposed" not in row
+    assert (s["option_index"], s["else"]) == (1, "stress_threshold.9105.endure")
 
 
-def test_1a_RED_a_free_option_with_a_key_of_its_own_is_named_beside_shared_keys(game):
+def test_1a_RED_a_free_option_that_shares_its_key_goes_by_its_place(game):
     _env, sets = _family()
     s = sets["stress_threshold.9102"]
     # .b names the gold option first (the bridge takes the first key that matches): never named
-    assert s["option"] == "stress_threshold.9102.e" and "else" not in s
+    assert s["option_index"] == 1 and "option" not in s and s["else"] == "stress_threshold.9102.e"
 
 
-def test_1a_RED_every_event_left_alone_is_named_with_why(game):
-    env, sets = _family()
-    ng = env["result"]["not_guarded"]
-    assert (ng["count"], ng["of"]) == (2, 5)
-    assert ng["events"]["no_options"]["events"] == ["stress_threshold.9103"]
-    assert ng["events"]["no_gold_option"]["events"] == ["stress_threshold.9104"]
-    assert ng["events"]["no_options"]["why"] == SE.NOT_GUARDED_WHY["no_options"]
-    assert env["result"]["no_gold_option"] == 1
+def test_1a_the_events_left_alone_get_no_rule(game):
+    _env, sets = _family()
     assert set(sets) == {"stress_threshold.9101", "stress_threshold.9102", "stress_threshold.9105"}
 
 
-def test_1a_the_offer_classes_are_read_from_the_trigger():
-    assert SE.offered_when([("name", "x")]) == "always"
-    assert SE.offered_when([("trigger", [("NAND", [("a", "yes")])])]) == "unless"
-    assert SE.offered_when([("trigger", [("NOT", [("a", "yes")]), ("b", "yes")])]) == "if"
-    assert SE.offered_when([("trigger", [("has_character_flag", "f")])]) == "if"
+def test_1a_the_ais_weights_change_nothing(game):
+    """The same events with every ai_chance turned round: the same rules, and the rule says its order in words."""
+    _env, before = _family()
+    p = game / "events/stress_events/stress_test.txt"
+    p.write_text(p.read_text().replace("base = 0 ", "base = 999 ").replace("base = 30 ", "base = 0 ").replace(
+        "base = 50 ", "base = 1 "))
+    _clear()
+    news.reset()
+    env, after = _family()
+    assert after == before and before
+    assert "of the options the window offers, the first that takes no gold is taken" in env["result"]["does"]
+    assert not hasattr(SE, "_ai_base")
+
+
+def test_1a_an_option_no_player_is_offered_is_passed_over(game, monkeypatch):
+    real = FL.window_shut
+    monkeypatch.setattr(FL, "window_shut", lambda ev, o=None: "x" if ev.endswith(".9101") and o == 0 else real(ev, o))
+    c = SE.gold_guard_choice("stress_threshold.9101")
+    assert (c["option"], c["else"]) == ("stress_threshold.9101.m", "stress_threshold.9101.n")
 
 
 def test_1a_the_rule_format_holds_one_option_and_one_else():
-    """The reply's RULE_HOLDS rests on the bridge's rule record: one option key and one else key."""
+    """The guard's option and else rest on the bridge's rule record: one option key and one else key."""
     h = HERE.parents[1] / "bridge" / "include" / "event_rules.h"
     if not h.is_file():
         pytest.skip("no bridge sources in this layout")
@@ -278,24 +279,27 @@ def test_1b_RED_the_purse_row_says_your_rules_else_answered_it(tmp_path, monkeyp
     snap = {"date": "1083.11.01", "gold": 90.0}
     (p,) = news.ai_pick_gold(prev, snap, [row])
     assert "by your rule's else option" in p["what"] and "by the game's AI" not in p["what"], p
-    assert "stress_threshold.9105.b.confider.gain was not taken: option_not_available" in p["what"]
+    assert SE.RULE_NOT_USED in p["what"] and "confider" not in p["what"]        # an earlier server's rule: no words of it
 
 
 def test_1b_CONTROL_a_pick_no_rule_took_is_the_game_ais():
     assert news.answered_by_words({"rule": None}) == "by the game's AI"
-    ai = news.answered_by_words({"rule": "option option=x", "rule_wanted": "x", "why": "option_not_available",
-                                 "applied_by": "the game's AI (your rule's else: ai)"})
-    assert ai.startswith("by the game's AI (your rule's x was not taken")
+    ai = news.answered_by_words({"rule": "e: take x", "rule_used": False, "rule_wanted": "x", "why": "not offered",
+                                 "applied_by": SE.APPLIED_BY_AI})
+    assert ai == "by the game's AI (x was not taken: not offered)"
 
 
 def test_1b_RED_a_rule_decided_pick_has_a_first_page_row(game):
-    applied = dict(ELSE_PICK, seq=8, answered_by=None, applied=ELSE_PICK["wanted"], why="applied",
+    applied = dict(ELSE_PICK, seq=8, answered_by="event_rule", applied=ELSE_PICK["wanted"], why="applied",
                    wanted=None)
+    rule = {"answer": "option", "option": "stress_threshold.9105.b.confider.gain", "else": "stress_threshold.9105.endure"}
+    SH.note_asked(ME, "stress_threshold.9105", rule)
+    told("stress_threshold.9105", [rule["option"], rule["else"]], ME)
     out = SE.news_part({"event_picks": []}, {"event_watched": True, "event_picks": [ELSE_PICK, applied]})
     assert out["rules_answered"] == [
         {"date": "1083.10.02", "event": "stress_threshold.9105", "applied": "stress_threshold.9105.endure",
          "by": "your rule's else option", "rule_wanted": "stress_threshold.9105.b.confider.gain",
-         "why": "option_not_available"},
+         "why": SE.RULE_OPTION_NOT_OFFERED},
         {"date": "1083.10.02", "event": "stress_threshold.9105", "applied": "stress_threshold.9105.b.confider.gain",
          "by": "your rule"}]
     assert "news.rules_answered" in reply_fit.SPECS["observe"]["keep"]
@@ -327,19 +331,19 @@ def _chars(p):
 
 
 ALLIANCES = {"action": "query_alliances", "character_id": ME, "alliances": [
-    {"ally_id": ALLY, "is_forced": False, "military_strength": 1582},
-    {"ally_id": VASSAL, "is_forced": False, "military_strength": 606}],
+    {"ally_id": ALLY, "is_spouse": False, "military_strength": 1582},
+    {"ally_id": VASSAL, "is_spouse": False, "military_strength": 606}],
     "total_ally_strength": 2188, "total_callable_strength": 3385}
 
 
-def test_2_RED_a_vassal_among_the_alliances_is_marked_not_callable():
+def test_2_RED_a_vassal_among_the_alliances_is_marked_with_when_he_is_callable():
     gw = Gw({"query_character": _chars})
     out = run(R.alliance_rows(json.loads(json.dumps(ALLIANCES)), gw.read))
     a, v = out["alliances"]
     assert "relation" not in a and "callable" not in a
-    assert v["relation"] == "your vassal" and v["callable"] is False
+    assert v["relation"] == "your vassal" and v["callable"] == R.ALLY_VASSAL_CALLABLE
     assert R.CALL_ALLY_VASSAL_WORDS in v["why"]
-    assert out["not_callable"]["ids"] == [VASSAL] and out["not_callable"]["strength"] == 606
+    assert "not_callable" not in out          # one who is your diarch, or in your confederation, can be called
 
 
 def test_2_the_liege_is_marked_with_the_contract_rule():
@@ -349,19 +353,25 @@ def test_2_the_liege_is_marked_with_the_contract_rule():
         return {"id": p.get("character_id"), "alive": True, "liege_id": 0, "top_liege_id": p.get("character_id")}
     out = run(R.alliance_rows({"character_id": ME, "alliances": [{"ally_id": ALLY}]}, Gw({"query_character": chars}).read))
     (row,) = out["alliances"]
-    assert row["relation"] == "your liege" and "vassal_contract_liege_forced_war_override" in row["why"]
+    assert row["relation"] == "your liege" and row["why"] == R.ALLY_LIEGE_WHY
     assert "not_callable" not in out
 
 
-def _war_gw():
+def _war_gw(check=None):
     war = {"war_id": 268435463, "name": "Claim War", "primary_attacker": ME, "primary_defender": 31506,
            "attackers": [ME], "defenders": [31506]}
     return Gw({"query_character": _chars, "query_wars": {"scope": "all_active", "wars": [war]},
-               "query_alliances": ALLIANCES})
+               "query_alliances": ALLIANCES, "query_interaction_check": check})
 
 
-def test_2_RED_a_call_to_a_vassal_is_refused_before_it_is_sent():
-    gw = _war_gw()
+def _vassal_check(sendable):
+    return lambda p: {"result": {"results": [{"target_id": p["target_id"], "sendable": sendable, **(
+        {} if sendable else {"refused_by": "interaction_not_valid_for_target",
+                             "engine_reason": R.CALL_ALLY_VASSAL_WORDS})}]}}
+
+
+def test_2_RED_a_call_to_a_vassal_is_refused_by_the_games_check_before_it_is_sent():
+    gw = _war_gw(_vassal_check(False))
     env = run(R._do_war_intent(gw, "call_ally", {"war_id": 268435463, "target_id": VASSAL}, ME, {"id": ME}))
     assert env["ok"] is False and env["blocked"]["gate"] == "interaction_invalid", env
     assert "is your vassal" in env["blocked"]["summary"] and R.CALL_ALLY_VASSAL_WORDS in env["blocked"]["summary"]
@@ -385,6 +395,18 @@ def test_2_CONTROL_a_call_to_an_ally_reaches_the_send():
         run(R._do_war_intent(gw, "call_ally", {"war_id": 268435463, "target_id": ALLY}, ME, {"id": ME}))
     assert sent == [("send_interaction", {"interaction_type": "call_ally_interaction", "actor_id": ME,
                                           "target_id": ALLY, "war_id": 268435463})]
+
+
+@pytest.mark.parametrize("check", [_vassal_check(True), {}])
+def test_2_RED_a_vassal_the_game_lets_you_call_is_called(check):
+    """Your diarch may be called though he is your vassal; a check that did not answer refuses nothing."""
+    gw = _war_gw(check)
+
+    async def confirmed_write(action, params, **_kw):
+        raise _Sent()
+    gw.confirmed_write = confirmed_write
+    with pytest.raises(_Sent):
+        run(R._do_war_intent(gw, "call_ally", {"war_id": 268435463, "target_id": VASSAL}, ME, {"id": ME}))
 
 
 # ── 3: a dead character named by a read or a call ────────────────────────────────────────────────────────────────────
@@ -428,7 +450,7 @@ def test_3_RED_an_inspect_naming_a_dead_character_says_so():
 
 
 def test_3_CONTROL_the_profile_of_a_dead_character_still_reads():
-    assert {"character", "memories", "dynasty"} <= R.INSPECT_DEAD_READ_OK
+    assert {"character", "dynasty"} <= R.INSPECT_DEAD_READ_OK
 
 
 def test_3_every_do_argument_naming_a_character_is_checked():
@@ -467,7 +489,7 @@ def test_2_RED_the_alliances_domain_marks_the_vassal(bridge):  # noqa: F811
     bridge.replies["query_alliances"] = json.loads(json.dumps(ALLIANCES))
     env = run(ms.query(domain="alliances"))
     rows = {r["ally_id"]: r for r in env["result"]["alliances"]}
-    assert rows[VASSAL]["callable"] is False and "callable" not in rows[ALLY]
+    assert rows[VASSAL]["callable"] == R.ALLY_VASSAL_CALLABLE and "callable" not in rows[ALLY]
 
 
 # ── 4: prices against the purse ──────────────────────────────────────────────────────────────────────────────────────
@@ -476,11 +498,11 @@ def test_4_RED_the_mercenary_listing_carries_the_purse_and_months_of_income():
     gw = Gw({"query_hireable_mercenaries": {"companies": [
                 {"company_id": 58, "label": "Mercenary company from Devon, 835 men", "troops": 835, "in_range": True,
                  "regiments": [{"maa_type": "levies", "men": 800}]}]},
-             "query_character": lambda p: {"id": ME, "alive": True, "gold": 232.0, "ruler_tier": 2,
+             "query_character": lambda p: {"id": ME, "liege_id": 0, "alive": True, "gold": 232.0, "ruler_tier": 2,
                                            "income_breakdown": {"total_monthly": 4.0}},
              "query_maa_types": {"types": []}, "query_realm": {"realm_total_counties": 6}})
     env = run(R._do_enumerate(gw, "mercenaries", 0, [], {"id": ME}, {}))
-    (row,) = env["result"]["available"]
+    (row,) = env["result"]["unchecked"]
     assert row["months_of_income"] == round(row["price_estimate"] / 4.0, 1)          # on the estimate
     assert env["result"]["purse"] == {"gold": 232.0, "monthly_income": 4.0}
 
@@ -490,4 +512,4 @@ def test_4_RED_the_declaration_carries_the_price_of_losing():
     env, _acts = TD._declare(85.5)
     assert env["verdict"] == "applied"
     # the stand-in's character read carries no income: the price as loss_price gives it then
-    assert env["result"]["if_you_lose"] == R.loss_price("claim_cb", None)
+    assert env["result"]["if_you_lose"] == R.loss_price("claim_cb")

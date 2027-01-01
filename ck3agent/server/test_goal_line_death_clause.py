@@ -72,12 +72,12 @@ def _t35(vows_answer=True):
             "price_basis": {"at_succession": {"price": 425.0, "rises": 100.0,
                                               "why": "your own ducal_conquest_perk discount dies with you"}},
             "at_death": {
-                "ruler": {"age": 52, "health": 3.37, "act_now": True, "dies_within_years": {"p25": 3.6}},
+                "ruler": {"age": 52, "health_in_words": "Fine", "act_now": True, "dies_within_years": {"p25": 3.6}},
                 "leaves_realm": [
                     {"to": 64594, "name": "Donnchad", "takes": "d_leinster"},
-                    {"to": 65888, "name": "Petair", "takes": "d_meath", "created_by_the_law": True,
+                    {"to": 65888, "name": "Petair", "takes": "d_meath",
                      "counties": {"in_your_realm": 2, "of": 2}, "county_keys": ["c_dublin", "c_athlone"]},
-                    {"to": 72033, "name": "Máel-Bresail", "takes": "d_ulster", "created_by_the_law": True,
+                    {"to": 72033, "name": "Máel-Bresail", "takes": "d_ulster",
                      "counties": {"in_your_realm": 3, "of": 3}, "county_keys": ["c_ulster", "c_oriel", "c_ailech"]}],
                 "levers": [
                     _lever("disinherit", 64594, False, "you cannot pay its price: Missing 55; Missing 50"),

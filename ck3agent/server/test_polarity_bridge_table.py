@@ -76,7 +76,9 @@ def _program() -> str:
     return (
         "#include <cstdio>\n#include <cstring>\n"
         "#include \"drain_write_verdict.h\"\n"
+        "#include \"reopened.h\"\n"
         "namespace bridge {\n"
+        "static inline bool acts_reopened() { return reopened::on(reopened::Act::Acts); }\n"
         "bool is_deferred_drain_action(const char*);\nbool is_bridge_internal_query(const char*);\n"
         "bool is_game_state_query(const char*);\nbool is_game_thread_action(const char*);\n"
         "bool is_game_thread_read(const char*);\nbool drain_records_write_verdict(const char*);\n"
@@ -175,7 +177,7 @@ def test_the_thread_classes_do_not_overlap(bridge_rows):
 
 
 #: The reads the bridge serves on the game thread.
-GAME_THREAD_READS = ("construction_check", "query_fabricate_targets", "query_create_title_cost")
+GAME_THREAD_READS = ("construction_check", "query_fabricate_targets", "query_create_title_cost", "query_maa_check")
 
 
 def test_the_game_thread_reads_are_reads(bridge_rows):
@@ -274,7 +276,8 @@ def _pipeline_program() -> str:
              "Polarity classify_polarity(const char*);\nbool action_routes_to_drain(const char*);\n")
     return (
         "#include <cstdio>\n#include <cstring>\n#include \"flush_scheduler.h\"\n"
-        "namespace bridge {\n" + decls + "\n".join(bodies) + "\n}  // namespace bridge\n"
+        "#include \"reopened.h\"\nnamespace bridge {\n"
+        "static inline bool acts_reopened() { return reopened::on(reopened::Act::Acts); }\n" + decls + "\n".join(bodies) + "\n}  // namespace bridge\n"
         "using namespace bridge;\n"
         "int main() {\n"
         "#define BRIDGE_ACTION(NAME, HANDLER) "

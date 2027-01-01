@@ -338,7 +338,7 @@ Result watchdog_disarm(bool* fired);
 // session's execute lock (a try-lock: skipped for that pass on contention) when
 // the session's execute-commands byte is 1, and returns the original's value
 // (the loop's continue bit). ONE implementation for Linux and Windows,
-// src/os/session_pass.cpp; libck3_bridge.so and version.dll both route through it.
+// src/os/session_pass.cpp; libck3_bridge.so and msacm32.dll both route through it.
 //
 // The layout is the caller's (the bridge core reads it from the offsets); the
 // layer knows no game address. `lock` names the primitive the GAME uses on

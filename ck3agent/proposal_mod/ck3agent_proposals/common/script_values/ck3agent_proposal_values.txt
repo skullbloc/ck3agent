@@ -20,5 +20,6 @@ ck3agent_proposal_lapse_call_to_war = 1
 ck3agent_proposal_lapse_peace = 2
 ck3agent_proposal_lapse_vassalage = 4
 
-# The hard lapse, in 10-day steps of the story's own counter (400 days).
-ck3agent_proposal_lapse_steps = 40
+# The hard lapse, in 10-day steps of the story's own counter: the 60 days
+# the game gives a player to answer (defines, CHARACTER_INTERACTION_EXPIRATION_DAYS).
+ck3agent_proposal_lapse_steps = 6

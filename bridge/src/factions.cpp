@@ -26,6 +26,8 @@
 // leader election draw from it), the watchdog and the sigsetjmp crash-net.
 
 #include "bridge.h"
+#include "asked_as_played.h"
+#include "win_anchor_refusal.h"   // rva_unmapped
 #include "init_order.h"
 #include "intent_queue.h"
 #include "ck3_offsets.h"
@@ -35,6 +37,7 @@
 #include "engine_text.h"
 #include "faction_war.h"
 #include "faction_demand.h"
+#include "faction_power.h"        // when a power threshold can be told
 #ifdef _WIN32
 #include "windows/ck3_offsets_win.h"   // CEvent's key (struct_layout::CEVENT_NAME_KEY)
 #endif
@@ -54,6 +57,7 @@ static_assert(bridge::faction_demand::kChildCount == ck3::event_sys::OPTION_NAME
               "faction_demand.h kChildCount must equal event_sys::OPTION_NAME_CHILD_COUNT");
 
 #include <atomic>
+#include <cinttypes>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -157,10 +161,9 @@ bool type_is_county(uintptr_t t) {
 }
 
 uintptr_t faction_by_id(uint32_t id) {
-    if (!id) return 0;
     uintptr_t f = ad_db_lookup(ck3::globals::FACTION_DB, id);
     if (!f || !is_mapped(f)) return 0;
-    if (f == g_base_addr + ck3::faction_write::NULL_FACTION_SENTINEL) return 0;
+    if (f == null_faction()) return 0;
     return f;
 }
 
@@ -201,7 +204,7 @@ double fp(int64_t v) { return static_cast<double>(v) / 100000.0; }
 // engine's threshold, the demand state (classify_faction_demand, the one
 // definition), and the war the faction declares if refused.
 void emit_demand_state(ResponseBuilder& r, uintptr_t f, uintptr_t type) {
-    int64_t thr = safe_read_offset<int64_t>(ck3::globals::FACTION_DISCONTENT_THRESHOLD);
+    int64_t thr = faction_discontent_threshold();
     r.key("discontent"); r.value_double(fp(safe_read<int64_t>(f + ck3::faction_v2::DISCONTENT)));
     r.key("discontent_threshold"); r.value_double(thr > 0 ? fp(thr) : 100.0);
     emit_faction_demand(r, classify_faction_demand(f));
@@ -287,8 +290,18 @@ void emit_verdict(ResponseBuilder& r, const char* key, int v, const std::string&
 // at +0xB0 and +0x74, each followed by 0x00010000 or 0xFFFFFFFF).
 int32_t faction_date(uintptr_t faction, size_t field) {
     int32_t v = safe_read<int32_t>(faction + field);
-    int32_t never = safe_read_offset<int32_t>(ck3::faction_globals::SENTINEL_DATE);
+    // where this build has no address for it, the game's own number for it (0001.01.01)
+    int32_t never = win_anchor::rva_unmapped(ck3::faction_globals::SENTINEL_DATE)
+                        ? 43808760 : safe_read_offset<int32_t>(ck3::faction_globals::SENTINEL_DATE);
     return (v <= 0 || v == never) ? 0 : v;
+}
+
+// Read from the game's define; where this build has no address for it, the number its file gives
+// (common/defines/00_defines.txt DISCONTENT_THRESHOLD = 100): a read that cannot be made would mark every faction
+// reply as unread.
+int64_t faction_discontent_threshold() {
+    if (win_anchor::rva_unmapped(ck3::globals::FACTION_DISCONTENT_THRESHOLD)) return 100 * 100000;
+    return safe_read_offset<int64_t>(ck3::globals::FACTION_DISCONTENT_THRESHOLD);
 }
 
 // The faction's war (declared in action_dispatch_internal.h; the one definition,
@@ -316,6 +329,19 @@ void emit_faction_war(ResponseBuilder& r, uintptr_t faction) {
     FactionWar w = faction_war(faction);
     r.key("at_war"); r.value_bool(w.at_war);
     if (w.at_war) { r.key("war_id"); r.value_uint(w.war_id); }
+}
+
+// Power and threshold (declared in action_dispatch_internal.h). Both committed by the same monthly tick
+// (FUN_05f8d3e0) and worked out once when the faction is made or loaded; the tick's scratch copies (+0x98, +0xA0) hold
+// 0 until the faction's first tick after a load, so they are not what a player sees.
+double emit_faction_power(ResponseBuilder& r, uintptr_t faction) {
+    const double power = fp(safe_read<int64_t>(faction + ck3::faction_v2::POWER_RATIO));
+    r.key("power_ratio"); r.value_double(power);
+    const int64_t threshold = safe_read<int64_t>(faction + ck3::faction_v2::POWER_THRESHOLD);
+    if (faction_power::threshold_readable(threshold, safe_read_had_fault())) {
+        r.key("power_threshold"); r.value_double(fp(threshold));
+    }
+    return power;
 }
 
 // The demand state (declared in action_dispatch_internal.h; the one definition).
@@ -626,12 +652,12 @@ bool execute_faction_intent(Intent* intent) {
                 if (mgr) f = goc(mgr, reinterpret_cast<void*>(type), actor, liege);
             })) { reject(intent, "faction_call_crashed", "", &r); return false; }
         uintptr_t fa = reinterpret_cast<uintptr_t>(f);
-        if (!fa || fa == g_base_addr + ck3::faction_write::NULL_FACTION_SENTINEL) {
+        if (!fa || fa == null_faction()) {
             reject(intent, "faction_returned_null_sentinel", "", &r); return false;
         }
         faction_id = safe_read<uint32_t>(fa + ck3::faction_v2::FACTION_ID) & 0xFFFFFF;
     } else if (op == "join" || op == "leave" || op == "press_demand") {
-        if (!faction_id) { reject(intent, "faction_id_required", "", &r); return false; }
+        if (intent->title_id < 0) { reject(intent, "faction_id_required", "", &r); return false; }   // 0 is a faction: the first of a world
         uintptr_t f = faction_by_id(faction_id);
         r.key("faction_id"); r.value_uint(faction_id);
         if (!f) { reject(intent, "faction_not_found", "", &r); return false; }
@@ -771,7 +797,7 @@ bool do_dispatch_faction_intent(const char* params_json, std::string* response_o
     if (!is_create && strcmp(op, "join") != 0 && strcmp(op, "leave") != 0 &&
         strcmp(op, "press_demand") != 0) { short_error("unknown_faction_action"); return false; }
     if (is_create && (!ftype || !ftype[0])) { short_error("faction_type_required"); return false; }
-    if (!is_create && faction_raw <= 0) { short_error("faction_id_required"); return false; }
+    if (!is_create && faction_raw < 0) { short_error("faction_id_required"); return false; }
 
     uint32_t actor_id = static_cast<uint32_t>(actor_raw) & 0xFFFFFF;
     if (reject_player_actor(actor_id, "faction_action", response_out)) return false;
@@ -781,13 +807,13 @@ bool do_dispatch_faction_intent(const char* params_json, std::string* response_o
 
     uint64_t tick = g_tick_id.load(std::memory_order_relaxed);
     char rid[64];
-    snprintf(rid, sizeof rid, "fac_%u_%lu_%u", actor_id, (unsigned long)tick, generate_rng() & 0xFFFF);
+    snprintf(rid, sizeof rid, "fac_%u_%" PRIu64 "_%u", actor_id, (uint64_t)tick, generate_rng() & 0xFFFF);
 
     Intent intent = {};
     intent.type = IntentType::FACTION;
     intent.actor_id = actor_id;
     intent.target_id = target_raw > 0 ? (static_cast<uint32_t>(target_raw) & 0xFFFFFF) : 0;
-    intent.title_id = faction_raw > 0 ? faction_raw : 0;   // the faction id rides in title_id
+    intent.title_id = faction_raw;   // the faction id rides in title_id
     intent.interaction_name = (ftype ? ftype : "");
     intent.console_command = op;
     intent.queued_tick = tick;
@@ -967,8 +993,7 @@ uint64_t demand_answer(uintptr_t ev, void* ctx, uint32_t flag, uint32_t root, ui
     const int choose = fd::choose(want, fd::classify(keys), keys, ai);
     if (choose < 0 || ai < 0) return picked;   // not a demand letter, or the AI picked none
     uintptr_t opt = *reinterpret_cast<volatile uintptr_t*>(arr + static_cast<uintptr_t>(choose) * 8);
-    auto available = reinterpret_cast<fn_option_available>(game_fn(ck3::event_sys::EVENT_OPTION_IS_AVAILABLE));
-    const bool usable = opt >= 0x10000 && available(reinterpret_cast<void*>(opt), ctx, flag) != 0;
+    const bool usable = event_option_available(opt, ctx, flag);
     FACLOG("demand answer: liege=%u choose=%d usable=%d ai=%lld\n", root, choose, usable ? 1 : 0,
            static_cast<long long>(ai));
     if (!usable) return picked;
@@ -1019,6 +1044,11 @@ uint64_t on_ai_pick_event_option(void* event, void* ctx, int32_t rng, uint32_t f
     // the standing demand answer itself when it holds no rule for this event.
     bool handled = false, had_rule = false, decided = false;
     uint64_t result = picked;
+    // Our answer, not his AI's: whether the option is his to take is asked as of a played ruler, and it is carried
+    // out so (asked_as_played.h Answer). The AI's own pick above is left as it was.
+    const uint32_t seat = answers_ready() ? seat_ruler(root) : 0;
+    played::PlayedScope as_played(seat ? seat : played::scope_state().actor);
+    played::BridgeCall call(seat ? played::Where::Answer : played::where_state());
     if (n_seats > 0) {
         uint64_t r = event_rules_on_pick(ev, ctx, flag, root, picked, n_demand > 0, &handled, &had_rule, &decided);
         if (handled) result = r;
@@ -1026,6 +1056,8 @@ uint64_t on_ai_pick_event_option(void* event, void* ctx, int32_t rng, uint32_t f
     if (!handled && n_demand > 0) result = demand_answer(ev, ctx, flag, root, picked, &decided);
     // had_rule is set only when the rule's option (or its else option) was applied;
     // a rule whose option the game did not offer leaves the AI's pick, recorded as the AI's
+    if (seat && (had_rule || decided) && (result & 0xFFFFFFFFull) != 0xFFFFFFFFull)
+        played::pending_answer() = {ev, c, static_cast<int>(result & 0xFFFFFFFFull), seat};
     record_demand(ev, root, picked, result, had_rule ? "event_rule" : decided ? "respond_demand" : "ai", n_demand > 0);
     return result;
 }
@@ -1036,9 +1068,9 @@ void init_faction_demand_hook() {
     uintptr_t target = game_fn(ck3::event_sys::AI_PICK_EVENT_OPTION);
     g_orig_ai_pick = install_hook(target, reinterpret_cast<void*>(on_ai_pick_event_option));
     if (g_orig_ai_pick)
-        ADLOG("faction_demand_hook: installed at 0x%lx (records the demand letters of controlled characters)\n", target);
+        ADLOG("faction_demand_hook: installed at 0x%" PRIxPTR " (records the demand letters of controlled characters)\n", target);
     else
-        ADLOG("faction_demand_hook: FAILED to install at 0x%lx (set_faction_demand_response refuses)\n", target);
+        ADLOG("faction_demand_hook: FAILED to install at 0x%" PRIxPTR " (set_faction_demand_response refuses)\n", target);
 }
 
 // Once per daily tick on the game thread: the controlled characters the hook records for.

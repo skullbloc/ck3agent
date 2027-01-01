@@ -31,6 +31,9 @@ int main() {
     ROW("3 same mother only", fi::siblings(fi::parent_id(1), fi::parent_id(77), fi::parent_id(2), fi::parent_id(77)));
     ROW("3 a slot's high byte is masked", fi::parent_id(0x05000000u | 28063u) == 28063);
     ROW("3 no parents read: never siblings", !fi::siblings(0, 0, 0, 0));
+    // 4 a parent is one of the two; "none" is nobody's parent
+    ROW("4 father or mother", fi::is_parent(7, 0, 7) && fi::is_parent(0, 7, 7) && !fi::is_parent(5, 6, 7));
+    ROW("4 none is no parent", !fi::is_parent(0, 0, 0));
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "PASSED", g_fail);
     return g_fail ? 1 : 0;
 }

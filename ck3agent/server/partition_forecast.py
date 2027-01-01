@@ -1,238 +1,367 @@
-"""Who takes land when a ruler under a partition law dies, by the game's own rule, and which
-neighbour may vassalize the realm. Pure functions over reads the server already makes; nothing
-here talks to the bridge. NOT RUN LIVE: no live game has yet produced the rows that would prove it.
+"""Who takes which title at the ruler's death, from the library's own split, and which neighbour may vassalize the
+realm. Pure functions over reads the server already makes; nothing here talks to the bridge.
 
-Why this exists (re/findings/re_succession_survival.md, finding P1). The bridge's succession
-simulation (do_query_succession_simulation, query_handlers.cpp) splits the realm among the first
-entries of the PRIMARY TITLE's line of succession. That line runs depth-first through the whole
-family: grandchildren, then brothers, cousins. The game divides partition land among the late
-ruler's ELIGIBLE CHILDREN only ("all titles held by the late ruler will be divided amongst their
-eligible children, with the player heir always being given the primary title",
-localization/english/succession_laws_l_english.yml:7, partition_base_desc). Recorded misses:
-one game read 1071.06-1082.01 named the granddaughter Duinsech 15819 as the breaker for eleven years;
-at Murchad's death his adult son Donnchad 37528 took Athlone and Leinster and left the realm.
-A test run named Murchad's BROTHER Enna 32805 as the breaker (a brother is never a
-partition heir of a ruler who has children).
+The split is query_succession_simulation's (bridge/include/partition_share.h: the game's sharing as read in the program). This module works out no share of its own: it takes each heir's titles from that
+reply, says which of them leave the realm, and says what the reply leaves open.
 
-The rule as this module states it (grades in the findings):
-  * the primary (player) heir is the game's own: the primary title's line, position 1;
-  * every other living child of the ruler who is eligible takes a share:
-      - not blocked by a trait with inheritance_blocker (common/traits/00_traits.txt:
-        devoted 8304, order_member 9907, bastard 10088, bastard_founder 10276,
-        disinherited 11094, gallivanter 11196, eunuch_1 6322, beardless_eunuch 6394);
-      - allowed by the gender law (male_preference: daughters only when no eligible son);
-  * a share of a count's land leaves the realm: a count cannot hold a count as vassal
-    (redesign.GRANT_LEAVES_REALM; recorded in 1079.09 and in 1082.01);
-  * a duke's or higher ruler's younger heirs get titles of the primary title's tier first
-    (partition_base_desc), and confederate partition CREATES free duchies of that tier
-    (create_primary_tier_titles, common/laws/00_succession_laws.txt:68 and the doc
-    common/laws/_laws.info:271-276): a younger son given a created duchy ranks with his
-    brother and leaves; one given only counties stays as a vassal.
-
-What it does not decide (said in the reply, never guessed): which titles each heir gets
-beyond the primary title, and whether a DEAD younger child's line takes a share.
+  * a title of the reply with `settled` true goes to the heir it names; `titles_created` are titles the law makes at
+    the death;
+  * a title in `not_settled` or `may_be_created` is open: listed with the plain reason, never given to an heir;
+  * `split_unread`, a child not read, a reply in an older library's form, or none: the forecast is refused, with the
+    reason and what would have to change (`retry`);
+  * a younger heir given a title of the ruler's own rank leaves the realm with his land (a count cannot hold a count as
+    vassal); given lower titles only he stays as a vassal; while a title of that rank that may be his is open, his fate
+    is unread.
 """
 from __future__ import annotations
 
 from typing import Any, Iterable, Optional
 
-PARTITION_LAWS = frozenset({"confederate_partition_succession_law", "partition_succession_law",
-                            "high_partition_succession_law"})
-CONFEDERATE = "confederate_partition_succession_law"
+import order_effects as _oe
+import send_options as _so
 
-#: Traits whose inheritance_blocker keeps the holder out of every line (common/traits/00_traits.txt).
-INHERITANCE_BLOCKING_TRAITS = frozenset({"devoted", "order_member", "bastard", "bastard_founder",
-                                         "disinherited", "gallivanter", "eunuch_1", "beardless_eunuch"})
+PARTITION_LAWS = frozenset((
+    "confederate_partition_succession_law", "partition_succession_law", "high_partition_succession_law",
+    "clan_antagonistic_partition_succession_law", "clan_competitive_partition_succession_law",
+    "clan_impassive_partition_succession_law", "clan_friendly_partition_succession_law",
+    "clan_harmonious_partition_succession_law"))
 
 GENDER_LAWS = frozenset({"male_only_law", "male_preference_law", "equal_law",
                          "female_preference_law", "female_only_law"})
 
-TIER_COUNT, TIER_DUCHY = 2, 3
+TIER_COUNT = 2
+_TIER_OF_PREFIX = {"b": 1, "c": 2, "d": 3, "k": 4, "e": 5, "h": 6}
 
-RULE_SOURCE = ("partition among the late ruler's eligible children (succession_laws_l_english.yml:7 "
-               "partition_base_desc); inheritance_blocker traits (00_traits.txt); a count cannot hold a "
-               "count as vassal; confederate partition creates free titles of the primary tier "
-               "(00_succession_laws.txt:68)")
+#: What the succession law's own window says it does (localization, succession_laws: partition_base_desc and each law's
+#: _effects), in short
+LAW_BASE = ("the law's own words: all titles you hold are divided among your eligible children; the player heir always gets "
+            "the primary title, the realm capital and the de jure titles tied to it; younger children get titles of the "
+            "primary title's rank first, lower ones when none are left")
+_AT_LEAST = "; the player heir always gets at least {} of the titles"
+_VASSAL_CLAIMS = "; vassals of your house gain a claim on your primary title"
+LAW_WORDS = {"confederate_partition_succession_law": LAW_BASE + "; younger children have titles created for them, if enough "
+                                                                "land is held",
+             "partition_succession_law": LAW_BASE,
+             "high_partition_succession_law": LAW_BASE + _AT_LEAST.format("half"),
+             "clan_antagonistic_partition_succession_law": LAW_BASE + _VASSAL_CLAIMS,
+             "clan_competitive_partition_succession_law": LAW_BASE + _VASSAL_CLAIMS,
+             "clan_impassive_partition_succession_law": LAW_BASE + _AT_LEAST.format("a quarter"),
+             "clan_friendly_partition_succession_law": LAW_BASE + _AT_LEAST.format("half"),
+             "clan_harmonious_partition_succession_law": LAW_BASE + _AT_LEAST.format("three quarters")}
 
+FATE_UNREAD = "unread"
+LEAVES = "a title of your own rank goes to him: he ranks with your heir and leaves the realm with his land"
+STAYS = "no title of your own rank goes to him: he stays in the realm as your heir's vassal"
+OPEN_FATE = ("whether a title of your own rank goes to him is open (open_titles): with one he leaves the realm, without one "
+             "he stays as your heir's vassal")
+LANDED_ELSEWHERE = ("he holds land now and is not your direct vassal: whether what he gets here stays in the realm is not "
+                    "read")
 
-#: A younger son whose share is below the primary title's tier (a county under a duke)
-STAYS_BELOW_TIER = ("no title of your tier is left for him (none held beyond the primary one, and the law creates "
-                    "only a duchy whose counties your realm holds more than half of): his share is below your tier "
-                    "and he stays in the realm as your heir's vassal")
+#: `retry` in the words of redesign's refusals
+RETRY_NOW = "now"
+RETRY_ONCE = "now, once: the same answer again means this library cannot read it"
+RETRY_CLOSED = "not in this run"
+RETRY_STATE = "when your titles, your heirs or your laws have changed"
+WINDOW = "the game's succession window shows it"
+
+#: {the library's `why` of an open title: (the plain reason, when reading again can settle it)}
+OPEN_WORDS = {
+    "the_games_stored_line_names_another": ("the split worked out today and the heir the game has written for this title are "
+                                            "not the same man", RETRY_STATE),
+    "hangs_on_a_title_the_law_may_create": ("who gets it hangs on another title the law may create at your death",
+                                            RETRY_STATE),
+    "its_creation_is_not_confirmed": ("the law can create it at your death, but the game has written no heir for it yet",
+                                      RETRY_STATE),
+    "hangs_on_his_legitimacy": ("whether the law creates it at your death hangs on your level of legitimacy, which is not "
+                                "read; the rest is worked out without it",
+                                "when your legitimacy or your realm's counties have changed"),
+    "no_line_read": ("no heir was read for it", RETRY_ONCE),
+    "not_read": ("its heir was not read", RETRY_ONCE),
+}
+#: {the library's `split_unread`: the same two}
+SPLIT_WORDS = {
+    "a_title_has_its_own_law": ("a title of yours has a succession law of its own, and which of your other titles go with it "
+                                "is not read", "when that title's law or your titles have changed"),
+    "scores_unread": ("a figure of the game's that the split needs was not read", RETRY_ONCE),
+    "capital_unread": ("your realm capital was not read", RETRY_ONCE),
+    "gender_law_unread": ("whether sons or daughters come first was not read", RETRY_ONCE),
+    "a_title_unread": ("one of the titles was not read", RETRY_ONCE),
+}
+OLDER_LIBRARY = ("the library in the game answers in an older form that does not say which heir gets which title "
+                 "for certain")
+
+#: the most titles of one heir a sentence names
+WORDS_TITLES = 6
 
 
 class ForecastInputError(ValueError):
-    """A read this forecast needs is missing or malformed: refused, never defaulted."""
+    """A read a function here needs is missing or malformed: refused, never defaulted."""
 
 
-def _trait_names(traits: Any) -> set:
-    out = set()
-    for t in traits or []:
-        if isinstance(t, dict):
-            name = t.get("name")
+def _refused(why: str, retry: str, code: str) -> dict:
+    return {"refused": f"{why}; {WINDOW}", "retry": retry, "refused_by": code, "takers": "unknown"}
+
+
+def _tier(t: dict) -> Optional[int]:
+    if isinstance(t.get("tier"), int):
+        return t["tier"]
+    key = str(t.get("key") or "")
+    return _TIER_OF_PREFIX.get(key[:1]) if key[1:2] == "_" else None
+
+
+def _title(t: dict) -> str:
+    return str(t.get("key") or t.get("name") or t.get("title_id"))
+
+
+def _counties(t: dict) -> dict:
+    have, of = t.get("counties_held"), t.get("counties_total")
+    return {"counties": {"in_your_realm": have, "of": of}} if isinstance(have, int) and isinstance(of, int) else {}
+
+
+def child_row(sect: Any, cid: int) -> dict:
+    """One query_character reply as an heir's row: what the levers and the heir reads take from it."""
+    s = sect if isinstance(sect, dict) else {}
+    row: dict = {"id": cid}
+    for k in ("alive", "is_female"):
+        if isinstance(s.get(k), bool):
+            row[k] = s[k]
+    row["traits"] = s.get("traits") if isinstance(s.get("traits"), list) else []
+    for k in ("name", "age", "faith_id", "dynasty_id", "liege_id", "ruler_tier", "has_realm", "father_id",
+              "mother_id", "culture_key"):
+        if k in s:
+            row[k] = s[k]
+    if isinstance(s.get("children"), list):
+        row["children"] = [c for c in s["children"] if isinstance(c, int) and c > 0]
+    return row
+
+
+def laws_of(names: Iterable[str]) -> tuple[str, str]:
+    """(succession law, gender law) among the realm's active law names; '' for one not read."""
+    names = [str(n) for n in names or []]
+    succ = next((n for n in names if n.endswith("_succession_law")), "")
+    gender = next((n for n in names if n in GENDER_LAWS), "")
+    return succ, gender
+
+
+def younger_heirs(sim: Any) -> list:
+    """The heirs beside the player heir who share, in the library's order."""
+    ids = sim.get("partition_heirs") if isinstance(sim, dict) else None
+    ph = sim.get("player_heir") if isinstance(sim, dict) else None
+    first = ph.get("character_id") if isinstance(ph, dict) else None
+    return [h for h in ids if isinstance(h, int) and h > 0 and h != first] if isinstance(ids, list) else []
+
+
+def _reply_fault(sim: Any) -> Optional[dict]:
+    """Why no forecast can be made from this reply, as a refusal; None when it can."""
+    if not isinstance(sim, dict) or not sim or sim.get("error"):
+        err = str((sim or {}).get("error") or "") if isinstance(sim, dict) else ""
+        if "no heirs found" in err:
+            return _refused("the read of your primary title's line found no heir", RETRY_STATE, "no_heir")
+        return _refused("the split at your death was not read" + (f" ({err})" if err else ""), RETRY_NOW, "no_answer")
+    ph = sim.get("player_heir")
+    if (not isinstance(ph, dict) or not isinstance(ph.get("is_partition"), bool)
+            or not isinstance(sim.get("partition_heirs"), list) or not isinstance(sim.get("not_settled"), list)
+            or any(not isinstance(t.get("settled"), bool) for h in sim.get("heirs") or [] if isinstance(h, dict)
+                   for t in (h.get("titles") or []) + (h.get("titles_created") or []) if isinstance(t, dict))):
+        return _refused(OLDER_LIBRARY, RETRY_CLOSED, "older_library")
+    if not ph["is_partition"]:
+        return None
+    if sim.get("children_unread"):
+        return _refused("a child of yours was not read, so who shares is not known", RETRY_ONCE, "child_unread")
+    code = sim.get("split_unread")
+    if code:
+        why, retry = SPLIT_WORDS.get(str(code), (f"the split was not read ({code})", RETRY_ONCE))
+        return dict(_refused(why, retry, str(code)), who_shares=list(sim["partition_heirs"]))
+    return None
+
+
+def _open_rows(sim: dict) -> list:
+    rows = []
+    for t, kind in [(t, "not_settled") for t in sim["not_settled"]] + \
+            [(t, "may_be_created") for t in sim.get("may_be_created") or []]:
+        if not isinstance(t, dict):
+            continue
+        why, retry = OPEN_WORDS.get(str(t.get("why")), (f"not read ({t.get('why')})", RETRY_ONCE))
+        between = [h for h in dict.fromkeys((t.get("heir_id"), t.get("stored_line_heir_id"))) if isinstance(h, int)] \
+            if t.get("why") == "the_games_stored_line_names_another" else []
+        rows.append({"title": _title(t), "why": why, "retry": retry, **({"between": between} if between else {}),
+                     **(_counties(t) if kind == "may_be_created" else {}), "_tier": _tier(t), "_kind": kind})
+    return rows
+
+
+def forecast_from_reads(*, sim: Any, law_names: Iterable[str] = (), ruler_id: Any = None, heirs: Iterable[dict] = ()) -> dict:
+    """The library's split as the seat reads it, or {refused, retry} naming what was not read.
+
+    sim: query_succession_simulation; heirs: child_row rows of the younger heirs (names, whether one holds land
+    elsewhere). Keys that start with '_' are for the callers here and leave no reply (public)."""
+    fault = _reply_fault(sim)
+    if fault is not None:
+        return fault
+    succ, _gender = laws_of(law_names)
+    first = sim["player_heir"].get("character_id")
+    rows = {r["id"]: r for r in heirs if isinstance(r, dict) and r.get("id")}
+    by = {h.get("character_id"): h for h in sim.get("heirs") or [] if isinstance(h, dict)}
+
+    def name(i: Any) -> Any:
+        return (by.get(i) or {}).get("name") or (rows.get(i) or {}).get("name")
+    if not sim["player_heir"]["is_partition"]:
+        return {"law": succ or "unread", "partition": False, "takers": [first] if first else [],
+                "intact": not [i for i, h in by.items() if i != first and h.get("titles")] and not sim["not_settled"],
+                "note": "not a partition law: each title goes whole to the first of its own line"}
+    rank = sim.get("primary_title_tier") if isinstance(sim.get("primary_title_tier"), int) else None
+    if rank is None:
+        prim = [t for h in by.values() for t in h.get("titles") or [] if t.get("title_id") == sim.get("primary_title_id")]
+        rank = _tier(prim[0]) if prim else None
+    if rank is None:
+        return _refused("the rank of your primary title was not read", RETRY_ONCE, "rank_unread")
+    open_rows = _open_rows(sim)
+    owner: dict = {}
+    ids: dict = {}
+    shares, nothing = [], []
+    order = younger_heirs(sim)
+    order += [i for i in by if i and i != first and i not in order]
+    for i in order:
+        h = by.get(i) or {}
+        held = [t for t in h.get("titles") or [] if t["settled"]]
+        made = [t for t in h.get("titles_created") or [] if t["settled"]]
+        may = [o for o in open_rows if (o["_tier"] or rank) >= rank and (i in o["between"] if o.get("between") else True)]
+        if any((_tier(t) or 0) >= rank for t in held + made):
+            fate, why = "leaves_realm", LEAVES
+        elif may:
+            fate, why = FATE_UNREAD, OPEN_FATE
+        elif not held and not made and not any(i in (o.get("between") or [i]) for o in open_rows):
+            nothing.append({"id": i, **({"name": name(i)} if name(i) else {})})
+            continue
         else:
-            name = t
-        if isinstance(name, str) and name:
-            out.add(name)
+            fate, why = "stays_vassal", STAYS
+            r = rows.get(i) or {}
+            liege = r.get("liege_id")
+            if (r.get("has_realm") is True or r.get("ruler_tier")) and isinstance(liege, int) and ruler_id \
+                    and liege != ruler_id:
+                fate, why = FATE_UNREAD, LANDED_ELSEWHERE
+        share = {"id": i, **({"name": name(i)} if name(i) else {}), "fate": fate, "why": why,
+                 "takes": [_title(t) for t in held]}
+        if made:
+            share["created_for_him"] = [{"title": _title(t), **_counties(t)} for t in made]
+        mine = [o["title"] for o in (may if fate == FATE_UNREAD else [])]
+        if mine:
+            share["may_take"] = mine
+        shares.append(share)
+        for t in held + made:
+            owner[t.get("title_id")] = share
+            ids[_title(t)] = t.get("title_id")
+    landed = [s for s in shares if s["takes"] or s.get("created_for_him")]
+    fc: dict = {"law": succ or "unread", "partition": True, "primary_heir_id": first,
+                "takers": [first] + [s["id"] for s in landed], "younger_shares": shares,
+                "intact": False if landed else None if open_rows else True}
+    if open_rows:
+        fc["open_titles"] = [{k: v for k, v in o.items() if not k.startswith("_")} for o in open_rows]
+    if nothing:
+        fc["get_nothing"] = nothing
+    if fc["intact"] is None:
+        fc["undecided"] = "; ".join(_open_words(fc["open_titles"]))
+    fc["bottom_line"] = bottom_line(fc, name(first))
+    if succ in LAW_WORDS:
+        fc["rule"] = LAW_WORDS[succ]
+    fc.update(_owner=owner, _ids=ids, _open_ids={t.get("title_id") for t in sim["not_settled"] if isinstance(t, dict)})
+    return fc
+
+
+def public(fc: dict) -> dict:
+    """The forecast as a reply shows it."""
+    return {k: v for k, v in fc.items() if not k.startswith("_")}
+
+
+def gets(share: dict) -> list:
+    """Every title of one share: held ones and the ones the law creates for him."""
+    return list(share.get("takes") or []) + [t["title"] for t in share.get("created_for_him") or []]
+
+
+def _some(titles: list) -> str:
+    return ", ".join(titles[:WORDS_TITLES]) + (f" and {len(titles) - WORDS_TITLES} more" if len(titles) > WORDS_TITLES
+                                               else "")
+
+
+def _open_words(rows: list) -> list:
+    """One sentence per reason, its titles together."""
+    by: dict = {}
+    for o in rows:
+        by.setdefault(o["why"], []).append(o["title"])
+    return [f"{_some(t)}: {why}" for why, t in by.items()]
+
+
+def bottom_line(fc: dict, heir_name: Any = None) -> str:
+    """Which titles go to whom if the ruler died today, and which are open, in short sentences."""
+    heir = str(heir_name or "your heir")
+    out = []
+    for s in fc.get("younger_shares") or []:
+        if not gets(s):
+            continue
+        who = str(s.get("name") or s["id"])
+        bits = ([f"gets {_some(s['takes'])}"] if s["takes"] else []) + (
+            [f"gets {_some([t['title'] for t in s['created_for_him']])}, which the law creates for him,"]
+            if s.get("created_for_him") else [])
+        end = {"leaves_realm": " and leaves the realm", "stays_vassal": " and stays as a vassal"}.get(
+            s["fate"], "; whether he leaves the realm is open")
+        said = " and ".join(bits)
+        out.append(f"{who} {said.rstrip(',') if end.startswith(';') else said}{end}.")
+    opened = fc.get("open_titles") or []
+    head = "If you died today, as the toolkit works out the split: "
+    if not out:
+        out.append(f"every title you hold goes to {heir}." if not opened else f"{heir} gets every title that is not open.")
+    else:
+        out.append(f"{heir[:1].upper()}{heir[1:]} gets the rest.")
+    out += [f"Open: {w}." for w in _open_words(opened)]
+    return head + " ".join(out)
+
+
+def apply(sv: dict, fc: dict) -> dict:
+    """The succession verdict (succession_verdict.verdict) with the forecast in place of its own count of the reply's
+    titles (a copy). Not a partition, or no reply at all: unchanged. Refused with a reply in hand: undetermined, the
+    refusal its reason, for a count over titles that are not settled is not a verdict."""
+    if not isinstance(fc, dict):
+        return sv
+    if fc.get("refused"):
+        if fc.get("refused_by") in ("no_answer", "no_heir"):
+            return sv
+        return dict(sv, outcome="undetermined", passes_intact=None, breaker=None, undetermined_reason=fc["refused"])
+    if not fc.get("partition"):
+        return sv
+    out = dict(sv, eligible_heir_count=len(fc["takers"]))
+    if fc["intact"] is None:
+        out.update(outcome="undetermined", passes_intact=None, breaker=None, undetermined_reason=fc["undecided"])
+        return out
+    out.pop("undetermined_reason", None)
+    if fc["intact"]:
+        out.update(outcome="intact", passes_intact=True, breaker=None)
+        return out
+    s = next(x for x in fc["younger_shares"] if gets(x))
+    out.update(outcome="splits", passes_intact=False,
+               breaker={"id": s["id"], "name": s.get("name"), "fate": s["fate"], "takes": gets(s),
+                        "source": "partition_forecast"})
     return out
 
 
-def _gender_filter(children: list, gender_law: str) -> list:
-    sons = [c for c in children if c.get("is_female") is False]
-    daughters = [c for c in children if c.get("is_female") is True]
-    if gender_law == "male_only_law":
-        return sons
-    if gender_law == "female_only_law":
-        return daughters
-    if gender_law == "male_preference_law":
-        return sons or daughters
-    if gender_law == "female_preference_law":
-        return daughters or sons
-    return sons + daughters          # equal_law
-
-
-def eligible_children(children: Iterable[dict], gender_law: str) -> dict[str, Any]:
-    """The ruler's children who can take a share: {eligible: [...], excluded: [{id, why}]}.
-
-    Each child row is query_character's shape: id, alive, is_female, traits. A row without
-    `alive` or `is_female` is refused (ForecastInputError): an unread sex or life is not a son."""
-    if gender_law not in GENDER_LAWS:
-        raise ForecastInputError(f"gender law {gender_law!r} is not one of {sorted(GENDER_LAWS)}")
-    living, excluded = [], []
-    for c in children:
-        if not isinstance(c, dict) or not isinstance(c.get("id"), int):
-            raise ForecastInputError(f"child row without an integer id: {c!r}")
-        if not isinstance(c.get("alive"), bool) or not isinstance(c.get("is_female"), bool):
-            raise ForecastInputError(f"child {c['id']}: alive and is_female must both be read")
-        if not c["alive"]:
-            excluded.append({"id": c["id"], "why": "dead"})
+def title_fates(titles: Any, fc: dict) -> Any:
+    """per_title_map's rows with the forecast's heir: splits_away True on a title that leaves the realm with a younger
+    heir, False on one that stays, None (`fate` unread) on an open one or where his fate is unread."""
+    if not isinstance(titles, list) or not isinstance(fc, dict) or not fc.get("partition"):
+        return titles
+    out = []
+    for t in titles:
+        if not isinstance(t, dict):
+            out.append(t)
             continue
-        bars = sorted(_trait_names(c.get("traits")) & INHERITANCE_BLOCKING_TRAITS)
-        if bars:
-            excluded.append({"id": c["id"], "why": f"trait {', '.join(bars)} blocks inheritance"})
-            continue
-        living.append(c)
-    kept = _gender_filter(living, gender_law)
-    kept_ids = {c["id"] for c in kept}
-    for c in living:
-        if c["id"] not in kept_ids:
-            excluded.append({"id": c["id"], "why": f"{gender_law}: a {'daughter' if c['is_female'] else 'son'} "
-                                                   "inherits only when no eligible child of the other sex lives"})
-    return {"eligible": kept, "excluded": excluded}
-
-
-def forecast(*, ruler_tier: int, succession_law: str, gender_law: str, primary_heir_id: Optional[int],
-             children: list, sim_heir_ids: Iterable[int] = (), held_counties: Optional[int] = None,
-             tier_shares: Optional[list] = None) -> dict[str, Any]:
-    """Who takes land at this ruler's death and whether it leaves the realm.
-
-    ruler_tier: query_character.ruler_tier; succession_law / gender_law: the realm's laws
-    (query_realm_laws); primary_heir_id: the primary title's line position 1 (the game's own);
-    children: query_character rows for each id in the ruler's `children`; sim_heir_ids: the ids
-    the bridge simulation names as heirs, primary first (to flag the ones the game cannot use)."""
-    if not isinstance(succession_law, str) or not succession_law:
-        raise ForecastInputError("the realm's succession law was not read")
-    if succession_law not in PARTITION_LAWS:
-        return {"law": succession_law, "partition": False, "takers": [primary_heir_id] if primary_heir_id else [],
-                "note": "not a partition law: the primary heir takes the realm's partitionable titles"}
-    if not isinstance(ruler_tier, int) or ruler_tier < TIER_COUNT:
-        raise ForecastInputError(f"ruler_tier {ruler_tier!r}: a landed ruler's tier (2 count .. 5 empire) is needed")
-    if not isinstance(primary_heir_id, int) or primary_heir_id <= 0:
-        return {"law": succession_law, "partition": True, "takers": [], "undetermined":
-                "no primary heir read (the primary title's line is empty)"}
-    el = eligible_children(children, gender_law)
-    child_ids = [c["id"] for c in children]
-    younger = [c for c in el["eligible"] if c["id"] != primary_heir_id]
-    no_land = []
-    # The younger children share the counties beyond the primary heir's (a count's own county; a
-    # duke's or king's capital county, which goes with the primary title); with fewer counties than heirs the
-    # later ones take nothing. Live: Murchad held Dublin alone in 1066, three sons: intact (every run); a duke
-    # holding 2 counties with 6 sons (a live check, 1077.11): one younger son took one county, four took none
-    if not isinstance(held_counties, int) or held_counties < 1:
-        return {"law": succession_law, "partition": True, "takers": "unknown",
-                "refused": "the counties you hold were not read: how many shares exist is unknown"}
-    # (1089.02 and a live read of the 1089 save: a duke of 9 counties holding d_munster, d_ulster and 2 counties
-    # of his own, two younger sons; the forecast gave one share by the counties held and excluded the other; the
-    # game gave d_ulster to one and CREATED d_leinster for the other, 9 counties -> 5): under confederate partition a
-    # duke's younger sons take the titles of his tier beyond the primary one, held or created by the law
-    # (create_primary_tier_titles: every duchy he can create), one each, before any county
-    room = max(0, held_counties - 1)
-    if tier_shares is not None and succession_law == CONFEDERATE and ruler_tier >= TIER_DUCHY:
-        room = max(room, len(tier_shares))
-    no_land = younger[room:]
-    younger = younger[:room]
-    el["excluded"] += [{"id": c["id"], "why": ("no share left for him: younger children share the titles of your "
-                                               "tier beyond the primary one (held or created by the law), then the "
-                                               "counties beyond the primary heir's")
-                        if tier_shares else "no county left for him: younger children share the counties "
-                                            "beyond the primary heir's"} for c in no_land]
-    primary_is_child = primary_heir_id in child_ids
-    takers = [primary_heir_id] + [c["id"] for c in younger]
-    shares = []
-    for c in younger:
-        if ruler_tier == TIER_COUNT:
-            fate, why = "leaves_realm", ("a county is the primary title's tier and a count cannot hold a count "
-                                         "as vassal: his share leaves with him as an independent realm")
-        elif succession_law != CONFEDERATE:
-            fate, why = "stays_vassal", ("a county or other title below your tier given to him stays in the "
-                                         "realm as his vassal holding (a duke's younger son given a county stays "
-                                         "as his brother's vassal)")
-        elif succession_law == CONFEDERATE:
-            fate, why = "may_leave_realm", ("confederate partition creates free titles of your tier for younger "
-                                            "heirs when enough land is held: given one he ranks with your heir "
-                                            "and leaves; given only lower titles he stays as a vassal")
+        r = dict(t)
+        s = fc["_owner"].get(t.get("title_id"))
+        if t.get("title_id") in fc["_open_ids"]:
+            r["splits_away"], r["fate"] = None, FATE_UNREAD
+        elif s is not None:
+            r.update(heir_id=s["id"], heir_name=s.get("name"), fate=s["fate"],
+                     splits_away={"leaves_realm": True, "stays_vassal": False}.get(s["fate"]))
         else:
-            fate, why = "may_leave_realm", ("a title of your tier given to him leaves with him; lower titles stay "
-                                            "as his vassal holdings")
-        row = {"id": c["id"], "fate": fate, "why": why}
-        k = len(shares)
-        if tier_shares and k < len(tier_shares) and succession_law == CONFEDERATE and ruler_tier >= TIER_DUCHY:
-            t = tier_shares[k]
-            row.update(fate="leaves_realm", takes_title=t,
-                       why=("a title of your tier is his share: he ranks with your heir and leaves the realm with "
-                            "its counties" + (" (the law creates it at your death)" if t.get("created") else "")))
-        elif tier_shares is not None and succession_law == CONFEDERATE and ruler_tier >= TIER_DUCHY:
-            # (1088.06.03: forecast "leaves_realm" with d_leinster; the law could not create it, 1 of
-            # its 2 counties held, and Donnchad took c_ennis as his brother's vassal): every title of your tier the law
-            # gives is listed in tier_shares; a younger son past them takes titles below your tier and stays
-            row.update(fate="stays_vassal", why=STAYS_BELOW_TIER)
-        shares.append(row)
-    sim = [int(h) for h in sim_heir_ids if isinstance(h, int)]
-    not_takers = [h for h in sim if h not in takers]
-    out: dict[str, Any] = {
-        "law": succession_law, "partition": True,
-        "primary_heir_id": primary_heir_id,
-        "primary_heir_is_child": primary_is_child,
-        "takers": takers,
-        "younger_shares": shares,
-        "intact": not younger,
-        "excluded_children": el["excluded"],
-        "rule": RULE_SOURCE,
-        "not_decided": ["which titles each younger heir receives beyond the primary title",
-                        "whether a dead younger child's own line takes a share"],
-    }
-    if not primary_is_child and not younger and not no_land:
-        # No eligible child of the ruler takes a share and the line's head is not his child
-        # (a sibling, a grandchild of a dead child, a cousin): whether the game then shares the
-        # land among others of the line is not read anywhere (re_succession_survival.md section 6)
-        out["intact"] = None
-        out["undecided"] = ("you have no living eligible child; your primary heir is not your child, "
-                            "and whether the game then shares partition land among others of his line "
-                            "(siblings, cousins) is not read: unknown, not intact")
-    elif not primary_is_child:
-        out["primary_heir_note"] = ("your primary heir is not your child (a dead child's line): every "
-                                    "living eligible child of yours takes a share besides him")
-    if not_takers:
-        out["simulation_disagrees"] = {
-            "named_but_not_partition_heirs": not_takers,
-            "why": ("the bridge simulation splits among the primary title's line (grandchildren, "
-                    "siblings, cousins); the game splits among your eligible children"),
-        }
-    dead = [c["id"] for c in children if c.get("alive") is False]
-    if dead:
-        # the primary heir's own parent is one of them when he is a grandchild; whether the
-        # other dead children's lines take a share is not decided here
-        out["dead_children_lines_unknown"] = dead
+            r["splits_away"] = False
+        out.append(r)
     return out
 
 
@@ -282,263 +411,7 @@ def vassalization_exposure(*, my_tier: int, my_sub_realm_counties: int, attacker
         verdict = "open"
     return {"verdict": verdict, "limit": limit, "closed_by": gates,
             "counties_to_close": (None if my_sub_realm_counties > limit else limit + 1 - my_sub_realm_counties),
-            "source": "casus_belli_types/00_vassalization.txt:10-92, script_values/00_war_values.txt:680-720"}
-
-
-# --------------------------------------------------------------------------------------------
-# Wiring: the forecast from the server's reads, and the verdict it corrects
-# --------------------------------------------------------------------------------------------
-
-def child_row(sect: Any, cid: int) -> dict:
-    """One query_character reply as the forecast's child row (id, alive, is_female, traits, and
-    what the levers read: name, age, landed, faith_id, dynasty_id, liege_id). A reply that did not
-    answer keeps alive/is_female absent, so forecast() refuses it rather than guess."""
-    s = sect if isinstance(sect, dict) else {}
-    row: dict = {"id": cid}
-    for k in ("alive", "is_female"):
-        if isinstance(s.get(k), bool):
-            row[k] = s[k]
-    row["traits"] = s.get("traits") if isinstance(s.get("traits"), list) else []
-    for k in ("name", "age", "faith_id", "dynasty_id", "liege_id", "ruler_tier", "has_realm"):
-        if k in s:
-            row[k] = s[k]
-    return row
-
-
-def laws_of(names: Iterable[str]) -> tuple[str, str]:
-    """(succession law, gender law) among the realm's active law names; '' for one not read."""
-    names = [str(n) for n in names or []]
-    succ = next((n for n in names if n.endswith("_succession_law")), "")
-    gender = next((n for n in names if n in GENDER_LAWS), "")
-    return succ, gender
-
-
-def sim_distribution(sim: Any) -> dict:
-    """query_succession_simulation's per-title recipients {title_id: heir_id}, and whether the
-    bridge already shares partitions among the ruler's children (it says partition_heir_basis;
-    an older bridge does not, and its recipients come from the whole line)."""
-    sim = sim if isinstance(sim, dict) else {}
-    out: dict = {}
-    for h in sim.get("heirs") or []:
-        if not isinstance(h, dict):
-            continue
-        hid = h.get("character_id")
-        for t in h.get("titles") or []:
-            if isinstance(t, dict) and isinstance(t.get("title_id"), int):
-                out[t["title_id"]] = hid
-    return {"by_title": out, "basis": sim.get("partition_heir_basis")}
-
-
-def held_counties_of(sim: Any, titles: Any = None) -> Optional[int]:
-    """The counties the ruler holds: the simulation's titles of tier 2 (it lists every held title of
-    tier 2 or more among its heirs), else the per-title map's rows; None when neither was read."""
-    ids = set()
-    for h in ((sim or {}).get("heirs") or []) if isinstance(sim, dict) else []:
-        for t in (h.get("titles") or []) if isinstance(h, dict) else []:
-            if isinstance(t, dict) and t.get("tier") == TIER_COUNT and isinstance(t.get("title_id"), int):
-                ids.add(t["title_id"])
-    if not ids and isinstance(titles, list):
-        ids = {t.get("title_id") for t in titles if isinstance(t, dict) and t.get("tier") == TIER_COUNT}
-    return len(ids) or None
-
-
-#: (a test run: from 1086.12 to 1088.01 every read gave Donnchad d_ulster, c_ulster and c_ossory; at the
-#: death, 1089.06, the game gave him d_ulster and c_ulster and kept c_ossory, de jure in neither duchy, with the
-#: primary heir): a son's `takes` is the per-title reads of today, not the game's split at the death
-TAKES_LIMIT = ("takes: the per-title heir reads of today, before the death; the game splits the land of that day "
-               "and has kept with your primary heir a county named here outside the de jure land of the son's duchy")
-
-
-def forecast_from_reads(*, ruler: dict, law_names: Iterable[str], children: list, sim: Any,
-        primary_heir_id: Optional[int], held_counties: Optional[int] = None, map_titles: Any = None,
-        tier_shares: Optional[list] = None) -> dict:
-    """forecast() from the server's reads, or {refused: why} naming the unread fact."""
-    succ, gender = laws_of(law_names)
-    if held_counties is None:
-        held_counties = held_counties_of(sim)
-    sim_ids = [h.get("character_id") for h in ((sim or {}).get("heirs") or []) if isinstance(h, dict)]
-    try:
-        if not succ:
-            raise ForecastInputError("the realm's succession law was not read (query_realm_laws)")
-        if "partition" in succ and succ not in PARTITION_LAWS:
-            # a live read: clan_impassive_partition_succession_law (a clan realm) read as "not a partition"
-            raise ForecastInputError(f"{succ} is a partition law this forecast does not model")
-        if succ in PARTITION_LAWS and not gender:
-            raise ForecastInputError("the realm's gender law was not read (query_realm_laws)")
-        kw = dict(ruler_tier=ruler.get("ruler_tier"), succession_law=succ, gender_law=gender or "equal_law",
-                  primary_heir_id=primary_heir_id, children=children, held_counties=held_counties,
-                  tier_shares=tier_shares)
-        fc = forecast(**kw, sim_heir_ids=sim_ids)
-    except ForecastInputError as e:
-        return {"refused": str(e), "takers": "unknown"}
-    fc["_inputs"] = kw          # for lever_rows' forecast-after; callers pop it before replying
-    names = {c["id"]: c.get("name") for c in children if isinstance(c, dict)}
-    for s in fc.get("younger_shares") or []:
-        if names.get(s["id"]):
-            s["name"] = names[s["id"]]
-    dist = sim_distribution(sim)
-    if fc.get("partition") and fc.get("younger_shares"):
-        takers = set(fc["takers"]) if isinstance(fc.get("takers"), list) else set()
-        # the engine's own per-title heir (query_title_succession_map) where it names a younger taker. In a live game
-        # the duke's county c_naddula went to the son the map named, which the simulation kept
-        # with the primary heir (it pre-assigns the primary title's de jure counties)
-        by_map = {t.get("title_id"): t.get("heir_id") for t in (map_titles or []) if isinstance(t, dict)}
-        younger_ids = {sh["id"] for sh in fc["younger_shares"]}
-        map_named = {t: h for t, h in by_map.items() if h in younger_ids}
-        if (dist["basis"] and set(dist["by_title"].values()) <= takers) or map_named:
-            # (1071.01.12: both younger sons listed taking [469, 508]: the simulation
-            # gave both to Énna, the engine's map both to Donnchad, and each share took the union): one
-            # title, one taker. The engine's per-title heir decides where it names a younger child; where
-            # the two sources name different younger children the title says so.
-            owner: dict = (dict(dist["by_title"]) if dist["basis"] and set(dist["by_title"].values()) <= takers
-                           else {})
-            disagree = sorted(t for t, h in map_named.items() if owner.get(t) not in (None, h)
-                              and owner.get(t) in younger_ids)
-            owner.update(map_named)
-            for sh in fc["younger_shares"]:
-                sh["takes"] = sorted(t for t, h in owner.items() if h == sh["id"])
-            reconcile_tier_titles(fc, tier_shares, owner)
-            for sh in fc["younger_shares"]:
-                if not sh["takes"] and sh.get("takes_title"):
-                    # (1081: `takes: []` read as "takes nothing" for 8 years; the law created a
-                    # duchy for him): the title of his tier the forecast gives him
-                    sh["takes"] = [sh["takes_title"]["title"]]
-            if disagree:
-                fc["titles_disagree"] = {"titles": disagree, "kept": "the engine's per-title heir "
-                                         "(query_title_succession_map) over the simulation's"}
-            fc["titles_by"] = ("the bridge's simulation shared among these heirs (its de jure scoring), and the "
-                               "engine's per-title heir where it names a younger child")
-            if any(len(sh.get("takes") or []) > 1 for sh in fc["younger_shares"]):
-                fc["takes_limit"] = TAKES_LIMIT
-        else:
-            for sh in fc["younger_shares"]:
-                if sh.get("takes_title"):
-                    sh["takes"] = [sh["takes_title"]["title"]]   # The title of his tier he takes
-            fc["titles_by"] = None
-            fc["titles_unread"] = ("which titles each younger heir takes is not read: the bridge's simulation "
-                                   "shares among another set of heirs" if dist["by_title"] else
-                                   "which titles each younger heir takes is not read")
-    return fc
-
-
-def _tier_id(t: Any) -> Any:
-    return t.get("title_id") if isinstance(t, dict) else None
-
-
-def reconcile_tier_titles(fc: dict, tier_shares: Optional[list], owner: dict) -> dict:
-    """A recorded case (two Carinthia test runs, 1066.09.15: Berthold jr `takes_title d_verona` beside `takes [982]` (d_krain),
-    Gebhard `takes_title d_krain` beside d_verona's counties): forecast() hands the tier titles out in list order,
-    the per-title map names who takes which. One answer: a son's `takes_title` is the tier title in his `takes`;
-    a son whose `takes` holds none gets, in order, a tier title no one is named for; a son left with none takes
-    titles below your tier and stays (STAYS_BELOW_TIER). `owner` is {title_id: heir_id} as read."""
-    shares = [t for t in (tier_shares or []) if isinstance(t, dict)]
-    if not shares:
-        return fc
-    by_id = {_tier_id(t): t for t in shares if _tier_id(t) is not None}
-    named = {t for t in by_id if t in owner}
-    free = [t for t in shares if _tier_id(t) not in named]
-    for sh in fc.get("younger_shares") or []:
-        mine = [by_id[t] for t in sh.get("takes") or [] if t in by_id]
-        if mine:
-            t = mine[0]
-        elif sh.get("takes_title") is not None or sh.get("fate") == "leaves_realm":
-            t = free.pop(0) if free else None
-        else:
-            continue
-        if t is not None:
-            sh["takes_title"] = t
-            sh["fate"] = "leaves_realm"
-            sh["why"] = ("a title of your tier is his share: he ranks with your heir and leaves the realm with its "
-                         "counties" + (" (the law creates it at your death)" if t.get("created") else ""))
-        elif sh.get("takes_title") is not None:
-            sh.pop("takes_title", None)
-            sh.update(fate="stays_vassal", why=STAYS_BELOW_TIER)
-    return fc
-
-
-def takes_title_consistent(fc: Any) -> list:
-    """The contradictions between each younger share's `takes_title` and the `takes` lists (empty when none): a
-    HELD takes_title missing from his own non-empty takes (a held title is on the per-title map, so his takes
-    would name it), and a takes list naming another son's takes_title. A created title is not on the map: only
-    the second applies to it. Used by the test over every recorded forecast."""
-    bad = []
-    rows = [s for s in (fc or {}).get("younger_shares") or [] if isinstance(s, dict)] if isinstance(fc, dict) else []
-    tt = {s.get("id"): _tier_id(s.get("takes_title")) for s in rows if isinstance(s.get("takes_title"), dict)}
-    for s in rows:
-        takes = s.get("takes") if isinstance(s.get("takes"), list) else None
-        mine = tt.get(s.get("id"))
-        if takes is None:
-            continue
-        t = s.get("takes_title") if isinstance(s.get("takes_title"), dict) else {}
-        if (mine is not None and t.get("held") is True and takes and mine not in takes
-                and t.get("title") not in takes):
-            bad.append({"id": s.get("id"), "takes_title": mine, "takes": takes})
-        for other, t in tt.items():
-            if other != s.get("id") and t is not None and t in takes:
-                bad.append({"id": s.get("id"), "takes_other_sons_title": t, "of": other})
-    return bad
-
-
-def apply(sv: dict, fc: dict) -> dict:
-    """The succession verdict (succession_verdict.verdict) with the forecast's partition heirs in
-    place of the simulation's line (a copy). Not a partition, or a refused forecast: unchanged.
-    The simulation's own breaker stays under `breaker_simulation` when it names someone else."""
-    if not isinstance(fc, dict) or fc.get("refused") or not fc.get("partition"):
-        return sv
-    out = dict(sv)
-    old = sv.get("breaker")
-    if fc.get("undecided"):
-        out.update(outcome="undetermined", passes_intact=None, breaker=None,
-                   undetermined_reason=fc["undecided"], eligible_heir_count=1)
-    elif fc.get("younger_shares"):
-        s = fc["younger_shares"][0]
-        out.update(outcome="splits", passes_intact=False, eligible_heir_count=len(fc["takers"]),
-                   breaker={"id": s["id"], "name": s.get("name"), "fate": s["fate"],
-                            "takes": s.get("takes") if s.get("takes") is not None else "unread",
-                            "source": "partition_forecast"})
-        out.pop("undetermined_reason", None)
-    else:
-        if (old or {}).get("source") == "per_title_map":
-            return sv          # a crown title the engine's own cache gives away: kept as read
-        out.update(outcome="intact", passes_intact=True, breaker=None, eligible_heir_count=1)
-        out.pop("undetermined_reason", None)
-    if old and (out.get("breaker") or {}).get("id") != old.get("id"):
-        out["breaker_simulation"] = {"id": old.get("id"), "name": old.get("name"),
-                                     "why_not": "named from the title's line, which holds grandchildren, "
-                                                "siblings and cousins who take no partition share"}
-    return out
-
-
-def title_fates(titles: Any, fc: dict) -> Any:
-    """per_title_map's rows with splits_away from the forecast: True on a title a younger heir takes
-    and leaves the realm with, False on the primary heir's, None (with `fate`) where the forecast
-    cannot say (a duke's younger share may stay as a vassal; titles not assigned)."""
-    if not isinstance(titles, list) or not isinstance(fc, dict) or not fc.get("partition") or fc.get("refused"):
-        return titles
-    owner: dict = {}
-    for s in fc.get("younger_shares") or []:
-        for t in s.get("takes") or []:
-            owner[t] = s
-    out = []
-    for t in titles:
-        if not isinstance(t, dict):
-            out.append(t)
-            continue
-        r = dict(t)
-        s = owner.get(t.get("title_id"))
-        if fc.get("undecided"):
-            r["splits_away"], r["fate"] = None, "unknown"
-        elif s is not None:
-            r["heir_id"], r["heir_name"] = s["id"], s.get("name")
-            r["splits_away"] = (True if s["fate"] == "leaves_realm" else False if s["fate"] == "stays_vassal"
-                                else None)
-            r["fate"] = s["fate"]
-        elif fc.get("younger_shares") and fc.get("titles_by") is None:
-            r["splits_away"], r["fate"] = None, "unassigned"
-        else:
-            r["splits_away"] = False
-        out.append(r)
-    return out
+            "source": "what the war asks of both realms"}
 
 
 # --------------------------------------------------------------------------------------------
@@ -548,32 +421,22 @@ def title_fates(titles: Any, fc: dict) -> Any:
 #: ask_to_take_vows_piety_cost (common/script_values/02_religion_values.txt:4323-4343):
 #: medium_piety_value 100 + major_piety_value 250 for your child or one of your title's 3 first heirs
 VOWS_PIETY_CHILD = 350
-VOWS_SOURCE = ("take_vows_interaction (00_religious_interactions.txt:3882): your courtier, not your court "
-               "chaplain, 10 or older, not married or betrothed matri/patrilineally; piety "
-               "ask_to_take_vows_piety_cost (02_religion_values.txt:4323) = 100 + 250 for your child; his AI "
-               "answers in 4-9 days (ai_maybe) unless you spend a strong hook; once in 10 years per son; the "
-               "piety is taken at the send and given back if he refuses")
+VOWS_HEAD_ONLY = ("only for the head of your own faith while it has no monastic order; any other ruler's vows go through "
+                  "take_monastic_vows_interaction to such an order, which this toolkit does not send")
+VOWS_SOURCE = ("take_vows_interaction: " + VOWS_HEAD_ONLY + "; your courtier, not your court chaplain, 10 or older, not married or betrothed "
+               "matri/patrilineally; piety 350 for your child (half with the oblate patron modifier); he answers some days later unless you spend a strong "
+               "hook; once in 10 years per son; the piety is taken at the send and given back if he refuses; legitimacy "
+               "is lost once he has taken them")
 #: The son answers a vows ask (ai_maybe, VOWS_SOURCE): "allowed now" is the game letting it be sent, not his yes
-VOWS_HE_DECIDES = "he decides: the game lets you send it; his AI answers in 4-9 days and may refuse"
+VOWS_HE_DECIDES = "he decides: the game lets you send it; he answers some days later and may refuse"
 #: disinherit_interaction cost (00_dynast_interactions.txt:176-255; 00_basic_values.txt:995-1005, 1485-1521)
-DISINHERIT_SOURCE = ("disinherit_interaction (00_dynast_interactions.txt): you are the dynasty's head; price prestige "
-                     "150, +750 if he is landed, +150 if landless and heir of any title (any_heir_title: under "
-                     "partition a younger son is heir of the titles he takes); renown 75, +150 landed, +75 landless "
-                     "heir, x the era factor; renown is paid from the dynasty's SPENDABLE renown, not the total its "
+DISINHERIT_SOURCE = ("disinherit_interaction: you are the dynasty's head; it costs prestige and renown, more for a son who is "
+                     "landed or heir of a title, and legitimacy; renown is paid from the dynasty's SPENDABLE renown, not the total its "
                      "level counts. game_check is the game's own price and verdict for that son")
+AFTER_LEVER = ("disinherited, or once he has taken vows, he takes no share; call succession_plan again then to read "
+               "the new split")
 #: scale_dynasty_prestige_by_era for an early medieval culture (00_basic_values.txt:1505-1521); the era is not read
 ERA_FACTOR_EARLY = 2
-
-
-def _without(fc_inputs: dict, cid: int, trait: str) -> dict:
-    kids = [dict(c, traits=list(c.get("traits") or []) + [{"name": trait}]) if c.get("id") == cid else c
-            for c in fc_inputs["children"]]
-    try:
-        f = forecast(**{**fc_inputs, "children": kids})
-    except ForecastInputError as e:
-        return {"refused": str(e)}
-    return {"takers": f.get("takers"), "intact": f.get("intact"),
-            "leaves_realm": [s["id"] for s in f.get("younger_shares") or [] if s["fate"] == "leaves_realm"]}
 
 
 #: query_interaction_check's refusal codes as a player reads them
@@ -595,8 +458,7 @@ _CHECK_WORDS = {"send_cost_unaffordable": "you cannot pay its price",
 #: not, and is never the reason by itself: the other lines are; alone, the failing condition gave no words.
 MYSTICAL_ANCESTORS_WORDS = "Mystical Ancestors"
 MYSTICAL_ANCESTORS_WHY = ("the game does not allow it and its words name no failing condition (it prints its "
-                          "culture line, Mystical Ancestors, pass or fail); the others: your dynasty's renown at "
-                          "least 150 unless he is a bastard, no strong hook of his on you, he is not your diarch")
+                          "culture line, Mystical Ancestors, pass or fail)")
 
 
 def engine_why(reason: Any) -> tuple:
@@ -657,7 +519,7 @@ def disinherit_by_son(head: Any, ruler_id: Any, pairs: Iterable) -> tuple:
     return v[0], "; ".join(v[1] or []) or None, son, []
 
 
-def _game_check(chk: Any, held: dict) -> Optional[dict]:
+def _game_check(chk: Any, held: dict, interaction: str = "") -> Optional[dict]:
     """The game's own check of one send, nothing sent (query_interaction_check): its verdict, its price for
     this son (engine_cost) and, for a price it refuses, each currency short against what is held."""
     if not isinstance(chk, dict) or "sendable" not in chk:
@@ -686,6 +548,8 @@ def _game_check(chk: Any, held: dict) -> Optional[dict]:
         if culture_line and not words:
             why = MYSTICAL_ANCESTORS_WHY
         out["refused"] = {"code": code, "why": why}
+        if (plain := _so.plain_only(interaction, chk)):
+            out["refused"]["asked_plain"] = plain
         import diarchy as _diarchy  # noqa: PLC0415 - the diarch block named as the reason
         if _diarchy.is_block_words(chk.get("engine_reason")):
             note = _diarchy.lever_note(chk.get("target_id"))
@@ -698,11 +562,10 @@ def _game_check(chk: Any, held: dict) -> Optional[dict]:
     return out
 
 
-def lever_rows(fc: dict, fc_inputs: dict, *, ruler: dict, dynasty: Any, children: list,
+def lever_rows(fc: dict, *, ruler: dict, dynasty: Any, children: list,
                checks: Optional[dict] = None, title_heirs: Optional[set] = None) -> Optional[dict]:
     """{vows: [...], disinherit: [...]}: for each younger heir of a split, the price against what is
-    held, whether the game allows it now, the ready call, and the forecast after. None when nothing
-    splits.
+    held, whether the game allows it now and the ready call. None when nothing splits.
 
     In a seated game (1077.08.16) disinherit was priced 150 prestige + 150 renown against 1,474 renown,
     `allowed_now: true`, and the game refused the send (send_cost_unaffordable). Two errors: under partition
@@ -720,7 +583,7 @@ def lever_rows(fc: dict, fc_inputs: dict, *, ruler: dict, dynasty: Any, children
     rid = ruler.get("id")
     piety, prestige = ruler.get("piety"), ruler.get("prestige")
     dyn = dynasty if isinstance(dynasty, dict) else {}
-    head = dyn.get("head_character_id")
+    head = dyn.get("head_character_id") or None
     # the spendable renown (query_dynasty.renown, dynasty+0x150); `prestige` is the accumulated total
     renown = dyn.get("renown") if isinstance(dyn.get("renown"), (int, float)) else None
     held = {"prestige": prestige, "piety": piety, "renown": renown}
@@ -745,9 +608,9 @@ def lever_rows(fc: dict, fc_inputs: dict, *, ruler: dict, dynasty: Any, children
                               "refuse: discover(what='acceptance', interaction_type='take_vows_interaction', "
                               "target_id=<him>) reads his chance)",
                "call": {"tool": "do", "args": {"intent": "interact", "args": {
-                   "interaction": "take_vows_interaction", "target_id": s["id"]}}},
-               "after": _without(fc_inputs, s["id"], "devoted")}
-        gc = _game_check(checks.get(("take_vows_interaction", s["id"])), held)
+                   "interaction": "take_vows_interaction", "target_id": s["id"]}}}}
+        gc = _game_check(checks.get(("take_vows_interaction", s["id"])), held, "take_vows_interaction")
+        row["also_costs"] = _oe.son_losses("take_vows_interaction", ruler.get("ruler_tier"))
         row.update(vows_verdict(why, gc))
         if gc is not None:
             row["game_check"] = gc
@@ -760,26 +623,26 @@ def lever_rows(fc: dict, fc_inputs: dict, *, ruler: dict, dynasty: Any, children
         heir_term = (not landed) and s["id"] in title_heirs
         p_price = 150 + (750 if landed else 0) + (150 if heir_term else 0)
         r_price = (75 + (150 if landed else 0) + (75 if heir_term else 0)) * e
-        dwhy = []
+        dwhy, short_of = [], []        # a rule of the game that bars him, and what the estimated price finds short
         if head is not None and head != rid:
             dwhy.append(f"you are not your dynasty's head ({head} is): only the head can disinherit")
         if head is None:
-            dwhy.append("the dynasty's head was not read")
+            short_of.append("the dynasty's head was not read")
         if c.get("dynasty_id") is not None and ruler.get("dynasty_id") is not None and c["dynasty_id"] != ruler["dynasty_id"]:
             dwhy.append("he is not of your dynasty")
         if renown is not None and renown < r_price:
-            dwhy.append(f"spendable renown {int(renown)} < {r_price}")
+            short_of.append(f"spendable renown {int(renown)}, the price estimated {r_price}")
         if isinstance(prestige, (int, float)) and prestige < p_price:
-            dwhy.append(f"prestige {int(prestige)} < {p_price}")
+            short_of.append(f"prestige {int(prestige)}, the price estimated {p_price}")
         row = {"son_id": s["id"], "name": s.get("name"),
                "price": {"prestige": p_price, "renown": r_price,
                          "era_factor": f"{e} (early medieval; the era is not read)"},
+               "also_costs": _oe.son_losses("disinherit_interaction", ruler.get("ruler_tier")),
                "you_hold": {"prestige": prestige, "renown_spendable": renown},
-               "allowed_now": (False if dwhy else True if head == rid and renown is not None else None),
-               "why_not": dwhy or (None if renown is not None else ["the dynasty's spendable renown was not read"]),
+               "allowed_now": False if dwhy else None,      # true only from the game's own check, below
+               "why_not": dwhy + short_of + ([] if dwhy else ["the game's own check of the send was not read"]),
                "call": {"tool": "do", "args": {"intent": "interact", "args": {
-                   "interaction": "disinherit_interaction", "target_id": s["id"]}}},
-               "after": _without(fc_inputs, s["id"], "disinherited")}
+                   "interaction": "disinherit_interaction", "target_id": s["id"]}}}}
         gc = _game_check(checks.get(("disinherit_interaction", s["id"])), held)
         if gc is not None:
             row["game_check"] = gc
@@ -797,4 +660,6 @@ def lever_rows(fc: dict, fc_inputs: dict, *, ruler: dict, dynasty: Any, children
                 row["to_allow"] = ("more spendable renown: your dynasty's members earn it each month, a "
                                    "legacy bought spends it")
         dis.append(row)
-    return {"vows": vows, "disinherit": dis, "vows_rule": VOWS_SOURCE, "disinherit_rule": DISINHERIT_SOURCE}
+    return {"vows": vows, "disinherit": dis, "vows_rule": VOWS_SOURCE, "disinherit_rule": DISINHERIT_SOURCE, "after": AFTER_LEVER,
+            "window_lists": {k: _oe.told("interaction", v, ruler.get("ruler_tier"), ("done", "refused"))
+                             for k, v in (("vows", "take_vows_interaction"), ("disinherit", "disinherit_interaction"))}}

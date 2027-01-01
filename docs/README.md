@@ -4,7 +4,7 @@ Read in this order. Stop when you have what you need.
 
 ## Play
 
-1. [Getting started](getting-started.md): install, launch, choose the ruler, first session.
+1. [Getting started](getting-started.md): install, launch, choose the ruler, first session. [On Windows](windows.md): installing there, and what is missing.
 2. [Claude Code](claude-code.md): interactive play, time and cost, stopping.
 3. [Claude Desktop](claude-desktop.md): Desktop instead of Claude Code.
 4. [Troubleshooting](troubleshooting.md): symptom first.
@@ -33,4 +33,4 @@ Read in this order. Stop when you have what you need.
 18. [Building from source](building.md)
 19. [Releasing](releasing.md): how a version reaches the releases page (maintainers).
 20. [Windows and macOS port plan](adr/0001-windows-macos-port.md), [porting guide](porting/README.md), [running the Windows build under Proton](porting/proton-runbook.md), [port questions](porting/questions.md)
-21. [Contributing](../CONTRIBUTING.md)
+21. [Contributing](https://github.com/skullbloc/ck3agent/blob/main/CONTRIBUTING.md)

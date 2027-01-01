@@ -1,0 +1,106 @@
+#pragma once
+// localized_text_win.h: the engine's per-character text store in the pinned Windows binary (demo_text_store.h has the
+// Linux one), over the functions of ck3_offsets_win.h read in re/findings/windows/re_localized_text_store_win.md.
+//
+// Three things differ from Linux. A key is passed as the ADDRESS of a view, read with an aligned move, so the view is
+// aligned to 16. SetLocalizedText takes its two strings by value, which MSVC passes by address and the callee empties:
+// the caller's are left empty and whole. RemoveLocalizedText was inlined everywhere: `remove` is its body, call for
+// call (find, erase, the map freed when its last entry goes), on the living map, then on the one kept after death.
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+#include "windows/ck3_offsets_win.h"
+
+namespace bridge::loc_text_win {
+
+struct alignas(16) KeyView { const char* p; std::int32_t n; std::uint8_t zero_terminated; };
+static_assert(sizeof(KeyView) == 16);
+
+inline KeyView view(const char* key, std::uint64_t len) { return {key, static_cast<std::int32_t>(len), 0}; }
+template <class F> F at(std::uintptr_t base, std::uint32_t rva) { return reinterpret_cast<F>(base + rva); }
+
+inline const std::string* get(std::uintptr_t base, void* character, const char* key, std::uint64_t len) {
+    const KeyView v = view(key, len);
+    return at<const std::string* (*)(void*, const KeyView*)>(base, ck3_win::funcs::LOCALIZED_TEXT_GET)(character, &v);
+}
+inline void set(std::uintptr_t base, void* character, std::string* key, std::string* text) {
+    at<void (*)(void*, std::string*, std::string*)>(base, ck3_win::funcs::LOCALIZED_TEXT_SET)(character, key, text);
+}
+inline void remove(std::uintptr_t base, void* character, const char* key, std::uint64_t len) {
+    namespace wf = ck3_win::funcs;
+    namespace ws = ck3_win::struct_layout;
+    auto* c = static_cast<unsigned char*>(character);
+    auto from = [&](unsigned char* slot) {
+        unsigned char* map;
+        std::memcpy(&map, slot, sizeof map);
+        if (!map) return;
+        const KeyView v = view(key, len);
+        unsigned char* entry = nullptr;
+        at<void* (*)(void*, unsigned char**, const KeyView*)>(base, wf::LOCALIZED_TEXT_FIND)(map, &entry, &v);
+        unsigned char* next = nullptr;
+        if (entry[ws::LOCTEXT_ENTRY_DISTANCE] != 0xFF)      // 0xFF: the table's end, nothing found
+            at<void* (*)(void*, unsigned char**, unsigned char*)>(base, wf::LOCALIZED_TEXT_ERASE)(map, &next, entry);
+        std::int32_t count;
+        std::memcpy(&count, map + ws::LOCTEXT_MAP_COUNT, sizeof count);
+        if (count == 0) at<void* (*)(void*)>(base, wf::LOCALIZED_TEXT_FREE_MAP)(slot);
+    };
+    unsigned char* core;
+    std::memcpy(&core, c + ws::LOCTEXT_CORE_ON_CHAR, sizeof core);
+    if (core) from(core + ws::LOCTEXT_ALIVE_MAP_ON_CORE);
+    from(c + ws::LOCTEXT_DEAD_MAP_ON_CHAR);
+}
+
+//: The pinned ck3.exe's first bytes of every function a store calls: a build whose bytes differ is refused.
+struct Pin { std::uint32_t rva; std::uint8_t bytes[24]; std::size_t n; const char* name; };
+inline constexpr Pin kPins[] = {
+#ifdef CK3_TARGET_1_21_2
+    {ck3_win::funcs::LOCALIZED_TEXT_SET,
+     {0x4c, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89, 0x54, 0x24, 0x10, 0x53, 0x55, 0x56, 0x57, 0x41, 0x56, 0x48, 0x83,
+      0xec, 0x70, 0x49, 0x8b, 0xf8, 0x48}, 24, "SetLocalizedText"},
+    {ck3_win::funcs::LOCALIZED_TEXT_GET,
+     {0x48, 0x89, 0x54, 0x24, 0x10, 0x41, 0x57, 0x48, 0x83, 0xec, 0x50, 0x80, 0xb9, 0xad, 0x01, 0x00, 0x00, 0x00,
+      0x4c, 0x8b, 0xf9, 0x74, 0x0b, 0x48}, 24, "GetLocalizedText"},
+    {ck3_win::funcs::LOCALIZED_TEXT_FIND,
+     {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x41, 0x56,
+      0x41, 0x57, 0x48, 0x83, 0xec, 0x20}, 24, "LocalizedTextMap::find"},
+    {ck3_win::funcs::LOCALIZED_TEXT_ERASE,
+     {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x7c,
+      0x24, 0x20, 0x41, 0x56, 0x48, 0x83}, 24, "LocalizedTextMap::erase"},
+    {ck3_win::funcs::LOCALIZED_TEXT_FREE_MAP,
+     {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x39, 0x48, 0x8b, 0xd9, 0x48, 0x85,
+      0xff, 0x74, 0x2a, 0x48, 0x8b, 0xcf}, 24, "LocalizedTextMap::free"},
+    {ck3_win::funcs::GAME_STATE_GUARD_CTOR,
+     {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x30, 0xc6, 0x01, 0x00, 0x48, 0x8d, 0x05, 0xb4, 0xfc,
+      0xef, 0x01, 0x48, 0x89, 0x41, 0x08}, 24, "GameStateGuard::ctor"},
+    {ck3_win::funcs::GAME_STATE_GUARD_DTOR,
+     {0x48, 0x83, 0xec, 0x28, 0x80, 0x79, 0x20, 0x00, 0x4c, 0x8b, 0xc1, 0x74, 0x16, 0x48, 0x8b, 0x41, 0x08, 0x0f,
+      0x10, 0x41, 0x10, 0x0f, 0x10, 0x08}, 24, "GameStateGuard::dtor"},
+#else
+    {ck3_win::funcs::LOCALIZED_TEXT_SET,
+     {0x4c, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89, 0x54, 0x24, 0x10, 0x53, 0x55, 0x56, 0x57, 0x41, 0x56, 0x48, 0x83,
+      0xec, 0x60, 0x49, 0x8b, 0xf8, 0x48}, 24, "SetLocalizedText"},
+    {ck3_win::funcs::LOCALIZED_TEXT_GET,
+     {0x48, 0x89, 0x5c, 0x24, 0x18, 0x56, 0x48, 0x83, 0xec, 0x30, 0x80, 0xb9, 0x9c, 0x01, 0x00, 0x00, 0x00, 0x48,
+      0x8b, 0xf2, 0x48, 0x8b, 0xd9, 0x74}, 24, "GetLocalizedText"},
+    {ck3_win::funcs::LOCALIZED_TEXT_FIND,
+     {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x41, 0x54,
+      0x41, 0x55, 0x41, 0x56, 0x41, 0x57}, 24, "LocalizedTextMap::find"},
+    {ck3_win::funcs::LOCALIZED_TEXT_ERASE,
+     {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x7c,
+      0x24, 0x20, 0x41, 0x56, 0x48, 0x83}, 24, "LocalizedTextMap::erase"},
+    {ck3_win::funcs::LOCALIZED_TEXT_FREE_MAP,
+     {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x39, 0x48, 0x8b, 0xd9, 0x48, 0x85,
+      0xff, 0x74, 0x2a, 0x48, 0x8b, 0xcf}, 24, "LocalizedTextMap::free"},
+    {ck3_win::funcs::GAME_STATE_GUARD_CTOR,
+     {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x30, 0xc6, 0x01, 0x00},
+     18, "GameStateGuard::ctor"},
+    {ck3_win::funcs::GAME_STATE_GUARD_DTOR,
+     {0x48, 0x83, 0xec, 0x28, 0x80, 0x79, 0x20, 0x00, 0x4c, 0x8b, 0xc1, 0x74, 0x16, 0x48, 0x8b, 0x41}, 16,
+     "GameStateGuard::dtor"},
+#endif
+};
+inline bool pin_matches(const Pin& p, const std::uint8_t* mem) { return mem && std::memcmp(mem, p.bytes, p.n) == 0; }
+
+}  // namespace bridge::loc_text_win

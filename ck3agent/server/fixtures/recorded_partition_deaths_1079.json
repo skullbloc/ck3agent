@@ -1,0 +1,3014 @@
+{
+ "_provenance": "Copies from one recorded run (a live check of succession_plan's partition forecast, a 1066 observer save played unattended to 1080): `succession_plan_1079_03_09` is each ruler's last succession_plan reply before his death, page 1 merged with page 2 (inspect subject=more), `meta` the call; `character_1079_03_09` the query character replies of the same day; `character_after` and `realm_after` the query character / query realm replies read after the deaths (1080.03.09); `deaths` the run's own after-death records (sons_now: each taker's realm after; creation: each title of the tier with realm counties in the last forecast, n of N, and whether the title history reads it created at the death); `duchies_of_titles` the run's printed read of the de jure duchies (held of total) of three titles; `timings` the first observe and succession_plan calls' wall time on that tree. Nothing here is made up.",
+ "succession_plan_1079_03_09": {
+  "28053": {
+   "outcome": "splits",
+   "passes_intact": false,
+   "eligible_heir_count": 3,
+   "heirs_source": "simulation",
+   "scope": "the titles held at this read; a title created, usurped or inherited after it is not in this verdict",
+   "succession_eta_years": 0,
+   "succession_eta_basis": "health: the year by which he has a 1-in-4 chance of having died (game check + a fitted death rate); he can die sooner",
+   "at_war": false,
+   "crown_titles": [
+    {
+     "title_id": 11359,
+     "key": "k_karnata",
+     "name": "Karnata",
+     "tier": 4,
+     "simulation_heir_id": 40447,
+     "map_heir_id": 40447,
+     "agree": true
+    }
+   ],
+   "primary_heir": {
+    "id": 40447,
+    "name": "Jagadhekamalla",
+    "dynasty_id": 2708,
+    "keeps_titles": [
+     {
+      "title_id": 11359,
+      "tier": 4,
+      "key": "k_karnata",
+      "name": "Karnata",
+      "succession_type": "partition"
+     },
+     {
+      "title_id": 11360,
+      "tier": 3,
+      "key": "d_kalyani",
+      "name": "Kalyani",
+      "succession_type": "partition"
+     },
+     {
+      "title_id": 11361,
+      "tier": 2,
+      "key": "c_kalyani",
+      "name": "Kalyani",
+      "succession_type": "partition"
+     }
+    ]
+   },
+   "breaker": {
+    "id": 32314,
+    "name": "Jayasimha",
+    "fate": "leaves_realm",
+    "takes": [
+     11324
+    ],
+    "source": "partition_forecast"
+   },
+   "prevent_split": [
+    {
+     "son_id": 32314,
+     "name": "Jayasimha",
+     "fate": "leaves_realm",
+     "takes": "k_maharastra",
+     "why": "he leaves the realm at your death with this land; disinherited, or under vows, he takes no share (the forecast after each: levers.take_out_of_split)",
+     "disinherit": {
+      "allowed_now": false,
+      "price": {
+       "prestige": 300,
+       "renown": 300,
+       "era_factor": "2 (early medieval; the era is not read)"
+      },
+      "you_hold": {
+       "prestige": 136.07,
+       "renown_spendable": 119.92
+      },
+      "why_not": [
+       "the game does not allow it: Chalukya Dynasty does not have 150 Renown"
+      ],
+      "call": {
+       "tool": "do",
+       "args": {
+        "intent": "interact",
+        "args": {
+         "interaction": "disinherit_interaction",
+         "target_id": 32314
+        }
+       }
+      }
+     },
+     "vows": {
+      "allowed_now": false,
+      "price": {
+       "piety": 350.0
+      },
+      "you_hold": {
+       "piety": 616.94
+      },
+      "why_not": [
+       "he would refuse: ai_accept -578.50: Will not accept (his answer -578)"
+      ],
+      "call": {
+       "tool": "do",
+       "args": {
+        "intent": "interact",
+        "args": {
+         "interaction": "take_vows_interaction",
+         "target_id": 32314
+        }
+       }
+      }
+     }
+    },
+    {
+     "son_id": 32765,
+     "name": "Kirtivarman",
+     "fate": "leaves_realm",
+     "takes": [],
+     "may_take": [
+      "k_telingana",
+      "k_gujarat"
+     ],
+     "why": "he leaves the realm at your death with this land; disinherited, or under vows, he takes no share (the forecast after each: levers.take_out_of_split)",
+     "disinherit": {
+      "allowed_now": false,
+      "price": {
+       "prestige": 300,
+       "renown": 300,
+       "era_factor": "2 (early medieval; the era is not read)"
+      },
+      "you_hold": {
+       "prestige": 136.07,
+       "renown_spendable": 119.92
+      },
+      "why_not": [
+       "the game does not allow it: Chalukya Dynasty does not have 150 Renown"
+      ],
+      "call": {
+       "tool": "do",
+       "args": {
+        "intent": "interact",
+        "args": {
+         "interaction": "disinherit_interaction",
+         "target_id": 32765
+        }
+       }
+      }
+     },
+     "vows": {
+      "allowed_now": false,
+      "price": {
+       "piety": 350.0
+      },
+      "you_hold": {
+       "piety": 616.94
+      },
+      "why_not": [
+       "he would refuse: ai_accept -121.50: Will not accept (his answer -122)"
+      ],
+      "call": {
+       "tool": "do",
+       "args": {
+        "intent": "interact",
+        "args": {
+         "interaction": "take_vows_interaction",
+         "target_id": 32765
+        }
+       }
+      }
+     }
+    }
+   ],
+   "death_estimate": {
+    "health": 1.49,
+    "monthly_death_chance_now": 0.077,
+    "years": {
+     "p25": 0.3,
+     "p50": 0.8,
+     "p75": 1.4,
+     "p90": 2.2
+    },
+    "source": "the game's health death check (defines NOldAge: below health 3, 0.25 x ((3-h)/3)^2 a month; yearly health loss from 25) plus a death rate outside it, fitted to ruler deaths and survivors",
+    "uncertain": "a band, not a date: illness, battle and schemes kill at any health; by the fitted rates one ruler in four dies before p25 and one in ten lives past p90"
+   },
+   "levers": {
+    "heirs": [
+     {
+      "id": 40447,
+      "name": "Jagadhekamalla",
+      "age": 6,
+      "adult": false,
+      "own_child": false,
+      "is_female": false,
+      "dynasty_id": 2708
+     },
+     {
+      "id": 32314,
+      "name": "Jayasimha",
+      "age": 49,
+      "adult": true,
+      "own_child": true,
+      "is_female": false,
+      "dynasty_id": 2708
+     },
+     {
+      "id": 32765,
+      "name": "Kirtivarman",
+      "age": 47,
+      "adult": true,
+      "own_child": true,
+      "is_female": false,
+      "dynasty_id": 2708
+     }
+    ],
+    "succession_laws": [
+     "confederate_partition_succession_law",
+     "male_preference_law"
+    ],
+    "partition": {
+     "eligible_heirs": 3,
+     "adult_heirs": 2
+    },
+    "designate_heir": {
+     "available": false,
+     "unread": null,
+     "granted_by": [],
+     "prestige_cost": 1000,
+     "influence_cost": 0,
+     "candidates": [
+      32314,
+      32765,
+      42225
+     ],
+     "barred": [],
+     "why_not": "no realm law with can_designate_heirs (crown_authority_3, or a succession law that carries it); raise crown authority first; designating costs 1000 prestige; you have 136",
+     "call": "do(intent='interact', args={'interaction': 'designate_heir_interaction', 'target_id': <a candidate>}); the engine checks the rest when it is sent and a refusal carries its own text in inspect(pending)",
+     "readback": "inspect(subject='character', character_id=<you>).designated_heir_id"
+    },
+    "disinherit": {
+     "available": false,
+     "dynasty_head_id": 28053,
+     "why_not": "the game does not allow it: Chalukya Dynasty does not have 150 Renown",
+     "why_not_of": 32314,
+     "candidates": [
+      32314,
+      32765
+     ],
+     "call": "do(intent='interact', args={'interaction': 'disinherit_interaction', 'target_id': <child>}) — sent only down your own line (the kin guard); the engine also requires you to be your dynasty's head and, unless the child is a bastard, medium dynasty prestige",
+     "readback": "inspect(subject='character', character_id=<child>).traits has 'disinherited'; succession_plan heirs drop the child",
+     "dynasty_renown": 119.92
+    },
+    "succession_law": {
+     "law": "partition_succession_law",
+     "allowed_now": false,
+     "needs": [
+      "your culture's innovation_hereditary_rule",
+      "crown_authority_1 (you have crown_authority_0; do change_law law=crown_authority_1)"
+     ],
+     "price": {
+      "prestige": 500
+     },
+     "prestige_short": 363.93,
+     "keeps": "younger sons' counties stay under a duke or higher",
+     "call": {
+      "tool": "do",
+      "args": {
+       "intent": "change_law",
+       "args": {
+        "law": "partition_succession_law"
+       }
+      }
+     }
+    },
+    "grant_title": {
+     "call": "do(intent='interact', args={'interaction': 'grant_titles_interaction', 'target_id': <courtier or child>, 'title_id': <a title you hold>}) — lands a spare son as your vassal so he stays in the realm",
+     "revoke": "do(intent='interact', args={'interaction': 'revoke_title_interaction', 'target_id': <vassal>, 'title_id': <title>}) — tyranny and vassal opinion unless you hold a reason to revoke; the vassal answers in 4-9 days and one who refuses rebels",
+     "revoke_allowed_by": [],
+     "revoke_why_not": "no realm law allows title revocation (crown_authority_1 or higher, tribal_authority_2 or higher, or a bureaucracy level 1); an administrative realm needs none",
+     "revoke_limits": "not a title granted in the last year, not an ally's without a reason to revoke, not from a vassal at war or in truce with you or holding a strong hook on you",
+     "revoke_accepted_at_once_by": "a baron, your prisoner, a vassal you spend a strong hook on (send_options ['hook']), or an AI county governor of an administrative realm; any other vassal may refuse and rebel",
+     "readback": "inspect(subject='title_succession', title_id=<title>).current_holder_id"
+    },
+    "title_law": {
+     "primary_title_id": 11359,
+     "call": "do(intent='change_law', args={'law': <title succession law, e.g. feudal_elective_succession_law>, 'scope': 'title', 'title_id': <title>}) — the engine says yes or gives its reason",
+     "readback": "inspect(subject='title_succession', title_id=<title>).title_laws"
+    },
+    "marriage": {
+     "call": "do(intent='interact', args={'interaction': 'arrange_marriage_interaction', 'target_id': <the other family's ruler, or yourself for two of your own court>, 'secondary_actor_id': <your relative>, 'secondary_recipient_id': <their relative>, 'send_options': ['matrilineal']}) — a child is betrothed instead of married",
+     "readback": "inspect(subject='character', character_id=<your relative>).spouses[].matrilineal"
+    }
+   },
+   "partition_forecast": {
+    "law": "confederate_partition_succession_law",
+    "partition": true,
+    "primary_heir_id": 40447,
+    "primary_heir_is_child": false,
+    "takers": [
+     40447,
+     32314,
+     32765
+    ],
+    "younger_shares": [
+     {
+      "id": 32314,
+      "fate": "leaves_realm",
+      "why": "a title of your tier is his share (title_by: the game's per-title heir): he ranks with your heir and leaves the realm with its counties (the law creates it at your death)",
+      "name": "Jayasimha",
+      "takes": [
+       11324
+      ],
+      "takes_title": {
+       "title": "k_maharastra",
+       "title_id": 11274,
+       "created": true,
+       "counties": {
+        "in_your_realm": 13,
+        "of": 17,
+        "county_ids": [
+         11276,
+         11281,
+         11285,
+         11309,
+         11314,
+         11319,
+         11324,
+         11329,
+         11335,
+         11340,
+         11344,
+         11350,
+         11355
+        ],
+        "development": 144
+       }
+      },
+      "title_by": {
+       "source": "per_title_heir",
+       "his_title_id": 11324,
+       "why": "the game's per-title heir (query_title_succession_map) gives him a county of this title, and the game steers a partition heir to the title he already has land in (common/defines/00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY)"
+      }
+     },
+     {
+      "id": 32765,
+      "fate": "leaves_realm",
+      "why": "the law gives at least as many titles of your tier (held or created) as you have younger heirs up to him: he ranks with your heir and leaves the realm with one of them. which title of your tier is his is not read: the game's per-title heir names none of these titles' counties for him, and the game hands them out by its own score (00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY, PARTITION_SCORE_PER_OTHER_COUNTY) and may give a created title to your primary heir: he takes one of may_take (tier_titles has their land)",
+      "name": "Kirtivarman",
+      "takes": [],
+      "takes_title": null,
+      "may_take": [
+       "k_telingana",
+       "k_gujarat"
+      ]
+     }
+    ],
+    "intact": false,
+    "excluded_children": [
+     {
+      "id": 31443,
+      "why": "dead"
+     },
+     {
+      "id": 31918,
+      "why": "dead"
+     },
+     {
+      "id": 42225,
+      "why": "male_preference_law: a daughter inherits only when no eligible child of the other sex lives"
+     }
+    ],
+    "rule": "partition among the late ruler's eligible children (succession_laws_l_english.yml:7 partition_base_desc); inheritance_blocker traits (00_traits.txt); a count cannot hold a count as vassal; confederate partition creates free titles of the primary tier (00_succession_laws.txt:68)",
+    "not_decided": [
+     "which titles each younger heir receives beyond the primary title",
+     "whether a dead younger child's own line takes a share"
+    ],
+    "tier_search": {
+     "tier": 4,
+     "checked": [
+      {
+       "title": "k_gujarat",
+       "title_id": 10625,
+       "in_your_realm": 1,
+       "of": 13
+      },
+      {
+       "title": "k_malwa",
+       "title_id": 10773,
+       "in_your_realm": 2,
+       "of": 12
+      },
+      {
+       "title": "k_maharastra",
+       "title_id": 11274,
+       "in_your_realm": 13,
+       "of": 17
+      },
+      {
+       "title": "k_karnata",
+       "title_id": 11359,
+       "in_your_realm": 13,
+       "of": 14
+      },
+      {
+       "title": "k_tamilakam",
+       "title_id": 11426,
+       "in_your_realm": 0,
+       "of": 17
+      },
+      {
+       "title": "k_andhra",
+       "title_id": 11506,
+       "in_your_realm": 0,
+       "of": 5
+      },
+      {
+       "title": "k_telingana",
+       "title_id": 11531,
+       "in_your_realm": 7,
+       "of": 7
+      },
+      {
+       "title": "k_lanka",
+       "title_id": 11564,
+       "in_your_realm": 0,
+       "of": 8
+      }
+     ],
+     "census_counties": 36,
+     "realm_counties": 36,
+     "realm_counties_covered": 36,
+     "complete": true,
+     "may_be_created": [
+      {
+       "title": "k_gujarat",
+       "title_id": 10625,
+       "created": null,
+       "may_be_created": true,
+       "counties": {
+        "in_your_realm": 1,
+        "of": 13,
+        "bar": 7,
+        "county_ids": [
+         10689
+        ],
+        "development": 17
+       }
+      }
+     ]
+    },
+    "primary_heir_note": "your primary heir is not your child (a dead child's line): every living eligible child of yours takes a share besides him",
+    "dead_children_lines_unknown": [
+     31443,
+     31918
+    ],
+    "tier_titles": {
+     "titles": [
+      {
+       "title": "k_maharastra",
+       "title_id": 11274,
+       "state": "created",
+       "counties_in_your_realm": 13,
+       "development": 144,
+       "given_to": 32314
+      },
+      {
+       "title": "k_telingana",
+       "title_id": 11531,
+       "state": "created",
+       "counties_in_your_realm": 7,
+       "development": 71
+      },
+      {
+       "title": "k_gujarat",
+       "title_id": 10625,
+       "state": "may_be_created",
+       "counties_in_your_realm": 1,
+       "development": 17
+      }
+     ],
+     "per_son": "which title of your tier is his is not read: the game's per-title heir names none of these titles' counties for him, and the game hands them out by its own score (00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY, PARTITION_SCORE_PER_OTHER_COUNTY) and may give a created title to your primary heir: he takes one of may_take (tier_titles has their land)",
+     "land_may_leave": {
+      "sons": 2,
+      "counties_at_most": 20,
+      "why": "each younger son who leaves takes one title of your tier; a title takes at most its counties in your realm with it, and your primary heir may keep some of them. The least that leaves is not read"
+     }
+    },
+    "titles_by": "the bridge's simulation shared among these heirs (its de jure scoring), and the engine's per-title heir where it names a younger child"
+   },
+   "per_title_map": {
+    "available": true,
+    "titles": [
+     {
+      "title_id": 11359,
+      "key": "k_karnata",
+      "name": "Karnata",
+      "tier": 4,
+      "law": "partition",
+      "heir_id": 40447,
+      "heir_name": "Jagadhekamalla",
+      "splits_away": false
+     },
+     {
+      "title_id": 11360,
+      "key": "d_kalyani",
+      "name": "Kalyani",
+      "tier": 3,
+      "law": "partition",
+      "heir_id": 40447,
+      "heir_name": "Jagadhekamalla",
+      "splits_away": false
+     },
+     {
+      "title_id": 11361,
+      "key": "c_kalyani",
+      "name": "Kalyani",
+      "tier": 2,
+      "law": "partition",
+      "heir_id": 40447,
+      "heir_name": "Jagadhekamalla",
+      "splits_away": false
+     },
+     {
+      "title_id": 11324,
+      "key": "c_kondana",
+      "name": "Kondana",
+      "tier": 2,
+      "law": "partition",
+      "heir_id": 32314,
+      "heir_name": "Jayasimha",
+      "splits_away": true,
+      "fate": "leaves_realm"
+     }
+    ],
+    "partition_titles": [
+     {
+      "title_id": 11359,
+      "key": "k_karnata",
+      "name": "Karnata",
+      "tier": 4,
+      "law": "partition",
+      "partition_rank": "confederate_partition"
+     },
+     {
+      "title_id": 11360,
+      "key": "d_kalyani",
+      "name": "Kalyani",
+      "tier": 3,
+      "law": "partition",
+      "partition_rank": "confederate_partition"
+     },
+     {
+      "title_id": 11361,
+      "key": "c_kalyani",
+      "name": "Kalyani",
+      "tier": 2,
+      "law": "partition",
+      "partition_rank": "confederate_partition"
+     },
+     {
+      "title_id": 11324,
+      "key": "c_kondana",
+      "name": "Kondana",
+      "tier": 2,
+      "law": "partition",
+      "partition_rank": "confederate_partition"
+     }
+    ],
+    "single_heir_titles": [],
+    "top_title": {
+     "title_id": 11359,
+     "key": "k_karnata",
+     "name": "Karnata",
+     "tier": 4,
+     "law": "partition"
+    }
+   }
+  },
+  "31269": {
+   "outcome": "splits",
+   "passes_intact": false,
+   "eligible_heir_count": 3,
+   "heirs_source": "simulation",
+   "scope": "the titles held at this read; a title created, usurped or inherited after it is not in this verdict",
+   "succession_eta_years": 3,
+   "succession_eta_basis": "health: the year by which he has a 1-in-4 chance of having died (game check + a fitted death rate); he can die sooner",
+   "at_war": false,
+   "crown_titles": [
+    {
+     "title_id": 3497,
+     "key": "k_ruthenia",
+     "name": "Ruthenia",
+     "tier": 4,
+     "simulation_heir_id": 35350,
+     "map_heir_id": 35350,
+     "agree": true
+    },
+    {
+     "title_id": 3389,
+     "key": "k_galicia-volhynia",
+     "name": "Galicia-Volhynia",
+     "tier": 4,
+     "simulation_heir_id": 36181,
+     "map_heir_id": 36181,
+     "agree": true
+    }
+   ],
+   "primary_heir": {
+    "id": 35350,
+    "name": "Yaropolk",
+    "dynasty_id": 1597,
+    "keeps_titles": [
+     {
+      "title_id": 3497,
+      "tier": 4,
+      "key": "k_ruthenia",
+      "name": "Ruthenia",
+      "succession_type": "partition"
+     },
+     {
+      "title_id": 3498,
+      "tier": 3,
+      "key": "d_kiev",
+      "name": "Kyiv",
+      "succession_type": "partition"
+     },
+     {
+      "title_id": 3527,
+      "tier": 3,
+      "key": "d_turov",
+      "name": "Turov",
+      "succession_type": "partition"
+     },
+     {
+      "title_id": 3499,
+      "tier": 2,
+      "key": "c_kiev",
+      "name": "Kyiv",
+      "succession_type": "partition"
+     },
+     {
+      "title_id": 3515,
+      "tier": 2,
+      "key": "c_chornobyl",
+      "name": "Chornobyl",
+      "succession_type": "partition"
+     }
+    ]
+   },
+   "breaker": {
+    "id": 36181,
+    "name": "Mstislav",
+    "fate": "leaves_realm",
+    "takes": [
+     3389,
+     3506
+    ],
+    "source": "partition_forecast"
+   },
+   "prevent_split": [
+    {
+     "son_id": 36181,
+     "name": "Mstislav",
+     "fate": "leaves_realm",
+     "takes": "k_galicia-volhynia",
+     "why": "he leaves the realm at your death with this land; disinherited, or under vows, he takes no share (the forecast after each: levers.take_out_of_split)",
+     "disinherit": {
+      "allowed_now": false,
+      "price": {
+       "prestige": 900,
+       "renown": 450,
+       "era_factor": "2 (early medieval; the era is not read)"
+      },
+      "you_hold": {
+       "prestige": 429.04,
+       "renown_spendable": 160.46
+      },
+      "why_not": [
+       "you are not your dynasty's head (31806 is): only the head can disinherit"
+      ],
+      "call": {
+       "tool": "do",
+       "args": {
+        "intent": "interact",
+        "args": {
+         "interaction": "disinherit_interaction",
+         "target_id": 36181
+        }
+       }
+      }
+     },
+     "vows": {
+      "allowed_now": false,
+      "price": {
+       "piety": 350
+      },
+      "you_hold": {
+       "piety": 1012.67
+      },
+      "why_not": [
+       "the game does not allow it: Prince Mstislav is not King Iziaslav's Courtier; Prince Mstislav is a ruler"
+      ],
+      "call": {
+       "tool": "do",
+       "args": {
+        "intent": "interact",
+        "args": {
+         "interaction": "take_vows_interaction",
+         "target_id": 36181
+        }
+       }
+      }
+     }
+    },
+    {
+     "son_id": 36922,
+     "name": "Sviatopolk",
+     "fate": "may_leave_realm",
+     "takes": [
+      3510
+     ],
+     "may_take": [
+      "k_white_rus",
+      "k_caucasus",
+      "k_moldavia"
+     ],
+     "why": "he may leave the realm at your death with this land (see his `why`); disinherited, or under vows, he takes no share (the forecast after each: levers.take_out_of_split)",
+     "disinherit": {
+      "allowed_now": false,
+      "price": {
+       "prestige": 900,
+       "renown": 450,
+       "era_factor": "2 (early medieval; the era is not read)"
+      },
+      "you_hold": {
+       "prestige": 429.04,
+       "renown_spendable": 160.46
+      },
+      "why_not": [
+       "you are not your dynasty's head (31806 is): only the head can disinherit"
+      ],
+      "call": {
+       "tool": "do",
+       "args": {
+        "intent": "interact",
+        "args": {
+         "interaction": "disinherit_interaction",
+         "target_id": 36922
+        }
+       }
+      }
+     },
+     "vows": {
+      "allowed_now": false,
+      "price": {
+       "piety": 350
+      },
+      "you_hold": {
+       "piety": 1012.67
+      },
+      "why_not": [
+       "the game does not allow it: Prince Sviatopolk is not King Iziaslav's Courtier; Prince Sviatopolk must not be a Commander or a Knight in an Army; Prince Sviatopolk is a ruler"
+      ],
+      "call": {
+       "tool": "do",
+       "args": {
+        "intent": "interact",
+        "args": {
+         "interaction": "take_vows_interaction",
+         "target_id": 36922
+        }
+       }
+      }
+     }
+    }
+   ],
+   "death_estimate": {
+    "health": 2.99,
+    "monthly_death_chance_now": 0.0071,
+    "years": {
+     "p25": 3.1,
+     "p50": 5.8,
+     "p75": 8.4,
+     "p90": 10.5
+    },
+    "source": "the game's health death check (defines NOldAge: below health 3, 0.25 x ((3-h)/3)^2 a month; yearly health loss from 25) plus a death rate outside it, fitted to ruler deaths and survivors",
+    "uncertain": "a band, not a date: illness, battle and schemes kill at any health; by the fitted rates one ruler in four dies before p25 and one in ten lives past p90"
+   },
+   "levers": {
+    "heirs": [
+     {
+      "id": 35350,
+      "name": "Yaropolk",
+      "age": 36,
+      "adult": true,
+      "own_child": true,
+      "is_female": false,
+      "dynasty_id": 1597
+     },
+     {
+      "id": 36181,
+      "name": "Mstislav",
+      "age": 32,
+      "adult": true,
+      "own_child": true,
+      "is_female": false,
+      "dynasty_id": 1597
+     },
+     {
+      "id": 36922,
+      "name": "Sviatopolk",
+      "age": 28,
+      "adult": true,
+      "own_child": true,
+      "is_female": false,
+      "dynasty_id": 1597
+     }
+    ],
+    "succession_laws": [
+     "confederate_partition_succession_law",
+     "male_preference_law"
+    ],
+    "partition": {
+     "eligible_heirs": 3,
+     "adult_heirs": 3
+    },
+    "designate_heir": {
+     "available": false,
+     "unread": null,
+     "granted_by": [],
+     "prestige_cost": 1000,
+     "influence_cost": 0,
+     "candidates": [
+      35350,
+      36181,
+      36922,
+      38579,
+      66318,
+      70624
+     ],
+     "barred": [],
+     "why_not": "no realm law with can_designate_heirs (crown_authority_3, or a succession law that carries it); raise crown authority first; designating costs 1000 prestige; you have 429",
+     "call": "do(intent='interact', args={'interaction': 'designate_heir_interaction', 'target_id': <a candidate>}); the engine checks the rest when it is sent and a refusal carries its own text in inspect(pending)",
+     "readback": "inspect(subject='character', character_id=<you>).designated_heir_id"
+    },
+    "disinherit": {
+     "available": false,
+     "dynasty_head_id": 31806,
+     "why_not": "you are not your dynasty's head (31806 is): only the head can disinherit",
+     "candidates": [
+      35350,
+      36181,
+      36922
+     ],
+     "call": "do(intent='interact', args={'interaction': 'disinherit_interaction', 'target_id': <child>}) — sent only down your own line (the kin guard); the engine also requires you to be your dynasty's head and, unless the child is a bastard, medium dynasty prestige",
+     "readback": "inspect(subject='character', character_id=<child>).traits has 'disinherited'; succession_plan heirs drop the child",
+     "dynasty_renown": 160.46
+    },
+    "succession_law": {
+     "law": "partition_succession_law",
+     "allowed_now": false,
+     "needs": [
+      "your culture's innovation_hereditary_rule"
+     ],
+     "price": {
+      "prestige": 500
+     },
+     "prestige_short": 70.96,
+     "keeps": "younger sons' counties stay under a duke or higher",
+     "call": {
+      "tool": "do",
+      "args": {
+       "intent": "change_law",
+       "args": {
+        "law": "partition_succession_law"
+       }
+      }
+     }
+    },
+    "title_law": {
+     "primary_title_id": 3497,
+     "call": "do(intent='change_law', args={'law': <title succession law, e.g. feudal_elective_succession_law>, 'scope': 'title', 'title_id': <title>}) — the engine says yes or gives its reason",
+     "readback": "inspect(subject='title_succession', title_id=<title>).title_laws"
+    },
+    "grant_title": {
+     "call": "do(intent='interact', args={'interaction': 'grant_titles_interaction', 'target_id': <courtier or child>, 'title_id': <a title you hold>}) — lands a spare son as your vassal so he stays in the realm",
+     "revoke": "do(intent='interact', args={'interaction': 'revoke_title_interaction', 'target_id': <vassal>, 'title_id': <title>}) — tyranny and vassal opinion unless you hold a reason to revoke; the vassal answers in 4-9 days and one who refuses rebels",
+     "revoke_allowed_by": [
+      "crown_authority_1"
+     ],
+     "revoke_why_not": null,
+     "revoke_limits": "not a title granted in the last year, not an ally's without a reason to revoke, not from a vassal at war or in truce with you or holding a strong hook on you",
+     "revoke_accepted_at_once_by": "a baron, your prisoner, a vassal you spend a strong hook on (send_options ['hook']), or an AI county governor of an administrative realm; any other vassal may refuse and rebel",
+     "readback": "inspect(subject='title_succession', title_id=<title>).current_holder_id"
+    },
+    "marriage": {
+     "call": "do(intent='interact', args={'interaction': 'arrange_marriage_interaction', 'target_id': <the other family's ruler, or yourself for two of your own court>, 'secondary_actor_id': <your relative>, 'secondary_recipient_id': <their relative>, 'send_options': ['matrilineal']}) — a child is betrothed instead of married",
+     "readback": "inspect(subject='character', character_id=<your relative>).spouses[].matrilineal"
+    }
+   },
+   "partition_forecast": {
+    "law": "confederate_partition_succession_law",
+    "partition": true,
+    "primary_heir_id": 35350,
+    "primary_heir_is_child": true,
+    "takers": [
+     35350,
+     36181,
+     36922
+    ],
+    "younger_shares": [
+     {
+      "id": 36181,
+      "fate": "leaves_realm",
+      "why": "a title of your tier is his share (title_by: the game's per-title heir): he ranks with your heir and leaves the realm with its counties",
+      "name": "Mstislav",
+      "takes": [
+       3389,
+       3506
+      ],
+      "takes_title": {
+       "title": "k_galicia-volhynia",
+       "title_id": 3389,
+       "held": true,
+       "counties": {
+        "in_your_realm": 11,
+        "of": 11,
+        "county_ids": [
+         3391,
+         3397,
+         3401,
+         3406,
+         3411,
+         3416,
+         3422,
+         3426,
+         3431,
+         3436,
+         3439
+        ],
+        "development": 86
+       }
+      },
+      "title_by": {
+       "source": "per_title_heir",
+       "his_title_id": 3389,
+       "why": "the game's per-title heir (query_title_succession_map) gives him a county of this title, and the game steers a partition heir to the title he already has land in (common/defines/00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY)"
+      }
+     },
+     {
+      "id": 36922,
+      "fate": "may_leave_realm",
+      "why": "no title of your tier the law certainly gives is left for him, but an unheld title of your tier holds some of your realm's counties under the more-than-half bar (tier_search.may_be_created): the game has created a title under that bar at a ruler's death, and left another uncreated; given one he ranks with your heir and leaves the realm. Unknown, not 'stays'",
+      "name": "Sviatopolk",
+      "takes": [
+       3510
+      ],
+      "takes_title": null,
+      "may_take": [
+       "k_white_rus",
+       "k_caucasus",
+       "k_moldavia"
+      ]
+     }
+    ],
+    "intact": false,
+    "excluded_children": [
+     {
+      "id": 38579,
+      "why": "male_preference_law: a daughter inherits only when no eligible child of the other sex lives"
+     },
+     {
+      "id": 66318,
+      "why": "male_preference_law: a daughter inherits only when no eligible child of the other sex lives"
+     },
+     {
+      "id": 70624,
+      "why": "male_preference_law: a daughter inherits only when no eligible child of the other sex lives"
+     }
+    ],
+    "rule": "partition among the late ruler's eligible children (succession_laws_l_english.yml:7 partition_base_desc); inheritance_blocker traits (00_traits.txt); a count cannot hold a count as vassal; confederate partition creates free titles of the primary tier (00_succession_laws.txt:68)",
+    "not_decided": [
+     "which titles each younger heir receives beyond the primary title",
+     "whether a dead younger child's own line takes a share"
+    ],
+    "tier_search": {
+     "tier": 4,
+     "checked": [
+      {
+       "title": "k_galicia-volhynia",
+       "title_id": 3389,
+       "in_your_realm": 11,
+       "of": 11
+      },
+      {
+       "title": "k_ruthenia",
+       "title_id": 3497,
+       "in_your_realm": 9,
+       "of": 23
+      },
+      {
+       "title": "k_novgorod",
+       "title_id": 3606,
+       "in_your_realm": 0,
+       "of": 11
+      },
+      {
+       "title": "k_white_rus",
+       "title_id": 3661,
+       "in_your_realm": 6,
+       "of": 17
+      },
+      {
+       "title": "k_opolye",
+       "title_id": 3735,
+       "in_your_realm": 0,
+       "of": 11
+      },
+      {
+       "title": "k_bjarmaland",
+       "title_id": 3796,
+       "in_your_realm": 0,
+       "of": 15
+      },
+      {
+       "title": "k_caucasus",
+       "title_id": 3961,
+       "in_your_realm": 1,
+       "of": 14
+      },
+      {
+       "title": "k_moldavia",
+       "title_id": 6763,
+       "in_your_realm": 4,
+       "of": 14
+      }
+     ],
+     "census_counties": 31,
+     "realm_counties": 31,
+     "realm_counties_covered": 31,
+     "complete": true,
+     "may_be_created": [
+      {
+       "title": "k_white_rus",
+       "title_id": 3661,
+       "created": null,
+       "may_be_created": true,
+       "counties": {
+        "in_your_realm": 6,
+        "of": 17,
+        "bar": 9,
+        "county_ids": [
+         3666,
+         3670,
+         3674,
+         3678,
+         3682,
+         3685
+        ],
+        "development": 35
+       }
+      },
+      {
+       "title": "k_caucasus",
+       "title_id": 3961,
+       "created": null,
+       "may_be_created": true,
+       "counties": {
+        "in_your_realm": 1,
+        "of": 14,
+        "bar": 8,
+        "county_ids": [
+         3976
+        ],
+        "development": 5
+       }
+      },
+      {
+       "title": "k_moldavia",
+       "title_id": 6763,
+       "created": null,
+       "may_be_created": true,
+       "counties": {
+        "in_your_realm": 4,
+        "of": 14,
+        "bar": 8,
+        "county_ids": [
+         6765,
+         6771,
+         6775,
+         6778
+        ],
+        "development": 22
+       }
+      }
+     ]
+    },
+    "tier_titles": {
+     "titles": [
+      {
+       "title": "k_galicia-volhynia",
+       "title_id": 3389,
+       "state": "held",
+       "counties_in_your_realm": 11,
+       "development": 86,
+       "given_to": 36181
+      },
+      {
+       "title": "k_white_rus",
+       "title_id": 3661,
+       "state": "may_be_created",
+       "counties_in_your_realm": 6,
+       "development": 35
+      },
+      {
+       "title": "k_caucasus",
+       "title_id": 3961,
+       "state": "may_be_created",
+       "counties_in_your_realm": 1,
+       "development": 5
+      },
+      {
+       "title": "k_moldavia",
+       "title_id": 6763,
+       "state": "may_be_created",
+       "counties_in_your_realm": 4,
+       "development": 22
+      }
+     ],
+     "per_son": "which title of your tier is his is not read: the game's per-title heir names none of these titles' counties for him, and the game hands them out by its own score (00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY, PARTITION_SCORE_PER_OTHER_COUNTY) and may give a created title to your primary heir: he takes one of may_take (tier_titles has their land)",
+     "land_may_leave": {
+      "sons": 2,
+      "counties_at_most": 17,
+      "why": "each younger son who leaves takes one title of your tier; a title takes at most its counties in your realm with it, and your primary heir may keep some of them. The least that leaves is not read"
+     }
+    },
+    "titles_by": "the bridge's simulation shared among these heirs (its de jure scoring), and the engine's per-title heir where it names a younger child",
+    "takes_limit": "takes: the per-title heir reads of today, before the death; the game splits the land of that day and has kept with your primary heir a county named here outside the de jure land of the son's duchy"
+   }
+  }
+ },
+ "meta": {
+  "28053": [
+   {
+    "tool": "succession_plan",
+    "args": {
+     "character_id": 28053
+    },
+    "wall_s": 5.112,
+    "date": "1079.03.09"
+   },
+   {
+    "tool": "inspect",
+    "args": {
+     "subject": "more"
+    },
+    "wall_s": 0.014,
+    "date": "1079.03.09"
+   }
+  ],
+  "31269": [
+   {
+    "tool": "succession_plan",
+    "args": {
+     "character_id": 31269
+    },
+    "wall_s": 5.158,
+    "date": "1079.03.09"
+   },
+   {
+    "tool": "inspect",
+    "args": {
+     "subject": "more"
+    },
+    "wall_s": 0.005,
+    "date": "1079.03.09"
+   }
+  ]
+ },
+ "character_1079_03_09": {
+  "28053": {
+   "request_id": "20b437dd-3be0-406c-bfe4-aea0640a6174",
+   "tick": 4555,
+   "game_date": "1079.03.09",
+   "id": 28053,
+   "name": "Somesvara",
+   "house_name": "Kalyani Chalukya",
+   "dynasty_name": "Chalukya",
+   "culture": "Kannada",
+   "culture_key": "kannada",
+   "faith": "Shaivism",
+   "faith_key": "shaivism",
+   "alive": true,
+   "gold": 321.34,
+   "prestige": 136.07,
+   "piety": 616.94,
+   "stress": 114,
+   "health": 1.49,
+   "merit": 0.0,
+   "income_breakdown": {
+    "total_monthly": 9.58,
+    "gross_domain": 0.0,
+    "net_domain": 0.0,
+    "total_expenses": 0.0,
+    "net_gold": 0.0
+   },
+   "monthly_change": {
+    "prestige": 2.67,
+    "piety": 0.68,
+    "prestige_tail": 0.0
+   },
+   "dread": 9.25,
+   "age": 77,
+   "is_female": false,
+   "birth_date": -1,
+   "is_imprisoned": false,
+   "culture_id": 59,
+   "faith_id": 60,
+   "house_id": 10352,
+   "dynasty_id": 2708,
+   "is_kin": false,
+   "same_house": false,
+   "same_dynasty": false,
+   "relation": "unrelated",
+   "skills": {
+    "diplomacy": 4,
+    "martial": 28,
+    "stewardship": 6,
+    "intrigue": 10,
+    "learning": 7,
+    "prowess": 11
+   },
+   "traits": [
+    {
+     "id": 67,
+     "name": "ambitious",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false,
+     "same_opinion": -15
+    },
+    {
+     "id": 82,
+     "name": "forgiving",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false,
+     "same_opinion": 10,
+     "opposite_opinion": -10
+    },
+    {
+     "id": 72,
+     "name": "zealous",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false,
+     "opposite_opinion": -10
+    },
+    {
+     "id": 18,
+     "name": "education_martial_4",
+     "category": "education",
+     "flags": 7220,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 32,
+     "name": "overseer",
+     "category": "lifestyle",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 33,
+     "name": "gallant",
+     "category": "lifestyle",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 246,
+     "name": "cautious_leader",
+     "category": "commander",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 236,
+     "name": "forder",
+     "category": "commander",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 93,
+     "name": "flagellant",
+     "category": "other",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 158,
+     "name": "strong",
+     "category": "other",
+     "flags": 7205,
+     "is_genetic": false,
+     "is_physical": true,
+     "is_education": false,
+     "is_incapacitating": false
+    }
+   ],
+   "is_ai": true,
+   "personality": {
+    "honor": 30,
+    "greed": 75,
+    "rationality": 10,
+    "energy": 100,
+    "boldness": 90,
+    "zeal": 100,
+    "vengefulness": -100,
+    "compassion": 35,
+    "sociability": 40,
+    "dominance": 0
+   },
+   "spouses": [
+    {
+     "id": 28633,
+     "alive": true,
+     "matrilineal": false
+    },
+    {
+     "id": 29720,
+     "alive": false
+    },
+    {
+     "id": 30559,
+     "alive": true,
+     "matrilineal": false
+    },
+    {
+     "id": 62320,
+     "alive": true,
+     "matrilineal": false
+    }
+   ],
+   "betrothed": null,
+   "spouse_id": 28633,
+   "father_id": 25919,
+   "mother_id": null,
+   "children": [
+    31443,
+    31918,
+    32314,
+    32765,
+    42225
+   ],
+   "liege_id": 0,
+   "designated_heir_id": null,
+   "top_liege_id": 28053,
+   "has_realm": true,
+   "domain_size": 2,
+   "realm_size": 8,
+   "vassal_count": 12,
+   "military_strength": 2103,
+   "primary_title_id": 11359,
+   "primary_title_name": "Karnata",
+   "primary_title_key": "k_karnata",
+   "ruler_tier": 4
+  },
+  "31269": {
+   "request_id": "c6de105a-27db-4db7-9198-15f20cc1d5b6",
+   "tick": 4555,
+   "game_date": "1079.03.09",
+   "id": 31269,
+   "name": "Iziaslav",
+   "house_name": "Rurikid",
+   "dynasty_name": "Rurikid",
+   "culture": "Russian",
+   "culture_key": "russian",
+   "faith": "Orthodoxy",
+   "faith_key": "orthodox",
+   "alive": true,
+   "gold": 184.28,
+   "prestige": 429.04,
+   "piety": 1012.67,
+   "stress": 96,
+   "health": 2.99,
+   "merit": 0.0,
+   "income_breakdown": {
+    "total_monthly": 11.84,
+    "gross_domain": 0.0,
+    "net_domain": 0.0,
+    "total_expenses": 0.0,
+    "net_gold": 0.0
+   },
+   "monthly_change": {
+    "prestige": 3.62,
+    "piety": 2.42,
+    "prestige_tail": 0.0
+   },
+   "dread": 0.0,
+   "age": 55,
+   "is_female": false,
+   "birth_date": -1,
+   "is_imprisoned": false,
+   "culture_id": 66,
+   "faith_id": 24,
+   "house_id": 1597,
+   "dynasty_id": 1597,
+   "is_kin": false,
+   "same_house": false,
+   "same_dynasty": false,
+   "relation": "unrelated",
+   "skills": {
+    "diplomacy": 12,
+    "martial": 21,
+    "stewardship": 3,
+    "intrigue": 0,
+    "learning": 9,
+    "prowess": 7
+   },
+   "traits": [
+    {
+     "id": 74,
+     "name": "trusting",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 48,
+     "name": "chaste",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false,
+     "same_opinion": 10,
+     "opposite_opinion": -10
+    },
+    {
+     "id": 70,
+     "name": "just",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false,
+     "same_opinion": 10,
+     "opposite_opinion": -10
+    },
+    {
+     "id": 18,
+     "name": "education_martial_4",
+     "category": "education",
+     "flags": 7220,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 31,
+     "name": "strategist",
+     "category": "lifestyle",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 232,
+     "name": "logistician",
+     "category": "commander",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 234,
+     "name": "aggressive_attacker",
+     "category": "commander",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    }
+   ],
+   "is_ai": true,
+   "personality": {
+    "honor": 100,
+    "greed": -20,
+    "rationality": 30,
+    "energy": 10,
+    "boldness": 0,
+    "zeal": 20,
+    "vengefulness": -10,
+    "compassion": 20,
+    "sociability": 15,
+    "dominance": 0
+   },
+   "spouses": [
+    {
+     "id": 31510,
+     "alive": true,
+     "matrilineal": false
+    }
+   ],
+   "betrothed": null,
+   "spouse_id": 31510,
+   "father_id": 25755,
+   "mother_id": 27954,
+   "children": [
+    35350,
+    36181,
+    36922,
+    38579,
+    66318,
+    70624
+   ],
+   "liege_id": 0,
+   "designated_heir_id": null,
+   "top_liege_id": 31269,
+   "has_realm": true,
+   "domain_size": 4,
+   "realm_size": 13,
+   "vassal_count": 17,
+   "military_strength": 2169,
+   "primary_title_id": 3497,
+   "primary_title_name": "Ruthenia",
+   "primary_title_key": "k_ruthenia",
+   "ruler_tier": 4
+  }
+ },
+ "character_after": {
+  "40447": {
+   "request_id": "63f54ce0-8522-42ee-9fef-10dd4508e173",
+   "tick": 4920,
+   "game_date": "1080.03.09",
+   "id": 40447,
+   "name": "Jagadhekamalla",
+   "house_name": "Kalyani Chalukya",
+   "dynasty_name": "Chalukya",
+   "culture": "Kannada",
+   "culture_key": "kannada",
+   "faith": "Shaivism",
+   "faith_key": "shaivism",
+   "alive": true,
+   "gold": 221.88,
+   "prestige": 343.26,
+   "piety": 10.22,
+   "stress": 17,
+   "health": 4.9,
+   "merit": 0.0,
+   "income_breakdown": {
+    "total_monthly": 2.08,
+    "gross_domain": 0.0,
+    "net_domain": 0.0,
+    "total_expenses": 0.0,
+    "net_gold": 0.0
+   },
+   "monthly_change": {
+    "prestige": 2.25,
+    "piety": 0.2,
+    "prestige_tail": 0.0
+   },
+   "dread": 7.9,
+   "age": 7,
+   "is_female": false,
+   "birth_date": -1,
+   "is_imprisoned": false,
+   "culture_id": 59,
+   "faith_id": 60,
+   "house_id": 10352,
+   "dynasty_id": 2708,
+   "is_kin": false,
+   "same_house": false,
+   "same_dynasty": false,
+   "relation": "unrelated",
+   "skills": {
+    "diplomacy": 2,
+    "martial": 3,
+    "stewardship": 4,
+    "intrigue": 2,
+    "learning": 2,
+    "prowess": 4
+   },
+   "traits": [
+    {
+     "id": 87,
+     "name": "bossy",
+     "category": "congenital",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    }
+   ],
+   "is_ai": true,
+   "personality": {
+    "honor": 15,
+    "greed": 25,
+    "rationality": 15,
+    "energy": 0,
+    "boldness": 25,
+    "zeal": 45,
+    "vengefulness": 35,
+    "compassion": 0,
+    "sociability": 0,
+    "dominance": 0
+   },
+   "spouses": [],
+   "betrothed": null,
+   "spouse_id": null,
+   "father_id": 31443,
+   "mother_id": 46974,
+   "children": [],
+   "liege_id": 0,
+   "designated_heir_id": null,
+   "top_liege_id": 40447,
+   "has_realm": true,
+   "domain_size": 1,
+   "realm_size": 5,
+   "vassal_count": 5,
+   "military_strength": 438,
+   "primary_title_id": 11359,
+   "primary_title_name": "Karnata",
+   "primary_title_key": "k_karnata",
+   "ruler_tier": 4
+  },
+  "15697": {
+   "request_id": "67f99fee-60a6-4cea-b5e1-6fc4e1672a41",
+   "tick": 4920,
+   "game_date": "1080.03.09",
+   "id": 15697,
+   "name": "Chavundaraya",
+   "house_name": "Kalyani Chalukya",
+   "dynasty_name": "Chalukya",
+   "culture": "Kannada",
+   "culture_key": "kannada",
+   "faith": "Shaivism",
+   "faith_key": "shaivism",
+   "alive": true,
+   "gold": 32.08,
+   "prestige": -37.25,
+   "piety": 104.6,
+   "stress": 0,
+   "health": 4.58,
+   "merit": 0.0,
+   "income_breakdown": {
+    "total_monthly": 6.02,
+    "gross_domain": 0.0,
+    "net_domain": 0.0,
+    "total_expenses": 0.0,
+    "net_gold": 0.0
+   },
+   "monthly_change": {
+    "prestige": 1.54,
+    "piety": 2.9,
+    "prestige_tail": 0.0
+   },
+   "dread": 0.0,
+   "age": 12,
+   "is_female": false,
+   "birth_date": -1,
+   "is_imprisoned": false,
+   "culture_id": 59,
+   "faith_id": 60,
+   "house_id": 10352,
+   "dynasty_id": 2708,
+   "is_kin": false,
+   "same_house": false,
+   "same_dynasty": false,
+   "relation": "unrelated",
+   "skills": {
+    "diplomacy": 2,
+    "martial": 6,
+    "stewardship": 11,
+    "intrigue": 0,
+    "learning": 11,
+    "prowess": 5
+   },
+   "traits": [
+    {
+     "id": 68,
+     "name": "content",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false,
+     "same_opinion": 20
+    },
+    {
+     "id": 70,
+     "name": "just",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false,
+     "same_opinion": 10,
+     "opposite_opinion": -10
+    },
+    {
+     "id": 78,
+     "name": "stubborn",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 83,
+     "name": "rowdy",
+     "category": "congenital",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    }
+   ],
+   "is_ai": true,
+   "personality": {
+    "honor": 100,
+    "greed": -50,
+    "rationality": -5,
+    "energy": -10,
+    "boldness": -10,
+    "zeal": 45,
+    "vengefulness": 70,
+    "compassion": -15,
+    "sociability": 5,
+    "dominance": 0
+   },
+   "spouses": [],
+   "betrothed": {
+    "id": 66997,
+    "matrilineal": false
+   },
+   "spouse_id": null,
+   "father_id": 31918,
+   "mother_id": 46977,
+   "children": [],
+   "liege_id": 0,
+   "designated_heir_id": null,
+   "top_liege_id": 15697,
+   "has_realm": true,
+   "domain_size": 1,
+   "realm_size": 4,
+   "vassal_count": 5,
+   "military_strength": 1022,
+   "primary_title_id": 11274,
+   "primary_title_name": "Maharastra",
+   "primary_title_key": "k_maharastra",
+   "ruler_tier": 4
+  },
+  "32765": {
+   "request_id": "efae4f91-0be8-4124-9b79-5af6c9e8d7d6",
+   "tick": 4920,
+   "game_date": "1080.03.09",
+   "id": 32765,
+   "name": "Kirtivarman",
+   "house_name": "Kalyani Chalukya",
+   "dynasty_name": "Chalukya",
+   "culture": "Kannada",
+   "culture_key": "kannada",
+   "faith": "Shaivism",
+   "faith_key": "shaivism",
+   "alive": true,
+   "gold": 42.9,
+   "prestige": 823.42,
+   "piety": 33.6,
+   "stress": 0,
+   "health": 3.68,
+   "merit": 0.0,
+   "income_breakdown": {
+    "total_monthly": 0.0,
+    "gross_domain": 0.0,
+    "net_domain": 0.0,
+    "total_expenses": 0.0,
+    "net_gold": 0.0
+   },
+   "monthly_change": {
+    "prestige": 0.0,
+    "piety": -0.1,
+    "prestige_tail": 0.0
+   },
+   "dread": 0.0,
+   "age": 48,
+   "is_female": false,
+   "birth_date": -1,
+   "is_imprisoned": false,
+   "culture_id": 59,
+   "faith_id": 60,
+   "house_id": 10352,
+   "dynasty_id": 2708,
+   "is_kin": false,
+   "same_house": false,
+   "same_dynasty": false,
+   "relation": "unrelated",
+   "skills": {
+    "diplomacy": 0,
+    "martial": 1,
+    "stewardship": 11,
+    "intrigue": 11,
+    "learning": 9,
+    "prowess": 13
+   },
+   "traits": [
+    {
+     "id": 58,
+     "name": "impatient",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false,
+     "opposite_opinion": -15
+    },
+    {
+     "id": 48,
+     "name": "chaste",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false,
+     "same_opinion": 10,
+     "opposite_opinion": -10
+    },
+    {
+     "id": 51,
+     "name": "greedy",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 0,
+     "name": "education_intrigue_1",
+     "category": "education",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 29,
+     "name": "lifestyle_blademaster",
+     "category": "lifestyle",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    }
+   ],
+   "is_ai": true,
+   "personality": {
+    "honor": 10,
+    "greed": 100,
+    "rationality": -35,
+    "energy": 20,
+    "boldness": 20,
+    "zeal": 55,
+    "vengefulness": 10,
+    "compassion": -20,
+    "sociability": -20,
+    "dominance": 0
+   },
+   "spouses": [
+    {
+     "id": 62472,
+     "alive": true,
+     "matrilineal": false
+    }
+   ],
+   "betrothed": null,
+   "spouse_id": 62472,
+   "father_id": 28053,
+   "mother_id": null,
+   "children": [
+    70121,
+    72632
+   ],
+   "liege_id": 0,
+   "designated_heir_id": null,
+   "top_liege_id": 32765,
+   "has_realm": false,
+   "domain_size": 0,
+   "realm_size": 0,
+   "vassal_count": 0,
+   "military_strength": 0
+  },
+  "28053": {
+   "request_id": "aa774afc-612a-4267-a50f-a2b235d93a68",
+   "tick": 4920,
+   "game_date": "1080.03.09",
+   "id": 28053,
+   "name": "Somesvara",
+   "house_name": "Kalyani Chalukya",
+   "dynasty_name": "Chalukya",
+   "culture": "Kannada",
+   "culture_key": "kannada",
+   "faith": "Shaivism",
+   "faith_key": "shaivism",
+   "alive": false,
+   "gold": 0.0,
+   "prestige": 0.0,
+   "piety": 0.0,
+   "stress": 0,
+   "health": 0.0,
+   "income_breakdown": {
+    "total_monthly": 0.0,
+    "gross_domain": 0.0,
+    "net_domain": 0.0,
+    "total_expenses": 0.0,
+    "net_gold": 0.0
+   },
+   "dread": 0.0,
+   "age": 77,
+   "is_female": false,
+   "birth_date": -1,
+   "is_imprisoned": false,
+   "culture_id": 59,
+   "faith_id": 60,
+   "house_id": 10352,
+   "dynasty_id": 2708,
+   "is_kin": false,
+   "same_house": false,
+   "same_dynasty": false,
+   "relation": "unrelated",
+   "skills": {
+    "diplomacy": 6,
+    "martial": 25,
+    "stewardship": 5,
+    "intrigue": 0,
+    "learning": 7,
+    "prowess": 9
+   },
+   "traits": [
+    {
+     "id": 67,
+     "name": "ambitious",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false,
+     "same_opinion": -15
+    },
+    {
+     "id": 82,
+     "name": "forgiving",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false,
+     "same_opinion": 10,
+     "opposite_opinion": -10
+    },
+    {
+     "id": 72,
+     "name": "zealous",
+     "category": "personality",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false,
+     "opposite_opinion": -10
+    },
+    {
+     "id": 18,
+     "name": "education_martial_4",
+     "category": "education",
+     "flags": 7220,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 32,
+     "name": "overseer",
+     "category": "lifestyle",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 33,
+     "name": "gallant",
+     "category": "lifestyle",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 246,
+     "name": "cautious_leader",
+     "category": "commander",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 236,
+     "name": "forder",
+     "category": "commander",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 93,
+     "name": "flagellant",
+     "category": "other",
+     "flags": 7204,
+     "is_genetic": false,
+     "is_physical": false,
+     "is_education": false,
+     "is_incapacitating": false
+    },
+    {
+     "id": 158,
+     "name": "strong",
+     "category": "other",
+     "flags": 7205,
+     "is_genetic": false,
+     "is_physical": true,
+     "is_education": false,
+     "is_incapacitating": false
+    }
+   ],
+   "is_ai": false,
+   "personality": {},
+   "spouses": [
+    {
+     "id": 28633,
+     "alive": false
+    },
+    {
+     "id": 29720,
+     "alive": false
+    },
+    {
+     "id": 62320,
+     "alive": true,
+     "matrilineal": false
+    }
+   ],
+   "betrothed": null,
+   "spouse_id": 62320,
+   "father_id": 25919,
+   "mother_id": null,
+   "children": [
+    31443,
+    31918,
+    32314,
+    32765,
+    42225
+   ],
+   "liege_id": 0,
+   "designated_heir_id": null,
+   "top_liege_id": 28053,
+   "has_realm": false,
+   "domain_size": 0,
+   "realm_size": 0,
+   "vassal_count": 0,
+   "military_strength": 0
+  }
+ },
+ "realm_after": {
+  "40447": {
+   "character_id": 40447,
+   "has_realm": true,
+   "domain_size": 1,
+   "realm_total_counties": 15,
+   "primary_title_key": "k_karnata",
+   "title_tier": 4
+  },
+  "32314": {
+   "character_id": 32314,
+   "has_realm": true,
+   "domain_size": 1,
+   "realm_total_counties": 7,
+   "primary_title_key": "k_telingana",
+   "title_tier": 4
+  },
+  "32765": {
+   "character_id": 32765,
+   "has_realm": false,
+   "domain_size": null,
+   "realm_total_counties": null,
+   "primary_title_key": null,
+   "title_tier": null
+  },
+  "35350": {
+   "character_id": 35350,
+   "has_realm": true,
+   "domain_size": 6,
+   "realm_total_counties": 14,
+   "primary_title_key": "k_ruthenia",
+   "title_tier": 4
+  },
+  "36181": {
+   "character_id": 36181,
+   "has_realm": true,
+   "domain_size": 3,
+   "realm_total_counties": 22,
+   "primary_title_key": "k_galicia-volhynia",
+   "title_tier": 4
+  },
+  "36922": {
+   "character_id": 36922,
+   "has_realm": true,
+   "domain_size": 2,
+   "realm_total_counties": 6,
+   "primary_title_key": "k_white_rus",
+   "title_tier": 4
+  }
+ },
+ "deaths": {
+  "28053": {
+   "ruler": 28053,
+   "last_forecast_date": "1079.03.09",
+   "death_seen": "1080.03.09",
+   "forecast": {
+    "takers": [
+     40447,
+     32314,
+     32765
+    ],
+    "primary_heir_id": 40447,
+    "younger": [
+     {
+      "id": 32314,
+      "fate": "leaves_realm",
+      "why": "a title of your tier is his share (title_by: the game's per-title heir): he ranks with your heir and leaves the realm with its counties (the law creates it at your death)",
+      "name": "Jayasimha",
+      "takes": [
+       11324
+      ],
+      "takes_title": {
+       "title": "k_maharastra",
+       "title_id": 11274,
+       "created": true,
+       "counties": {
+        "in_your_realm": 13,
+        "of": 17,
+        "county_ids": [
+         11276,
+         11281,
+         11285,
+         11309,
+         11314,
+         11319,
+         11324,
+         11329,
+         11335,
+         11340,
+         11344,
+         11350,
+         11355
+        ],
+        "development": 144
+       }
+      },
+      "title_by": {
+       "source": "per_title_heir",
+       "his_title_id": 11324,
+       "why": "the game's per-title heir (query_title_succession_map) gives him a county of this title, and the game steers a partition heir to the title he already has land in (common/defines/00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY)"
+      }
+     },
+     {
+      "id": 32765,
+      "fate": "leaves_realm",
+      "why": "the law gives at least as many titles of your tier (held or created) as you have younger heirs up to him: he ranks with your heir and leaves the realm with one of them. which title of your tier is his is not read: the game's per-title heir names none of these titles' counties for him, and the game hands them out by its own score (00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY, PARTITION_SCORE_PER_OTHER_COUNTY) and may give a created title to your primary heir: he takes one of may_take (tier_titles has their land)",
+      "name": "Kirtivarman",
+      "takes": [],
+      "takes_title": null,
+      "may_take": [
+       "k_telingana",
+       "k_gujarat"
+      ]
+     }
+    ],
+    "tier_titles": {
+     "titles": [
+      {
+       "title": "k_maharastra",
+       "title_id": 11274,
+       "state": "created",
+       "counties_in_your_realm": 13,
+       "development": 144,
+       "given_to": 32314
+      },
+      {
+       "title": "k_telingana",
+       "title_id": 11531,
+       "state": "created",
+       "counties_in_your_realm": 7,
+       "development": 71
+      },
+      {
+       "title": "k_gujarat",
+       "title_id": 10625,
+       "state": "may_be_created",
+       "counties_in_your_realm": 1,
+       "development": 17
+      }
+     ],
+     "per_son": "which title of your tier is his is not read: the game's per-title heir names none of these titles' counties for him, and the game hands them out by its own score (00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY, PARTITION_SCORE_PER_OTHER_COUNTY) and may give a created title to your primary heir: he takes one of may_take (tier_titles has their land)",
+     "land_may_leave": {
+      "sons": 2,
+      "counties_at_most": 20,
+      "why": "each younger son who leaves takes one title of your tier; a title takes at most its counties in your realm with it, and your primary heir may keep some of them. The least that leaves is not read"
+     }
+    },
+    "tier_search": {
+     "tier": 4,
+     "census_counties": 36,
+     "realm_counties": 36,
+     "realm_counties_covered": 36,
+     "complete": true,
+     "may_be_created": [
+      {
+       "title": "k_gujarat",
+       "title_id": 10625,
+       "created": null,
+       "may_be_created": true,
+       "counties": {
+        "in_your_realm": 1,
+        "of": 13,
+        "bar": 7,
+        "county_ids": [
+         10689
+        ],
+        "development": 17
+       }
+      }
+     ]
+    }
+   },
+   "sons_now": [
+    {
+     "id": 40447,
+     "name": "Jagadhekamalla",
+     "dead": false,
+     "liege_id": 0,
+     "independent": true,
+     "top_liege_id": 40447,
+     "primary_title": "k_karnata",
+     "title_tier": 4,
+     "realm_total_counties": 15,
+     "census_counties": 15,
+     "census_development": 175
+    },
+    {
+     "id": 32314,
+     "name": "Jayasimha",
+     "dead": false,
+     "liege_id": 0,
+     "independent": true,
+     "top_liege_id": 32314,
+     "primary_title": "k_telingana",
+     "title_tier": 4,
+     "realm_total_counties": 7,
+     "census_counties": 7,
+     "census_development": 73
+    },
+    {
+     "id": 32765,
+     "name": "Kirtivarman",
+     "dead": false,
+     "liege_id": 0,
+     "independent": true,
+     "top_liege_id": 32765,
+     "primary_title": null,
+     "title_tier": null,
+     "realm_total_counties": null,
+     "census_counties": 0,
+     "census_development": 0
+    }
+   ],
+   "creation": [
+    {
+     "title": "k_gujarat",
+     "n": 1,
+     "N": 13,
+     "holder_before": "?",
+     "created_at_death": false,
+     "events_since_last_forecast": [],
+     "holder_now": null
+    },
+    {
+     "title": "k_malwa",
+     "n": 2,
+     "N": 12,
+     "holder_before": "?",
+     "created_at_death": false,
+     "events_since_last_forecast": [
+      [
+       "1079.05.11",
+       "inheritance",
+       68173
+      ]
+     ],
+     "holder_now": 68173
+    },
+    {
+     "title": "k_maharastra",
+     "n": 13,
+     "N": 17,
+     "holder_before": "?",
+     "created_at_death": true,
+     "events_since_last_forecast": [
+      [
+       "1079.06.26",
+       "inheritance",
+       15697
+      ],
+      [
+       "1079.06.26",
+       "created",
+       28053
+      ]
+     ],
+     "holder_now": 15697
+    },
+    {
+     "title": "k_karnata",
+     "n": 13,
+     "N": 14,
+     "holder_before": "?",
+     "created_at_death": false,
+     "events_since_last_forecast": [
+      [
+       "1079.06.26",
+       "inheritance",
+       40447
+      ]
+     ],
+     "holder_now": 40447
+    },
+    {
+     "title": "k_telingana",
+     "n": 7,
+     "N": 7,
+     "holder_before": "?",
+     "created_at_death": true,
+     "events_since_last_forecast": [
+      [
+       "1079.06.26",
+       "inheritance",
+       32314
+      ],
+      [
+       "1079.06.26",
+       "created",
+       28053
+      ]
+     ],
+     "holder_now": 32314
+    }
+   ]
+  },
+  "31269": {
+   "ruler": 31269,
+   "last_forecast_date": "1079.03.09",
+   "death_seen": "1080.03.09",
+   "forecast": {
+    "takers": [
+     35350,
+     36181,
+     36922
+    ],
+    "primary_heir_id": 35350,
+    "younger": [
+     {
+      "id": 36181,
+      "fate": "leaves_realm",
+      "why": "a title of your tier is his share (title_by: the game's per-title heir): he ranks with your heir and leaves the realm with its counties",
+      "name": "Mstislav",
+      "takes": [
+       3389,
+       3506
+      ],
+      "takes_title": {
+       "title": "k_galicia-volhynia",
+       "title_id": 3389,
+       "held": true,
+       "counties": {
+        "in_your_realm": 11,
+        "of": 11,
+        "county_ids": [
+         3391,
+         3397,
+         3401,
+         3406,
+         3411,
+         3416,
+         3422,
+         3426,
+         3431,
+         3436,
+         3439
+        ],
+        "development": 86
+       }
+      },
+      "title_by": {
+       "source": "per_title_heir",
+       "his_title_id": 3389,
+       "why": "the game's per-title heir (query_title_succession_map) gives him a county of this title, and the game steers a partition heir to the title he already has land in (common/defines/00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY)"
+      }
+     },
+     {
+      "id": 36922,
+      "fate": "may_leave_realm",
+      "why": "no title of your tier the law certainly gives is left for him, but an unheld title of your tier holds some of your realm's counties under the more-than-half bar (tier_search.may_be_created): the game has created a title under that bar at a ruler's death, and left another uncreated; given one he ranks with your heir and leaves the realm. Unknown, not 'stays'",
+      "name": "Sviatopolk",
+      "takes": [
+       3510
+      ],
+      "takes_title": null,
+      "may_take": [
+       "k_white_rus",
+       "k_caucasus",
+       "k_moldavia"
+      ]
+     }
+    ],
+    "tier_titles": {
+     "titles": [
+      {
+       "title": "k_galicia-volhynia",
+       "title_id": 3389,
+       "state": "held",
+       "counties_in_your_realm": 11,
+       "development": 86,
+       "given_to": 36181
+      },
+      {
+       "title": "k_white_rus",
+       "title_id": 3661,
+       "state": "may_be_created",
+       "counties_in_your_realm": 6,
+       "development": 35
+      },
+      {
+       "title": "k_caucasus",
+       "title_id": 3961,
+       "state": "may_be_created",
+       "counties_in_your_realm": 1,
+       "development": 5
+      },
+      {
+       "title": "k_moldavia",
+       "title_id": 6763,
+       "state": "may_be_created",
+       "counties_in_your_realm": 4,
+       "development": 22
+      }
+     ],
+     "per_son": "which title of your tier is his is not read: the game's per-title heir names none of these titles' counties for him, and the game hands them out by its own score (00_defines.txt PARTITION_SCORE_PER_OWN_COUNTY, PARTITION_SCORE_PER_OTHER_COUNTY) and may give a created title to your primary heir: he takes one of may_take (tier_titles has their land)",
+     "land_may_leave": {
+      "sons": 2,
+      "counties_at_most": 17,
+      "why": "each younger son who leaves takes one title of your tier; a title takes at most its counties in your realm with it, and your primary heir may keep some of them. The least that leaves is not read"
+     }
+    },
+    "tier_search": {
+     "tier": 4,
+     "census_counties": 31,
+     "realm_counties": 31,
+     "realm_counties_covered": 31,
+     "complete": true,
+     "may_be_created": [
+      {
+       "title": "k_white_rus",
+       "title_id": 3661,
+       "created": null,
+       "may_be_created": true,
+       "counties": {
+        "in_your_realm": 6,
+        "of": 17,
+        "bar": 9,
+        "county_ids": [
+         3666,
+         3670,
+         3674,
+         3678,
+         3682,
+         3685
+        ],
+        "development": 35
+       }
+      },
+      {
+       "title": "k_caucasus",
+       "title_id": 3961,
+       "created": null,
+       "may_be_created": true,
+       "counties": {
+        "in_your_realm": 1,
+        "of": 14,
+        "bar": 8,
+        "county_ids": [
+         3976
+        ],
+        "development": 5
+       }
+      },
+      {
+       "title": "k_moldavia",
+       "title_id": 6763,
+       "created": null,
+       "may_be_created": true,
+       "counties": {
+        "in_your_realm": 4,
+        "of": 14,
+        "bar": 8,
+        "county_ids": [
+         6765,
+         6771,
+         6775,
+         6778
+        ],
+        "development": 22
+       }
+      }
+     ]
+    }
+   },
+   "sons_now": [
+    {
+     "id": 35350,
+     "name": "Yaropolk",
+     "dead": false,
+     "liege_id": 0,
+     "independent": true,
+     "top_liege_id": 35350,
+     "primary_title": "k_ruthenia",
+     "title_tier": 4,
+     "realm_total_counties": 14,
+     "census_counties": 14,
+     "census_development": 105
+    },
+    {
+     "id": 36181,
+     "name": "Mstislav",
+     "dead": false,
+     "liege_id": 0,
+     "independent": true,
+     "top_liege_id": 36181,
+     "primary_title": "k_galicia-volhynia",
+     "title_tier": 4,
+     "realm_total_counties": 22,
+     "census_counties": 22,
+     "census_development": 135
+    },
+    {
+     "id": 36922,
+     "name": "Sviatopolk",
+     "dead": false,
+     "liege_id": 0,
+     "independent": true,
+     "top_liege_id": 36922,
+     "primary_title": "k_white_rus",
+     "title_tier": 4,
+     "realm_total_counties": 6,
+     "census_counties": 6,
+     "census_development": 31
+    }
+   ],
+   "creation": [
+    {
+     "title": "k_galicia-volhynia",
+     "n": 11,
+     "N": 11,
+     "holder_before": "?",
+     "created_at_death": false,
+     "events_since_last_forecast": [
+      [
+       "1079.04.30",
+       "inheritance",
+       36181
+      ]
+     ],
+     "holder_now": 36181
+    },
+    {
+     "title": "k_ruthenia",
+     "n": 9,
+     "N": 23,
+     "holder_before": "?",
+     "created_at_death": false,
+     "events_since_last_forecast": [
+      [
+       "1079.04.30",
+       "inheritance",
+       35350
+      ]
+     ],
+     "holder_now": 35350
+    },
+    {
+     "title": "k_white_rus",
+     "n": 6,
+     "N": 17,
+     "holder_before": "?",
+     "created_at_death": true,
+     "events_since_last_forecast": [
+      [
+       "1079.04.30",
+       "inheritance",
+       36922
+      ],
+      [
+       "1079.04.30",
+       "created",
+       31269
+      ]
+     ],
+     "holder_now": 36922
+    },
+    {
+     "title": "k_caucasus",
+     "n": 1,
+     "N": 14,
+     "holder_before": "?",
+     "created_at_death": false,
+     "events_since_last_forecast": [],
+     "holder_now": null
+    },
+    {
+     "title": "k_moldavia",
+     "n": 4,
+     "N": 14,
+     "holder_before": "?",
+     "created_at_death": false,
+     "events_since_last_forecast": [],
+     "holder_now": null
+    }
+   ]
+  },
+  "29767": {
+   "ruler": 29767,
+   "last_forecast_date": "1071.09.22",
+   "death_seen": "1072.09.22",
+   "forecast": {
+    "takers": [
+     36360,
+     36813
+    ],
+    "primary_heir_id": 36360,
+    "younger": [
+     {
+      "id": 36813,
+      "fate": "stays_vassal",
+      "why": "no title of your tier is left for him (none held beyond the primary one, and no unheld title of your tier holds any of your realm's counties: every such title over your realm's counties was checked, and the law creates only a title of your tier, duchy or kingdom): his share is below your tier and he stays in the realm as your heir's vassal",
+      "name": "Ólafr",
+      "takes": [
+       2743,
+       2755,
+       2810
+      ]
+     }
+    ],
+    "tier_titles": null,
+    "tier_search": {
+     "tier": 4,
+     "census_counties": 28,
+     "realm_counties": 28,
+     "realm_counties_covered": 28,
+     "complete": true
+    }
+   },
+   "sons_now": [
+    {
+     "id": 36360,
+     "name": "Magnús",
+     "dead": true,
+     "liege_id": 0,
+     "independent": true,
+     "top_liege_id": 36360,
+     "primary_title": null,
+     "title_tier": null,
+     "realm_total_counties": null,
+     "census_counties": 0,
+     "census_development": 0
+    },
+    {
+     "id": 36813,
+     "name": "Ólafr",
+     "dead": false,
+     "liege_id": 0,
+     "independent": true,
+     "top_liege_id": 36813,
+     "primary_title": "k_norway",
+     "title_tier": 4,
+     "realm_total_counties": 28,
+     "census_counties": 28,
+     "census_development": 102
+    }
+   ],
+   "creation": [
+    {
+     "title": "k_scotland",
+     "n": 2,
+     "N": 26,
+     "holder_before": "?",
+     "created_at_death": false,
+     "events_since_last_forecast": [],
+     "holder_now": 32624
+    },
+    {
+     "title": "k_norway",
+     "n": 26,
+     "N": 30,
+     "holder_before": "?",
+     "created_at_death": false,
+     "events_since_last_forecast": [
+      [
+       "1072.05.05",
+       "inheritance",
+       36813
+      ]
+     ],
+     "holder_now": 36813
+    }
+   ]
+  }
+ },
+ "duchies_of_titles": [
+  "MBC 31269 k_white_rus 6/17 [('d_grodno', 2, 3), ('d_pinsk', 4, 4), ('d_minsk', 0, 2), ('d_polotsk', 0, 3), ('d_smolensk', 0, 5)]",
+  "MBC 31269 k_caucasus 1/14 [('d_khazaria', 0, 3), ('d_azov', 1, 3), ('d_alania', 0, 4), ('d_ciscaucasia', 0, 4)]",
+  "MBC 31269 k_moldavia 4/14 [('d_bukovina', 4, 4), ('d_moldova', 0, 6), ('d_bugeac', 0, 4)]",
+  "MBC 28053 k_gujarat 1/13 [('d_gurjara_mandala', 0, 3), ('d_anartta', 0, 3), ('d_saurashtra', 0, 4), ('d_lata', 1, 3)]"
+ ],
+ "timings": [
+  {
+   "tool": "observe",
+   "args": {},
+   "wall_s": 5.715
+  },
+  {
+   "tool": "observe",
+   "args": {},
+   "wall_s": 4.505
+  },
+  {
+   "tool": "observe",
+   "args": {},
+   "wall_s": 4.566
+  },
+  {
+   "tool": "observe",
+   "args": {},
+   "wall_s": 4.513
+  },
+  {
+   "tool": "succession_plan",
+   "args": {},
+   "wall_s": 3.373
+  },
+  {
+   "tool": "succession_plan",
+   "args": {},
+   "wall_s": 3.438
+  },
+  {
+   "tool": "succession_plan",
+   "args": {},
+   "wall_s": 3.401
+  },
+  {
+   "tool": "succession_plan",
+   "args": {},
+   "wall_s": 3.458
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 36911
+   },
+   "wall_s": 0.152
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 32095
+   },
+   "wall_s": 0.448
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 26707
+   },
+   "wall_s": 0.194
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 28469
+   },
+   "wall_s": 0.214
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 37067
+   },
+   "wall_s": 0.082
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 30350
+   },
+   "wall_s": 0.345
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 32828
+   },
+   "wall_s": 0.262
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 35550
+   },
+   "wall_s": 0.212
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 32110
+   },
+   "wall_s": 0.248
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 37241
+   },
+   "wall_s": 0.122
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 34462
+   },
+   "wall_s": 0.111
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 30853
+   },
+   "wall_s": 0.369
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 35156
+   },
+   "wall_s": 0.106
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 28053
+   },
+   "wall_s": 4.284
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 30966
+   },
+   "wall_s": 0.202
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 34252
+   },
+   "wall_s": 0.177
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 28300
+   },
+   "wall_s": 0.232
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 31269
+   },
+   "wall_s": 4.384
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 33419
+   },
+   "wall_s": 0.263
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 29767
+   },
+   "wall_s": 3.481
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 36008
+   },
+   "wall_s": 0.111
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 27959
+   },
+   "wall_s": 1.08
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 32944
+   },
+   "wall_s": 0.124
+  },
+  {
+   "tool": "succession_plan",
+   "args": {
+    "character_id": 30733
+   },
+   "wall_s": 0.299
+  }
+ ]
+}

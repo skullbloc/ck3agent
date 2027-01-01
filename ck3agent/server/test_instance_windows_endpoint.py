@@ -5,6 +5,7 @@ bridge writes endpoint.json there); a change to one side must change both.
 """
 import pytest
 
+from ck3agent.server import instance
 from ck3agent.server.instance import (
     InvalidInstanceId, bridge_endpoint, windows_endpoint_path)
 
@@ -45,3 +46,19 @@ def test_explicit_endpoint_wins_and_linux_stays_unix(monkeypatch):
     assert bridge_endpoint({"CK3_BRIDGE_ENDPOINT": "/tmp/x/endpoint.json"}) == "/tmp/x/endpoint.json"
     monkeypatch.setattr("os.name", "posix")
     assert bridge_endpoint({"LOCALAPPDATA": "C:\\LA"}) is None
+
+
+@pytest.mark.parametrize("extra, folder", [
+    ({}, r"C:\LA\ck3agent"),
+    ({"CK3_INSTANCE_ID": "rival"}, r"C:\LA\ck3agent\inst\rival"),
+    ({"CK3_INSTANCE_ID": "rival", "CK3_INSTANCE_ROOT": r"D:\runs"}, r"D:\runs\rival"),
+])
+def test_every_path_on_windows_is_in_the_endpoints_folder(monkeypatch, extra, folder):
+    """RED before: a named instance's telemetry and session files went to inst\\rival\\inst\\rival."""
+    monkeypatch.delattr(instance.os, "geteuid", raising=False)
+    env = {"LOCALAPPDATA": r"C:\LA", **extra}
+    p = instance.resolve(env=env)
+    back = lambda s: s.replace("/", "\\")
+    assert back(p.state_dir) == folder
+    assert back(p.telemetry_dir) == folder + r"\telemetry"
+    assert instance.windows_endpoint_path(env) == folder + r"\endpoint.json"

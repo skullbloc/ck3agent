@@ -1,0 +1,21 @@
+// Written by test_scheme_window <game> pins, from the game's files: the blocks scheme_window.h was written from.
+inline constexpr Pinned kPins[] = {
+    {"", "common/script_values/00_scheme_values.txt", "base_odds_prediction_target_is_char_value", 11549450747953541390ull},
+    {"", "common/script_values/00_scheme_values.txt", "base_odds_prediction_guts_value", 3668778827407807285ull},
+    {"befriend", "common/script_values/00_scheme_values.txt", "odds_skill_contribution_diplomacy_value", 15963898389190746634ull},
+    {"courting", "common/script_values/00_scheme_values.txt", "odds_skill_contribution_diplomacy_value", 15963898389190746634ull},
+    {"seduce", "common/script_values/00_scheme_values.txt", "odds_skill_contribution_intrigue_value", 0ull},
+    {"befriend", "common/script_values/00_scheme_values.txt", "odds_befriend_scheme_misc_value", 6023882834027077117ull},
+    {"befriend", "common/script_values/00_scheme_values.txt", "odds_gg_same_side_positive_value", 9444014969310819126ull},
+    {"befriend", "common/script_values/00_scheme_values.txt", "odds_gg_opposite_side_negative_value", 2479651186745616527ull},
+    {"courting", "common/script_values/00_scheme_values.txt", "odds_romance_scheme_misc_value", 1332031923148588954ull},
+    {"seduce", "common/script_values/00_scheme_values.txt", "odds_seduce_scheme_misc_value", 0ull},
+    {"befriend", "common/schemes/scheme_types/befriend_scheme.txt", "odds_prediction", 14920979143175546959ull},
+    {"courting", "common/schemes/scheme_types/court_scheme.txt", "odds_prediction", 8441350742608305472ull},
+    {"seduce", "common/schemes/scheme_types/seduce_scheme.txt", "odds_prediction", 0ull},
+    {"seduce", "common/schemes/scheme_types/seduce_scheme.txt", "use_secrecy", 0ull},
+    {"seduce", "common/scripted_effects/00_interaction_effects.txt", "seduce_interaction_stress_effect", 0ull},
+    {"befriend", "common/character_interactions/00_scheme_interactions.txt", "befriend_interaction", 9491781558188191542ull},
+    {"courting", "common/character_interactions/00_scheme_interactions.txt", "court_interaction", 6705455457611865849ull},
+    {"seduce", "common/character_interactions/00_scheme_interactions.txt", "seduce_interaction", 0ull},
+};

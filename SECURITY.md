@@ -8,12 +8,12 @@ not, and how to report a problem.
 
 | Version | Supported |
 |---------|-----------|
-| the latest release (2026.10.x) | yes |
+| the latest release | yes |
 | anything older | no: upgrade |
 
 Each release supports one CK3 build ([docs/supported-versions.md](docs/supported-versions.md));
 fixes ship as a new release, never as a patch to an old one. In scope:
-`libck3_bridge.so`, the `ck3agent` CLI and MCP server, the installer scripts,
+`libck3_bridge.so` and `msacm32.dll`, the `ck3agent` CLI and MCP server, the installer scripts,
 the release workflow and its artifacts.
 
 ## Threat model
@@ -31,6 +31,12 @@ the release workflow and its artifacts.
   `CK3_INSTANCE_ID`, so they accept and refuse the same values.
   `CK3_INSTANCE_LAYOUT=legacy` turns all of this off: a 0666 socket in `/tmp`
   that any local user can reach.
+- **On Windows.** The bridge (`msacm32.dll`) listens on a TCP port of
+  127.0.0.1 only, with no Unix socket and no check of the caller's user. It
+  writes the port and a random token to
+  `%LOCALAPPDATA%\ck3agent\endpoint.json`, and closes a connection whose first
+  line is not that token. Whoever can read that file, which is every program
+  running as you and an administrator, can read and steer the game.
 - **Bridge files.** Every file the bridge writes (logs and their archives,
   flag and lock files, telemetry, the experiment's session files)
   is created 0600 (0644 in the legacy layout), tightened if it already exists,
@@ -50,14 +56,15 @@ the release workflow and its artifacts.
 - **Debug verbs.** `memory_probe` and `resolve_global` read raw memory.
   `inject_mouse_click` and `select_observe_default` send synthetic mouse
   clicks. `set_cb_selector_override` hands client-supplied pointers to the engine.
+  `query_asked_as_played` reads the bridge's own counters of one of its hooks.
   Release builds leave out their registry entries and handler code, so these
   verbs do not exist in a release `.so`. Calling one returns
   `error: unavailable_in_release`. They are compiled in only when the bridge
   is built with `CK3_BRIDGE_DEBUG_VERBS=ON`, and then anything that can reach
   the socket can use them. Release replies also carry no process memory
   addresses; debug builds add some to diagnostic fields.
-- **Network.** The bridge never opens a network connection. The Python side
-  talks to the local socket and, through your MCP host, to Anthropic.
+- **Network.** The bridge never connects to anything. On Linux it listens on
+  a Unix socket, on Windows on a loopback TCP port. The Python side talks to it and, through your MCP host, to Anthropic.
 - **Single-player only.** Do not use ck3agent in multiplayer, Ironman or
   achievement runs.
 
@@ -66,8 +73,10 @@ own code, Steam, and your MCP host.
 
 ## Reporting a vulnerability
 
-Open a [private security advisory](https://github.com/skullbloc/ck3agent/security/advisories/new).
-If that form is unavailable, send a private message to the maintainer
-([@stebbins](https://github.com/stebbins)) on GitHub with "ck3agent security"
-in the first line. Do not file public issues for security problems. We
+Report it privately through GitHub's private vulnerability reporting: on the
+repository's **Security** tab, choose **Report a vulnerability**
+([direct link](https://github.com/skullbloc/ck3agent/security/advisories/new)).
+If that form is unavailable to you, open an issue that says only that you have
+a security report and asks for a private contact, with no details. Do not file
+public issues that describe security problems. We
 acknowledge within 7 days and aim to fix within 90 days.

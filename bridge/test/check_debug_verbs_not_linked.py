@@ -13,6 +13,7 @@ import sys
 HANDLERS = (
     "bridge::do_query_memory_probe(",
     "bridge::do_query_resolve_global(",
+    "bridge::do_query_asked_as_played(",
     "bridge::do_inject_mouse_click(",
     "bridge::do_select_observe_default(",
     "bridge::do_set_cb_selector_override(",

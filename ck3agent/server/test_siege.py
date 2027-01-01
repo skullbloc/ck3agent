@@ -61,12 +61,10 @@ def test_replay_the_eleven_full_not_fallen_rows_read_progress_unread_now():
                  "query_wars": {"wars": [{"war_id": r["war_id"], "sieges": r["sieges"]}]},
                  "query_war_score_breakdown": {"total_warscore": 0, "occupation_score": r["occupation_score"] or 0},
                  "query_war_stance": {}})
-        R._WAR_STANCE_UNSERVED.clear()
         (w,) = run(R._war_stance_view(gw, BJORN))["wars"]
         codes = [x["code"] for x in w["limitations"]]
         assert "siege_full_not_fallen" not in codes and "siege_progress_unread" in codes, codes
-        # an attacker's war: no stall verdict on an unread siege; a defender's war is never a stall
-        assert w["stall_suspect"] is (None if r["side"] == "attacker" else False)
+        assert "stall_suspect" not in w
         hit += 1
     assert hit == 11
 
@@ -110,13 +108,12 @@ def test_the_stance_view_on_new_rows():
     def view(sieges):
         gw = Gw({"get_active_wars": {"wars": [war]}, "query_wars": {"wars": [{"war_id": 77, "sieges": sieges}]},
                  "query_war_score_breakdown": {"total_warscore": 0, "occupation_score": 0}, "query_war_stance": {}})
-        R._WAR_STANCE_UNSERVED.clear()
         return run(R._war_stance_view(gw, BJORN))["wars"][0]
 
     w = view([dict(ROW, status="progressing", eta_days=542)])
-    assert w["stall_suspect"] is False and not any(x["code"].startswith("siege") for x in w["limitations"])
+    assert not any(x["code"].startswith("siege") for x in w["limitations"])
     w = view([dict(ROW, status="blocked", blocker="garrison_larger", garrison=1000, men=775)])
-    assert w["stall_suspect"] is None and "sieges_blocked" in [x["code"] for x in w["limitations"]]
+    assert "sieges_blocked" in [x["code"] for x in w["limitations"]]
 
 
 # ── war side: one definition ──────────────────────────────────────────────────────────────────────────────
@@ -138,7 +135,9 @@ def test_war5_reads_attacker_in_both_readers_now():
     assert R.my_war_side(w, BJORN) == "attacker"
     gw = Gw({"query_character": lambda p: {"id": p["character_id"], "military_strength": 1000}})
     cs = run(R.committed_strength(gw, BJORN, {"wars": [w]}))
-    assert cs["wars"][0]["side"] == "attacker" and 5 in cs["offensive_open"]
+    assert cs["wars"][0]["side"] == "attacker"
+    # he fights on the attacker's side and another leads: not an offensive of his
+    assert cs["wars"][0]["joined_war_led_by"] == w["attacker_id"] and cs["offensive_open"] == []
 
 
 def test_CONTROL_the_pre_fix_expression_reads_defender_for_war5():

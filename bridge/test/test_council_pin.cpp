@@ -2,7 +2,7 @@
 // (bridge/include/council_pin.h, bridge/src/council_suppress_hook.cpp).
 //
 // Fixture: the 867 start dump (BuildID e61ff264...), read
-// 2026-11-14 with re/coredump/core_reader.py:
+// 2026-11-14 from a core dump:
 //   character 14859: CCharacter 0x7f8f0df16210, u32 at +0x18 = 0x3a0b (14859);
 //     its CAIStrategy 0x7f8f2fe041e0 (*(*(char+0x1a8)+0x278)) holds at +0x18
 //     the CCharacter POINTER 0x7f8f0df16210, whose low 24 bits are 15819280.
@@ -103,10 +103,12 @@ int main() {
     }
 
     // 6. The arm verdict and its reply words.
-    check(cp::arm_verdict(false, true, true) == cp::Arm::kNoPosition, "6a: no position");
-    check(cp::arm_verdict(true, false, true) == cp::Arm::kNotApplied, "6b: read-back differs -> not_applied");
-    check(cp::arm_verdict(true, true, false) == cp::Arm::kNotSeated, "6c: not a controlled character -> not_seated (default off)");
-    check(cp::arm_verdict(true, true, true) == cp::Arm::kPinned, "6d: pinned");
+    check(cp::arm_verdict(false, true, true, true) == cp::Arm::kNoPosition, "6a: no position");
+    check(cp::arm_verdict(true, false, true, true) == cp::Arm::kNotApplied, "6b: read-back differs -> not_applied");
+    check(cp::arm_verdict(true, true, false, true) == cp::Arm::kNotSeated, "6c: not a controlled character -> not_seated (default off)");
+    check(cp::arm_verdict(true, true, true, true) == cp::Arm::kPinned, "6d: pinned");
+    check(cp::arm_verdict(true, true, true, false) == cp::Arm::kNoHook &&
+          !std::strcmp(cp::arm_name(cp::Arm::kNoHook), "not_held_on_this_build"), "6e: no hook -> not called pinned");
     check(!std::strcmp(cp::arm_name(cp::Arm::kPinned), "pinned") &&
           !std::strcmp(cp::arm_name(cp::Arm::kNotSeated), "not_seated") &&
           !std::strcmp(cp::arm_name(cp::Arm::kNotApplied), "not_applied") &&

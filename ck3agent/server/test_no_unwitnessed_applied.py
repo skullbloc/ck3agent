@@ -26,6 +26,18 @@ import sys
 
 import pytest
 
+#: nine values a seat might choose
+GENOME = {"boldness": 85, "energy": 90, "greed": -20, "rationality": 50, "vengefulness": 30, "compassion": -10,
+          "honor": 20, "zeal": 40, "sociability": 30}
+
+
+
+@pytest.fixture(autouse=True)
+def _campaign_mode(monkeypatch):
+    """These rows grade control/add mechanics on arbitrary characters: the setting for
+    several rulers is on. Without it: test_player_parity."""
+    monkeypatch.setenv("CK3_CAMPAIGN_MULTI_REALM", "1")
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 
 redesign = pytest.importorskip("redesign")
@@ -210,7 +222,7 @@ def test_a_HUNG_gateway_never_reports_applied(monkeypatch):
     for action, kw in sorted(WRITE_ACTIONS.items()):
         out = asyncio.run(redesign.session_impl(gw, action, **kw))
         assert out.get("verdict") != "applied" and out.get("ok") is False, (action, out)
-    out = asyncio.run(redesign.set_phase_impl(gw, phase="expansion", character_id=30853))
+    out = asyncio.run(redesign.set_phase_impl(gw, overrides=GENOME, character_id=30853))
     assert out.get("verdict") != "applied" and out.get("ok") is False, out
 
 

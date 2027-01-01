@@ -780,6 +780,14 @@ def test_MUTANT_A2_a_slot_poll_that_sleeps_on_the_game_thread_reds(tree):
     assert _A2_ROW in fails, fails
 
 
+def test_the_waits_that_are_allowed_on_the_game_thread_are_bounded(tree):
+    import re
+    head = (tree / "include" / "scope_slot_policy.h").read_text()
+    assert int(re.search(r"ARM_WAIT_US = (\d+);", head)[1]) <= 5000
+    src = (tree / "src" / "intent_dispatch.cpp").read_text()
+    assert len(re.findall(r"\bscope_arm_nap\b", src)) == 2, "the nap is for slot_free_or_waited alone, which bounds it"
+
+
 # ── row F2: no reply advises running the clock.
 # Without the rule it reds on the nine sites the witness listed
 # ("Game must be unpaused for … one tick", pause_state_required).
@@ -1046,17 +1054,18 @@ def test_MUTANT_G_forwarder_that_reads_before_forwarding_is_graded_by_its_own_bo
 
 
 _SNAP = "src/snapshot.cpp"
-#: The declarations' place in is_game_thread_action. None stands since
-#: respond_event's went with the handler; the mutants plant theirs
+#: The declarations' place in is_game_thread_action; the mutants plant theirs
 #: after this line.
 _DECL_ANCHOR = "    // respond_event's, went with the handler).\n"
 
 
-def test_no_declared_exception_stands():
-    """is_game_thread_action carries no game-thread-ok declaration, and the
-    harness parses that as none (not as a parse that found nothing to read)."""
+def test_one_declared_exception_stands():
+    """is_game_thread_action carries one game-thread-ok declaration, script_action's bounded wait for the
+    main thread's frame (game_state_hold.h), and no other."""
     decl, bad = S.game_thread_ok(S.Bridge(BRIDGE))
-    assert decl == {} and bad == [], (decl, bad)
+    assert list(decl) == [("script_action", "sleep")] and bad == [], (decl, bad)
+    assert "wait_free(" in (BRIDGE / _AH).read_text() and "kGameStateWaitUs = 2000000" in (
+        BRIDGE / "include/game_state_hold.h").read_text()
     assert (BRIDGE / _SNAP).read_text().count(_DECL_ANCHOR) == 1
 
 

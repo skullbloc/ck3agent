@@ -1,20 +1,17 @@
 """Rows from the Carinthia pre-flight, a Munster seated run and the once pre-flight, replayed from its recorded replies.
 
-  1  takes_title named the other son's duchy (a Carinthia test run)        one assignment: takes_title is the tier title in takes
   2  "never at the last step's net" after a 162.5-gold mint        the step's priced one-offs out of the net, said so
   3  change_law refused on price before the game's conditions      law_reach: the game's conditions first; listing filtered
   4  a grant to another liege's vassal refused with no words       the liege chain walked; a grant's later price said
   5  isolate_family_decision cost 350 prestige past the gold rule  in the spending preset's decision keys, effect in news
   7  "spares k_ireland alone again" beside `spared: []`            the list names the goal (rows in test_goal_chain_spending_veto)
 
-Row 1 also re-runs the one computation over every forecast recorded in the evidence tree. No game; the game's files
+No game; the game's files
 are read where a row says so (skipped when they are not on this host).
 """
 from __future__ import annotations
 
 import asyncio
-import copy
-import gzip
 import json
 import sys
 from pathlib import Path
@@ -28,7 +25,6 @@ sys.path.insert(0, str(ROOT))
 
 import law_reach as LR  # noqa: E402
 import news as N  # noqa: E402
-import partition_forecast as PF  # noqa: E402
 import redesign as R  # noqa: E402
 import seat_events as SE  # noqa: E402
 
@@ -37,71 +33,6 @@ BERTHOLD, HERMANN, BERTHOLD_JR, GEBHARD = 30331, 36345, 36857, 37151
 
 def run(c):
     return asyncio.run(c)
-
-
-# ── 1. the partition forecast ───────────────────────────────────────────────────────────────────
-
-def _forecasts(o, parent=None):
-    if isinstance(o, dict):
-        if isinstance(o.get("younger_shares"), list):
-            yield o, parent
-        for v in o.values():
-            yield from _forecasts(v, o)
-    elif isinstance(o, list):
-        for v in o:
-            yield from _forecasts(v, parent)
-
-
-def _map_titles(reply):
-    """The per-title map rows recorded in the same reply (succession_plan carries both)."""
-    def walk(o):
-        if isinstance(o, dict):
-            m = o.get("per_title_map")
-            if isinstance(m, dict) and isinstance(m.get("titles"), list):
-                return m["titles"]
-            for v in o.values():
-                got = walk(v)
-                if got is not None:
-                    return got
-        elif isinstance(o, list):
-            for v in o:
-                got = walk(v)
-                if got is not None:
-                    return got
-        return None
-    return walk(reply)
-
-
-def rederive(fc, titles, reconcile=PF.reconcile_tier_titles):
-    """The recorded forecast put through the one assignment again: its tier titles (each son's takes_title and the
-    untaken ones), the owners the per-title map names (else the recorded takes)."""
-    fc = copy.deepcopy(fc)
-    shares = [s["takes_title"] for s in fc["younger_shares"] if isinstance(s.get("takes_title"), dict)]
-    shares += [t for t in fc.get("tier_shares_untaken") or [] if isinstance(t, dict)]
-    young = {s.get("id") for s in fc["younger_shares"]}
-    if titles:
-        owner = {t.get("title_id"): t.get("heir_id") for t in titles if isinstance(t, dict) and t.get("heir_id") in young}
-        for s in fc["younger_shares"]:
-            s["takes"] = sorted(t for t, h in owner.items() if h == s.get("id")) or s.get("takes")
-    else:
-        owner = {t: s["id"] for s in fc["younger_shares"] for t in s.get("takes") or [] if isinstance(t, int)}
-    reconcile(fc, shares, owner)
-    return fc
-
-
-def test_1_a_son_with_no_tier_title_left_stays_a_vassal():
-    fc = {"younger_shares": [{"id": 1, "fate": "leaves_realm", "takes_title": {"title": "d_a", "title_id": 10,
-                                                                               "held": True}, "takes": [20]}]}
-    out = PF.reconcile_tier_titles(fc, [{"title": "d_a", "title_id": 10, "held": True}], {10: 99, 20: 1})
-    (s,) = out["younger_shares"]
-    assert "takes_title" not in s and s["fate"] == "stays_vassal" and s["why"] == PF.STAYS_BELOW_TIER
-
-
-def test_1_a_created_duchy_off_the_map_keeps_its_place():
-    fc = {"younger_shares": [{"id": 1, "fate": "leaves_realm", "takes": [469]}]}
-    out = PF.reconcile_tier_titles(fc, [{"title": "d_meath", "title_id": 462, "created": True}], {469: 1})
-    assert out["younger_shares"][0]["takes_title"]["title"] == "d_meath"
-    assert "the law creates it" in out["younger_shares"][0]["why"]
 
 
 # ── 2. the net a month without the step's one-offs ─────────────────────────────────────────────
@@ -150,7 +81,8 @@ def test_3_one_step_away_is_listed_with_what_is_missing():
     kept, _left = LR.listing(OPTIONS, current="confederate_partition_succession_law", government="feudal",
                              laws=["crown_authority_1"], innovations={"innovation_hereditary_rule"})
     by = {k["law"]: k for k in kept}
-    assert by["partition_succession_law"]["possible"] is True
+    row = by["partition_succession_law"]            # nothing read is missing, and two conditions nobody read
+    assert row["possible"] is None and "missing" not in row and row["not_checked"] == LR.NOT_CHECKED
     assert by["high_partition_succession_law"]["steps"] == 1 and "innovation_heraldry" in \
         by["high_partition_succession_law"]["missing"][0]
     assert "single_heir_succession_law" not in by            # primogeniture and a second crown authority level
@@ -196,10 +128,11 @@ def test_3_the_refusal_gives_the_game_reasons_before_the_price():
     assert b["measured"]["prestige"] == {"cost": 500, "have": 0.0}
 
 
-def test_3_CONTROL_conditions_met_and_short_of_prestige_is_the_price():
+def test_3_CONTROL_conditions_met_and_short_of_prestige_tells_the_price_not_as_the_cause():
     b = _refused(LawGw(prestige=0.0, laws=["crown_authority_1", "confederate_partition_succession_law"],
                        known=("innovation_hereditary_rule",)), "partition_succession_law")
-    assert b["gate"] == "insufficient_prestige"
+    assert b["gate"] == "engine_refused" and b["read"]["prestige"] == {"base_price": 500, "have": 0.0}
+    assert "named no condition" in b["summary"]
 
 
 def test_3_single_heir_dynasty_house_is_explained_too():
@@ -263,11 +196,10 @@ def test_4_CONTROL_no_note_for_a_landed_recipient():
 def test_5_the_preset_drops_isolate_family_by_key():
     assert "isolate_family_decision" in SE.SPENDING_DECISION_KEYS
     assert len(SE.SPENDING_DECISION_KEYS) <= SE.DECISION_KEYS_MAX
-    assert "-350 prestige" in SE.SPENDING_DECISION_KEYS["isolate_family_decision"]
 
 
 @pytest.mark.skipif(SE.game_dir() is None, reason="the game's files are not on this host")
-def test_5_its_news_row_names_the_effect():
+def test_5_its_news_row_names_no_cost_its_window_does_not():
     a = {"what": "decision", "key": "isolate_family_decision"}
     SE.decision_row_price(a, {"actor_id": 1})
-    assert a.get("fires") and "isolating_modifier for 5 years" in a["effect"]
+    assert "fires" not in a and "effect" not in a and a["price"] == "its window names no price"

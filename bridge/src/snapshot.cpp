@@ -2,12 +2,15 @@
 //
 // See snapshot.h for full architectural documentation.
 
+#include "asked_as_played.h"
 #include "bridge.h"
 #include "init_order.h"   // CK3_EARLY_INIT
 #include "snapshot.h"
+#include "read_gaps.h"   // what a read could not see is named in its reply
 #include "ck3_offsets.h"
 
 #include <cstdio>
+#include <cinttypes>
 #include <cstring>
 #include <setjmp.h>
 #include <signal.h>
@@ -64,7 +67,8 @@ static bool protected_query(const char* query_name, uint32_t char_id,
     g_in_protected_region = true;
     int jmp_rc = sigsetjmp(g_recovery_point, 1);
     if (jmp_rc == 0) {
-        bool ok = query_fn(params, response);
+        bool ok;
+        { read_gaps::Scope gaps(response); ok = query_fn(params, response); }   // named in the reply it left
         g_in_protected_region = false;
         if (!ok) {
             if (g_logfile) {
@@ -115,7 +119,7 @@ void capture_snapshot() {
     // Guard 1: Skip early ticks — game state not fully initialized yet.
     if (tick < SNAPSHOT_MIN_TICK) {
         if (g_logfile) {
-            fprintf(g_logfile, "[CK3-Bridge] Snapshot: skipping tick %lu (too early, min=%lu)\n",
+            fprintf(g_logfile, "[CK3-Bridge] Snapshot: skipping tick %" PRIu64 " (too early, min=%" PRIu64 ")\n",
                     tick, SNAPSHOT_MIN_TICK);
             fflush(g_logfile);
         }
@@ -144,7 +148,7 @@ void capture_snapshot() {
     // Guard 2: No controlled character available — nothing to snapshot.
     if (chars_to_snapshot.empty()) {
         if (g_logfile && tick % 50 == 0) {
-            fprintf(g_logfile, "[CK3-Bridge] Snapshot: skipping tick %lu (no controlled character)\n",
+            fprintf(g_logfile, "[CK3-Bridge] Snapshot: skipping tick %" PRIu64 " (no controlled character)\n",
                     tick);
             fflush(g_logfile);
         }
@@ -193,7 +197,7 @@ void capture_snapshot() {
                     _ft.skip_until_tick = tick + SKIP_TICKS; \
                     if (g_logfile) { \
                         fprintf(g_logfile, "[CK3-Bridge] Snapshot: %s(char=%u) failed %d times — " \
-                                "skipping for %lu ticks\n", #name, cid, \
+                                "skipping for %" PRIu64 " ticks\n", #name, cid, \
                                 _ft.consecutive_fails, SKIP_TICKS); \
                         fflush(g_logfile); \
                     } \
@@ -244,7 +248,7 @@ void capture_snapshot() {
     if (queries_fail > 0 || tick - last_log_tick >= 50) {
         last_log_tick = tick;
         if (g_logfile) {
-            fprintf(g_logfile, "[CK3-Bridge] Snapshot captured at tick %lu "
+            fprintf(g_logfile, "[CK3-Bridge] Snapshot captured at tick %" PRIu64 " "
                     "(%zu chars, %d ok, %d failed)\n",
                     tick, chars_to_snapshot.size(), queries_ok, queries_fail);
             fflush(g_logfile);
@@ -257,6 +261,9 @@ void capture_snapshot() {
 // =============================================================================
 
 bool is_bridge_internal_query(const char* action_type) {
+    // With the acts of reopened.h open a decision is asked and run in the call (take_decision_as_played), and a ruler can be
+    // asked as a played one on the game thread only (act_as_played_ready).
+    if (acts_reopened() && strcmp(action_type, "send_decision") == 0) return false;
     // These queries read ONLY from bridge-internal state (atomics, mutex-protected
     // containers) and never touch game object pointers. Safe from any thread.
     //
@@ -287,6 +294,7 @@ bool is_bridge_internal_query(const char* action_type) {
     //   ipc-exception set_controlled_character: a management verb (liveness read, AI toggle); operator/setup
     //   ipc-exception release_character: a management verb (AI toggle); operator/setup
     //   ipc-exception set_character_ai: a management verb (AI toggle); operator/setup
+    //   ipc-exception quit_game: waits for a frame of the main thread, which waits for the drain's mutex when it saves
     //   ipc-exception enter_observe_mode: the operator's observer bring-up
     //   ipc-exception get_offset_validation: static offset probes
     //   ipc-exception query_cb_catalog: the CB database, immutable after startup
@@ -384,6 +392,8 @@ bool is_bridge_internal_query(const char* action_type) {
         // and invokes game_unpause. Same posture as select_observe_default —
         // no game-memory traversal, safe to dispatch inline from DORMANT.
         "enter_observe_mode",
+        // Puts a one-shot wrapper in the idler's table and waits for a frame; the message goes out on the main thread.
+        "quit_game",
         // ── names that were once in no classifier ──
         // These fell through to g_msg_queue and silently hung every paused
         // caller (no drain while paused, no rejection). Each is IPC-thread-safe
@@ -500,7 +510,6 @@ bool is_game_state_query(const char* action_type) {
         "search_characters",
         "query_marriage_candidates",  // Read-only DB scan
         "memory_probe",
-        "query_character_memories",   // read-only: enumerate a character's memories
         "resolve_global",
         // Event query endpoints (read event queue from game memory)
         // Audit: additional handlers with unsafe game-state reads
@@ -558,6 +567,8 @@ bool is_game_state_query(const char* action_type) {
         // + per-slot children) — same class as list_interactions /
         // query_cb_options.
         "query_trigger_slots",
+        // What is armed on the GAME thread, and the overridden slot asked there (debug builds).
+        "query_asked_as_played",
     };
     // Game-object readers that were served from the IPC
     // thread. The deferred-slot submitters service their own slot on the game
@@ -591,6 +602,7 @@ bool is_game_state_query(const char* action_type) {
 }
 
 bool is_game_thread_action(const char* action_type) {
+    if (acts_reopened() && strcmp(action_type, "send_decision") == 0) return true;    // is_bridge_internal_query says why
     // Actions that call engine functions directly and must run on the game thread.
     // These are NOT safe for inline execution from the reader thread: the reader
     // queues them to g_msg_queue and the game-thread drain runs them on its next
@@ -601,8 +613,9 @@ bool is_game_thread_action(const char* action_type) {
     // drain's sigsetjmp is a crash net, never the handler's answer). The
     // DECLARED EXCEPTIONS, one row of one handler each, ONE declaration that row
     // G reads (`game-thread-ok <name>: <row>: <reason>`); a line whose row no
-    // longer reds is itself a FAIL. None stands (the one there was,
+    // longer reds is itself a FAIL. One stands, below (the one before it,
     // respond_event's, went with the handler).
+    //   game-thread-ok script_action: sleep: waits at most 2 s, in 50 us steps, for the main thread's frame to end, where the engine's own guard would wait without end; past it the call is refused with nothing taken
     static const char* actions[] = {
         // Calls LAW_LOOKUP_BY_NAME + ADD_REALM_LAW engine functions
         "change_realm_law",
@@ -620,6 +633,7 @@ bool is_game_thread_action(const char* action_type) {
         "construction_check",
         "query_fabricate_targets",
         "query_create_title_cost",
+        "query_maa_check",
         // playbook write tools — call engine functions directly (CAPITAL_RELOCATE,
         // ASSIGN_COUNCILLOR effect, CREATE_MAA_REGIMENT) or write game memory; must run
         // on the game thread (queued, drained there).
@@ -701,6 +715,8 @@ bool is_game_thread_read(const char* action_type) {
         // The create-title IsValid (its scripted triggers) and price, under the fake
         // random scope, as the mint runs them.
         "query_create_title_cost",
+        // The recruit command's own check of each named type, under the fake random scope
+        "query_maa_check",
     };
     if (!action_type) return false;
     for (const char* a : reads) {

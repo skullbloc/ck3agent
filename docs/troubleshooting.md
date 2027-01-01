@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Find your symptom, apply the fix. Start with `ck3agent doctor`: it checks
+For Linux; [on Windows](windows.md#if-it-does-not-work) has its own list. Find your symptom, apply the fix. Start with `ck3agent doctor`: it checks
 each link in order and names the first broken one.
 
 ## Prerequisites
@@ -24,7 +24,7 @@ Copy the logs before you reboot if you plan to report a bug. Fallbacks are in
 
 ### Setup or doctor says the build is not supported
 
-Steam updated your game past 1.18.3.1. See [Your game updated](supported-versions.md).
+Steam updated your game past 1.21.2. See [Your game updated](supported-versions.md).
 
 ### The game stays `dormant` after `ck3agent launch --continue`
 
@@ -119,6 +119,12 @@ reach the bridge socket. Install Steam from your distribution's native package.
 ### Steam Deck
 
 Untested. Reports are welcome.
+
+### The game's output names `steamclient.so`
+
+`steamclient.so: cannot open shared object file` and `did not locate a running
+instance of Steam` in `logs/ck3-<time>.log` only say that Steam is not running.
+The game starts and plays without it.
 
 ### The game crashed
 

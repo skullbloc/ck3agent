@@ -15,7 +15,8 @@ write (tool, actor, canonical arguments) asked again is answered with the
 earlier refusal, marked `repeat_of`, and does not reach the game, only while
 nothing the refusal depends on can have changed: the same tick (the game has not
 run a day; a seat's turn is played paused) and no write of this server applied
-or pending since (the seat's own act may have changed what the game checks).
+or pending since (the seat's own act may have changed what the game checks). A write left pending can land
+later in the same moment, so no refusal that follows it in that moment is remembered.
 plan_war moves a declaration it would offer that the game refused at this moment
 into `excluded` with the gate `refused_unchanged`.
 
@@ -116,6 +117,9 @@ class Memo:
         self._calls = 0
         #: writes of this server that applied (or were queued to apply): a refusal older than one is not repeated
         self._changes = 0
+        #: the moment of the last write left pending: it can land later in the same moment, so no refusal of that
+        #: moment is remembered
+        self._pending_at: Optional[tuple] = None
 
     def note(self, key: tuple, env: Any, game: Any) -> None:
         """Remember `env` if it is a game refusal at a readable moment; count it if it may have changed the
@@ -123,9 +127,11 @@ class Memo:
         self._calls += 1
         if may_have_changed(env):
             self._changes += 1
+            if not isinstance(env, Mapping) or env.get("verdict") != "applied":
+                self._pending_at = moment(game)
             return
         at = moment(game)
-        if at is None or not game_refusal(env):
+        if at is None or at == self._pending_at or not game_refusal(env):
             return
         date = game.get("date") if isinstance(game, Mapping) else game
         self._rows[key] = {"at": at, "game_date": date, "call": self._calls, "changes": self._changes,
@@ -164,13 +170,13 @@ class Memo:
                             "rule": REPEAT_RULE}
         warnings = list(env.get("warnings") or [])
         warnings.append({"code": "repeat_of_refused_write",
-                         "detail": f"identical to a write the game refused on {row['game_date']}, and no game day "
-                                   "has passed and no write of yours applied since; not sent. It is sent again "
-                                   "once either happens (args.check=true asks the game now)."})
+                         "detail": f"identical to a write that was refused on {row['game_date']}, and no game day "
+                                   "has passed and no write of yours applied since; this toolkit does not send it. It is sent again "
+                                   "once either happens (a call with args.check=true is not answered from memory)."})
         env["warnings"] = warnings
         return env
 
 
 #: the rule, as a repeat's reply states it
-REPEAT_RULE = ("the game refused this exact write at this game tick and no write of yours applied since; "
-               "not sent again")
+REPEAT_RULE = ("this exact write was refused at this game tick and no write of yours applied since; "
+               "this toolkit does not send it again")

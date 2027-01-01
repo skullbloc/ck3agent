@@ -16,7 +16,7 @@ moving reds.
     static read that always runs); the unlogged list is exactly the
     mutating management verbs left over
   - emit_action_log writes session_id and kind, unconditionally
-  - the set_phase table vs PHASE_GENOME
+  - no doc offers a named posture
 
 Runs in the source tree (release/overlay/docs) and in the export (docs/).
 """
@@ -157,6 +157,12 @@ def test_handshake_effective_config_is_the_table_minus_the_two_named():
     keys = set(_literals(re.search(r"kKeys\[\]\s*=\s*\{(.*?)\};", body, re.S).group(1)))
     want = {n for n in doc_env_names(_doc()) if n.startswith(("CK3_", "BRIDGE_"))}
     want -= {"CK3_BRIDGE_BOOT_LOG"}          # CK3MAP_BIN has no underscore after CK3
+    # The switches of reopened.h come from a loop of their own, which names one only while it is set
+    assert re.search(r"for \(const char\* k : reopened::kEnv\) \{\s*const char\* v = getenv\(k\);\s*if \(!v \|\| !\*v\) continue;", body)
+    h = _strip_c_comments((BRIDGE / "include/reopened.h").read_text(encoding="utf-8"))
+    while_set = set(_literals(re.search(r"kEnv\[\]\s*=\s*\{(.*?)\};", h, re.S).group(1)))
+    assert while_set and not while_set & keys
+    keys |= while_set
     assert keys == want, (sorted(keys - want), sorted(want - keys))
 
 
@@ -253,63 +259,23 @@ def test_emit_action_log_writes_session_id_and_kind_on_every_dispatch():
     assert head.rstrip()[-1:] in (";", "}", "{"), "the action log call is guarded (e.g. `if (ok) if (...)`)"
 
 
-# ── set_phase table ──────────────────────────────────────────────────────────
+# ── set_phase ──────────────────────────────────────────────────────────
 
-# The doc table's columns are the axes in bridge order: the one axis table.
-from personality_axes import AXES  # noqa: E402
-
-
-def phase_table(section: str) -> tuple[dict, list[str]]:
-    """({phase: {axis: value}}, problems) for the doc's set_phase table. Strict:
-    a header, a row or the prose count with a column more or less than the
-    code's axes is a problem (zip would drop the extra column silently)."""
-    rows, probs = {}, []
-    head = [c.strip() for c in next(l for l in section.splitlines() if l.startswith("| Phase |")).strip("|").split("|")]
-    if len(head) - 1 != len(AXES):
-        probs.append(f"header names {len(head) - 1} axis columns, the code has {len(AXES)}: {head[1:]}")
-    for a, h in zip(AXES, head[1:]):
-        if a[:4] != h.rstrip(".")[:4]:
-            probs.append(f"column {h!r} is not the axis {a!r}")
-    n = re.search(r"writes these (\d+) personality axes", section)
-    if not n or int(n.group(1)) != len(AXES):
-        probs.append(f"the prose says {n.group(1) if n else 'no'} axes, the code has {len(AXES)}")
-    for line in section.splitlines():
-        m = re.match(r"\| `([a-z_]+)` \|(.*)\|\s*$", line)
-        if m:
-            vals = [int(x) for x in m.group(2).split("|")]
-            if len(vals) != len(AXES):
-                probs.append(f"{m.group(1)}: {len(vals)} values, the code has {len(AXES)} axes")
-            rows[m.group(1)] = dict(zip(AXES, vals))
-    return rows, probs
-
-
-def test_phase_table_matches_PHASE_GENOME():
-    redesign = pytest.importorskip("redesign")
-    rows, probs = phase_table(_section(_doc(), "`set_phase` presets"))
-    assert probs == []
-    assert rows == redesign.PHASE_GENOME
-
-
-def test_CONTROL_the_phase_table_check_reds_on_an_extra_column_and_a_wrong_count():
-    """The check must see what zip() hid: a tenth column, a wrong axis count in
-    the prose, a row one value short. Each mutant of the real section is red."""
-    sec = _section(_doc(), "`set_phase` presets")
-    assert phase_table(sec)[1] == []
-    extra = "\n".join(l + " 60 |" if re.match(r"\| `[a-z_]+` \|", l) else
-                      (l + " domin. |" if l.startswith("| Phase |") else l) for l in sec.splitlines())
-    assert any("axis columns" in p for p in phase_table(extra)[1])
-    assert any("values" in p for p in phase_table(extra)[1])
-    assert any("prose says" in p for p in phase_table(re.sub(r"these \d+ personality", "these 10 personality", sec))[1])
-    short = re.sub(r"(\| `expansion` \|.*?)\| -?\d+ \|\s*$", r"\1|", sec, flags=re.M)
-    assert any("expansion: 8 values" in p for p in phase_table(short)[1])
+def test_no_doc_offers_a_named_posture():
+    docs = [ROOT / "SETUP.md", *(ROOT / "release" / "overlay").rglob("*.md")] if (ROOT / "release").is_dir() \
+        else [p for p in ROOT.rglob("*.md") if ".git" not in p.parts]
+    for p in docs:
+        if p.name == "CHANGELOG.md" or not p.exists():
+            continue
+        t = p.read_text(encoding="utf-8")
+        assert not re.search(r"set_phase\(phase=|`(succession_trough|stalled_siege|fragile_minority)`", t), p
 
 
 # ── strictness controls: every doc table a test here guards ──────────────────
 #
 # A test that claims to guard a doc table must red when the table drifts. Each
 # control writes a mutated copy of research.md (a row dropped, a row added) to a
-# temp file, points _doc at it, and runs the guard: it must fail. The set_phase
-# table has its own control above (a column added).
+# temp file, points _doc at it, and runs the guard: it must fail.
 
 def _drop_first(doc: str, heading: str, row: str) -> str:
     sec = _section(doc, heading)
@@ -340,8 +306,6 @@ MUTANTS = [
      lambda d: _logged(d, lambda s: "`not_a_verb`, " + s)),
     ("unlogged verb added", test_not_logged_list_is_every_other_mutating_management_verb,
      lambda d: d.replace("Not logged: reads, and", "Not logged: reads, and `not_a_verb`,", 1)),
-    ("phase row dropped", test_phase_table_matches_PHASE_GENOME,
-     lambda d: _drop_first(d, "`set_phase` presets", "| `rebuild`")),
 ]
 
 

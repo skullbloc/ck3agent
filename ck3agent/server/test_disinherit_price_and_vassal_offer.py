@@ -44,12 +44,12 @@ DYN_1077 = {"head_character_id": 31506, "prestige": 1470.65, "renown": 230.15, "
 
 def sim_1077():
     c = T25.county
-    return {"primary_title_id": 463, "heirs": [
+    return T25.library({"primary_title_id": 463, "heirs": [
         {"character_id": 36124, "name": "Domnall", "is_player_heir": True, "titles": [c(463, "c_dublin")]},
         {"character_id": 37111, "name": "Enna", "is_player_heir": False,
          "titles": [c(469, "c_athlone"), c(501, "c_breifne")]},
         {"character_id": 37528, "name": "Donnchad", "is_player_heir": False,
-         "titles": [c(479, "c_oriel"), c(508, "c_leinster")]}]}
+         "titles": [c(479, "c_oriel"), c(508, "c_leinster")]}]})
 
 
 def kids_1077():
@@ -91,7 +91,8 @@ def test_1a_without_the_games_check_the_price_counts_the_title_heir_and_the_spen
         # base: 150 / 150 and allowed_now true against the accumulated 1,474
         assert d["price"]["prestige"] == 300 and d["price"]["renown"] == 300
         assert d["you_hold"]["renown_spendable"] == 230.15
-        assert d["allowed_now"] is False and any("spendable renown 230 < 300" in w for w in d["why_not"])
+        # the price is an estimate: it bars nothing, and is given beside what is held
+        assert d["allowed_now"] is None and any("spendable renown 230, the price estimated 300" in w for w in d["why_not"])
     assert out["levers"]["disinherit"]["dynasty_renown"] == 230.15
 
 
@@ -124,7 +125,7 @@ def test_1c_a_send_the_game_takes_reads_allowed():
 def test_1d_accumulated_renown_alone_is_not_a_price_holder():
     out, _ = plan_1077(check=False, dyn={"head_character_id": 31506, "prestige": 1470.65})
     d = out["levers"]["take_out_of_split"]["disinherit"][0]
-    assert d["allowed_now"] is None and d["why_not"] == ["the dynasty's spendable renown was not read"]
+    assert d["allowed_now"] is None and d["why_not"] == ["the game's own check of the send was not read"]
 
 
 # ── Becoming a vassal ────────────────────────────────────────────────────
@@ -160,24 +161,25 @@ class _ThreatGw:
         return {"date": "1075.01.01"}
 
 
-def test_2c_the_first_threats_read_names_who_can_vassalize_and_how_strong(monkeypatch):
+def test_2c_the_first_threats_read_names_the_higher_ranked_and_how_strong(monkeypatch):
     import threats as TH
     res = {"you": {"id": 31506, "strength": 1126}, "attackers": [
         {"id": 31762, "name": "Murchad", "tier": 3, "strength": 1086, "x_yours": 1.0,
-         "can_declare": ["ducal_conquest_cb", "vassalization_cb"], "vassalization": {"valid_now": True}},
-        {"id": 31266, "name": "Cu Uladh", "tier": 2, "strength": 743, "x_yours": 0.7, "can_declare": [],
-         "vassalization": {"valid_now": False}}],
-        "vassalization": {"verdict": "closed at 8 counties"}}
+         "grounds": ["claim", "higher_rank"], "vassalization": {"limit": 7, "forced": TH.FORCED_UNREAD}},
+        {"id": 31266, "name": "Cu Uladh", "tier": 2, "strength": 743, "x_yours": 0.7, "grounds": []}],
+        "vassalization": {"limit_read": 7}}
 
     async def fake_read(gw, me):
-        TH._LAST[me] = {31762: ["ducal_conquest_cb", "vassalization_cb"]}
+        TH._LAST[me] = {31762: ["claim", "higher_rank"]}
         return res
     monkeypatch.setattr(TH, "read", fake_read)
     news._THREAT_READ.clear(); news._THREAT_SEEN.clear()
     row = run(news.threat_rows(_ThreatGw(), {"actor_id": 31506, "date": "1075.01.01"}, "observe"))
     a, = row["attackers"]
-    assert a["id"] == 31762 and a["strength"] == 1086 and a["x_yours"] == 1.0 and a["already_able"] is True
+    assert a["id"] == 31762 and a["strength"] == 1086 and a["x_yours"] == 1.0
     assert row["your_strength"] == 1126 and row["by_offer"]["closes_it"]["args"]["args"]["what"] == "vassal_offer"
+    # nobody reads his perk: no word that he can, now or soon
+    assert "not read here" in row["by_war"] and "able" not in json.dumps(row) and "clos" not in row["by_war"]
 
 
 # ── ai_veto decision keys ────────────────────────────────────────────────
@@ -244,61 +246,33 @@ def test_1e_the_law_lever_names_its_two_gates():
                 extra={"query_innovation_progress": {"innovations": [{"name": "innovation_barracks", "is_known": True}]}})
     lv = T25.plan(gw)["levers"]["succession_law"]
     assert lv["law"] == "partition_succession_law" and lv["price"] == {"prestige": 500}
-    assert lv["allowed_now"] is False and len(lv["needs"]) == 2 and "hold a duchy first" in lv["keeps"]
+    assert lv["allowed_now"] is None and len(lv["needs"]) == 2 and "hold a duchy first" in lv["keeps"]
     gw2 = T25.Gw(dict(MURCHAD_1077, culture_id=74), kids_1077(), sim_1077(), dynasty=dict(DYN_1077),
                  laws=T25.LAWS + [{"name": "crown_authority_1", "group_name": "crown_authority"}],
                  extra={"query_innovation_progress": {"innovations": [{"name": "innovation_hereditary_rule",
                                                                        "is_known": True}]}})
-    assert T25.plan(gw2)["levers"]["succession_law"]["allowed_now"] is True
+    lv = T25.plan(gw2)["levers"]["succession_law"]      # both gates open; the price is short
+    assert lv["needs"] is None and lv["allowed_now"] is None and lv["prestige_short"] > 0
 
 
 # ── The forecast's two lists agree ───────────────────────────────────────
 
 def test_5d_primary_keeps_no_title_a_younger_share_takes():
-    sim = sim_1077()
-    sim["heirs"][0]["titles"] = sim["heirs"][0]["titles"] + [T25.county(469, "c_athlone")]   # the 1077 reply
-
-    def tmap(_p):
-        m = T25.tmap(sim)
-        for t in m["titles"]:
-            if t["title_id"] in (469, 501):
-                t["projected_heir_id"] = 37111
-            if t["title_id"] in (479, 508):
-                t["projected_heir_id"] = 37528
-        return m
-    gw = T25.Gw(dict(MURCHAD_1077), kids_1077(), sim, dynasty=dict(DYN_1077),
-                extra={"query_title_succession_map": tmap})
+    gw = T25.Gw(dict(MURCHAD_1077), kids_1077(), sim_1077(), dynasty=dict(DYN_1077))
     out = T25.plan(gw)
-    takes = {x for s in out["partition_forecast"]["younger_shares"] for x in s.get("takes") or []}
-    keeps = {t["title_id"] for t in out["primary_heir"]["keeps_titles"]}
-    assert 469 in takes and not (keeps & takes), (keeps, takes)
+    takes = {x for s in out["partition_forecast"]["younger_shares"] for x in s["takes"]}
+    keeps = {t["key"] for t in out["primary_heir"]["keeps_titles"]}
+    assert "c_athlone" in takes and keeps == {"c_dublin"}
 
 
 # ── Free decisions that cost for years ───────────────────────────────────
 
-def test_4a_the_vow_of_poverty_is_named_once_with_its_keyed_veto():
+def test_4a_no_decision_is_named_ahead_as_costing_what_its_window_does_not_say():
     import test_ai_veto as TV
     news.reset()
     out = TV.two(TV.snap("1066.09.15", []), TV.snap("1066.10.15", []))     # the first news with a diff
-    fd = out["free_decisions_ahead"]
-    # isolate_family_decision (no cost block, fires a -350 prestige event) is named beside it
-    assert [r["decision"] for r in fd["decisions"]] == ["take_vow_of_poverty_decision", "isolate_family_decision"]
-    assert "-20%" in fd["decisions"][0]["effect"] and "-350" in fd["decisions"][1]["effect"]
-    assert fd["veto"]["args"]["args"] == {"op": "set", "what": "decision",
-                                          "keys": ["take_vow_of_poverty_decision", "isolate_family_decision"]}
-    again = run(news.block(TV.Gw({}), 0, TV.snap("1066.11.15", []), offers_served=False))
-    assert "free_decisions_ahead" not in again
-    news.reset()
-
-
-def test_4b_not_named_when_already_keyed():
-    news.reset()
-    snap = {"actor_id": 31506, "ai_vetoes": ["decision"], "ai_veto_decision_keys": ["take_vow_of_poverty_decision"]}
-    # The unkeyed isolate_family_decision is still named; with both keyed, nothing
-    assert [r["decision"] for r in news.free_decisions_ahead(snap)["decisions"]] == ["isolate_family_decision"]
-    news.reset()
-    snap["ai_veto_decision_keys"] = ["take_vow_of_poverty_decision", "isolate_family_decision"]
-    assert news.free_decisions_ahead(snap) is None
+    assert "free_decisions_ahead" not in out
+    assert "take_vow_of_poverty_decision" not in str(out) and "isolate_family_decision" not in str(out)
     news.reset()
 
 
@@ -363,15 +337,44 @@ def test_5c_a_second_create_of_the_same_faction_is_refused_naming_the_one_he_is_
 def test_2d_the_first_observation_names_who_can_vassalize_now(monkeypatch):
     import threats as TH
     import test_ai_veto as TV
-    res = {"you": {"id": 31506, "strength": 1126}, "attackers": [
+    res = {"you": {"id": 31506, "strength": 1126, "tier": 3, "counties_in_realm": 3}, "attackers": [
         {"id": 31762, "name": "Murchad", "tier": 3, "strength": 1086, "x_yours": 1.0,
-         "can_declare": ["vassalization_cb"], "vassalization": {"valid_now": True}}], "vassalization": {}}
+         "grounds": ["higher_rank"], "vassalization": {"limit": 7, "forced": TH.FORCED_UNREAD}}], "vassalization": {}}
 
     async def fake_read(gw, me):
-        TH._LAST[me] = {31762: ["vassalization_cb"]}
+        TH._LAST[me] = {31762: ["higher_rank"]}
         return res
     monkeypatch.setattr(TH, "read", fake_read)
     news.reset()
     out = run(news.block(TV.Gw({}), 0, TV.snap("1075.01.01", []), offers_served=False))
-    assert out["first_observe"] is True and out["vassalizers_now"]["attackers"][0]["strength"] == 1086
+    assert out["first_observe"] is True and out["higher_rank_neighbours"]["attackers"][0]["strength"] == 1086
     news.reset()
+
+
+def test_an_offer_is_the_cause_only_where_no_lost_war_explains_the_change():
+    """The record is of the offer, not of the answer."""
+    offer = {"ai_acted": [{"what": "vassal_offer", "offered_by": 31762, "date": "1080.02.01"}]}
+    war = {"wars_ended": [{"war_id": 9, "name": "x", "attacker_id": 31762, "defender_id": 31506, "outcome": "attacker_victory"}]}
+    change = {"from": 0, "to": 31762}
+    assert news.liege_cause(change, {**offer, **war}, {}, {})["cause"] == "war"
+    assert news.liege_cause(change, offer, {}, {})["cause"] == "offer_accepted"
+
+
+@pytest.mark.parametrize("raw,how", [(4, "partition"), (9, "granted_to_vassal"), (None, "did not read")])
+def test_a_county_a_son_was_given_is_no_share_of_the_partition(raw, how):
+    ME, DEAD, SON = 5, 4, 6
+
+    class Gw:
+        async def read(self, action, params=None):
+            return {"query_title_hierarchy": {"title": {"holder_id": SON}},
+                    "query_character": {"id": SON, "father_id": DEAD, "liege_id": ME, "alive": True},
+                    "query_title_history": {"entries": [{"char_id": SON, "date": "1080.1.1", "event_type_raw": raw}] if raw else []},
+                    }.get(action, {})
+    out = asyncio.run(news._lost_to(Gw(), ME, 77, ruler_was=DEAD))
+    assert how in out["how"] and (out.get("cause") == "partition") is (raw != 9)
+
+
+def test_orders_the_server_cannot_name_are_counted_without_the_programs_names():
+    row = lambda n: {"class": "26CRazeHoldingCommand", "vtable_rva": "0x1", "count": n, "last": "1067.1.1"}      # noqa: E731
+    out = SE.unclassified_in_step({"ai_unclassified": [row(1)]}, {"ai_unclassified": [row(4)]})
+    assert out == [{"posts": 3, "last": "1067.1.1"}]

@@ -15,6 +15,7 @@
 #include "name_tables.h"   // recorded_or_cached_name
 
 #include <shared_mutex>
+#include <cinttypes>
 #include <deque>
 #include <map>
 #include <chrono>
@@ -42,6 +43,8 @@ struct SchemeInitRecord {
     int64_t  success_max;        // success maximum (fixed-point)
     int32_t  agent_count;        // number of agent slots
     char     owner_name[128];    // owner character name
+    uint32_t owner_ref;          // the owner's full id, generation byte included: what the name cache is keyed on
+    uint32_t target_char_ref;    // the target's, if a character
     char     target_name[128];   // target character name (if target_type=0)
 };
 
@@ -244,11 +247,11 @@ static void* on_create_active_scheme(void* scheme_mgr, void* scheme_type,
                     // Logged on the first sighting of a type and whenever the
                     // contract/artifact case flips: the live witness for the
                     // finding's claim that engine murders pass the null objects.
-                    if (changed) ADLOG("scheme_init_hook: arg template type=%s p5=0x%lx "
-                          "p6=0x%lx null_contract=0x%lx null_artifact=0x%lx null_args=%d "
+                    if (changed) ADLOG("scheme_init_hook: arg template type=%s p5=0x%" PRIxPTR " "
+                          "p6=0x%" PRIxPTR " null_contract=0x%" PRIxPTR " null_artifact=0x%" PRIxPTR " null_args=%d "
                           "null_seen=%u real_seen=%u\n", type_name.c_str(),
-                          (unsigned long)param5, (unsigned long)param6,
-                          (unsigned long)null_c, (unsigned long)null_a,
+                          (uintptr_t)param5, (uintptr_t)param6,
+                          (uintptr_t)null_c, (uintptr_t)null_a,
                           null_args ? 1 : 0, null_seen, real_seen);
                 }
             }
@@ -270,6 +273,7 @@ static void* on_create_active_scheme(void* scheme_mgr, void* scheme_type,
         // Owner character name
         uintptr_t owner_char_ptr = ad_db_lookup(ck3::globals::CHARACTER_DB, rec.owner_id);
         if (owner_char_ptr) {
+            rec.owner_ref = safe_read<uint32_t>(owner_char_ptr + ck3::character::ID);
             std::string name = ad_read_char_name(owner_char_ptr);
             strncpy(rec.owner_name, name.c_str(), sizeof(rec.owner_name) - 1);
         }
@@ -279,13 +283,14 @@ static void* on_create_active_scheme(void* scheme_mgr, void* scheme_type,
             uint32_t target_id = rec.target_ref & 0xFFFFFF;
             uintptr_t target_char_ptr = ad_db_lookup(ck3::globals::CHARACTER_DB, target_id);
             if (target_char_ptr) {
+                rec.target_char_ref = safe_read<uint32_t>(target_char_ptr + ck3::character::ID);
                 std::string name = ad_read_char_name(target_char_ptr);
                 strncpy(rec.target_name, name.c_str(), sizeof(rec.target_name) - 1);
             }
         }
 
-        // Store in ring buffer
-        {
+        // Only a held ruler's rows are kept: in one list of the whole world his own would leave it as others' came
+        if (held_by_a_session(rec.owner_id)) {
             std::unique_lock<std::shared_mutex> lock(g_scheme_init_mutex);
             g_scheme_inits.push_back(rec);
             while (g_scheme_inits.size() > MAX_SCHEME_INITS) {
@@ -295,7 +300,7 @@ static void* on_create_active_scheme(void* scheme_mgr, void* scheme_type,
 
         // Log to bridge log
         if (g_trace) ADLOG("SCHEME INITIATED: id=%u type=%s owner=%u(%s) target_type=%d "
-              "target=%u(%s) progress=%d/%d secrecy=%d agents=%d tick=%lu\n",
+              "target=%u(%s) progress=%d/%d secrecy=%d agents=%d tick=%" PRIu64 "\n",
               rec.scheme_id, rec.scheme_type_name,
               rec.owner_id, rec.owner_name,
               rec.target_type, rec.target_ref, rec.target_name,
@@ -321,10 +326,10 @@ void init_scheme_init_hook() {
         reinterpret_cast<void*>(on_create_active_scheme));
 
     if (g_orig_create_active_scheme) {
-        ADLOG("scheme_init_hook: installed at 0x%lx (trampoline=%p)\n",
+        ADLOG("scheme_init_hook: installed at 0x%" PRIxPTR " (trampoline=%p)\n",
               target, g_orig_create_active_scheme);
     } else {
-        ADLOG("scheme_init_hook: FAILED to install at 0x%lx\n", target);
+        ADLOG("scheme_init_hook: FAILED to install at 0x%" PRIxPTR "\n", target);
     }
 }
 
@@ -375,13 +380,13 @@ bool do_query_scheme_inits(const char* params_json, std::string* out) {
             r.key("scheme_id"); r.value_uint(it->scheme_id);
             r.key("owner_id"); r.value_uint(it->owner_id);
             r.key("owner_name");
-            r.value_string(recorded_or_cached_name(it->owner_name, it->owner_id).c_str());
+            r.value_string(recorded_or_cached_name(it->owner_name, it->owner_ref).c_str());
             r.key("scheme_type"); r.value_string(it->scheme_type_name);
             r.key("target_type"); r.value_int(it->target_type);
             r.key("target_ref"); r.value_uint(it->target_ref);
             r.key("target_name");
             r.value_string((it->target_type == 0 && it->target_ref != 0xFFFFFFFF
-                                ? recorded_or_cached_name(it->target_name, it->target_ref)
+                                ? recorded_or_cached_name(it->target_name, it->target_char_ref)
                                 : std::string(it->target_name)).c_str());
             r.key("progress"); r.value_int(it->progress);
             r.key("max_progress"); r.value_int(it->max_progress);

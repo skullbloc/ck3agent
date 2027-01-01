@@ -70,8 +70,8 @@ class TheRefusalSaysWhatToDoInstead(unittest.TestCase):
     def test_the_reply_fix_names_the_switch_and_the_end_of_session(self):
         """Two smokes: release of the only held ruler answered
         `last_claim_of_control_session` and nothing about the two ways out. The
-        reply's `fix` now carries both: switch with session(control), or end the
-        session, which frees the ruler."""
+        reply's `fix` carries both: end the session, which frees the ruler, and start a new one for
+        another; or switch, on a server started with the setting that allows it."""
         import asyncio
 
         class Gw:
@@ -80,6 +80,9 @@ class TheRefusalSaysWhatToDoInstead(unittest.TestCase):
             def game(self):
                 return None
 
+            async def read(self, action, params):
+                return {}
+
             async def write(self, action, params):
                 return {"success": False, "reason": LITERAL}
 
@@ -87,9 +90,10 @@ class TheRefusalSaysWhatToDoInstead(unittest.TestCase):
         self.assertIs(out["ok"], False)
         fix = out["blocked"]["fix"]
         self.assertEqual(fix["tool"], "session")
-        self.assertEqual(fix["args"]["action"], "control")
+        self.assertEqual(fix["args"]["action"], "whoami")       # control is refused without the setting
         self.assertIn("freed when this session ends", fix["hint"])
-        self.assertIn("switch", fix["hint"])
+        self.assertIn("new session", fix["hint"].replace("new \n", "new "))
+        self.assertIn("CK3_CAMPAIGN_MULTI_REALM=1", fix["hint"])
 
     def test_no_other_release_refusal_gets_this_fix(self):
         self.assertEqual(set(rd.RELEASE_REFUSAL_FIXES), {LITERAL})

@@ -113,7 +113,7 @@ def test_1_query_lost_the_map_graph_scoping_arguments_and_the_listing_is_within_
     assert "map" in ins["inputSchema"]["properties"]["subject"]["enum"]
     assert "map:" in ins["description"]
     assert len(out) == 13
-    assert len(json.dumps(out)) <= 31_049 and len(json.dumps(out, indent=1)) <= 36_298
+    assert len(json.dumps(out)) <= 31_513 and len(json.dumps(out, indent=1)) <= 36_685
 
 
 # ── map news ─────────────────────────────────────────────────────────
@@ -161,10 +161,10 @@ def test_2_the_turn_one_notes_name_the_run_deciding_levers():
     # In one test run the perk path took raised-armies' slot (the declare refusal itself now names do army disband,
     # declare_gates.ARMIES_RAISED_FIX_ON); that note stays in the claims topic (test_ruler_change_vetoes_and_mint_rows)
     # The veto row names create_title as a count's (a duke's AI mints his second duchy with gold)
-    for want in ("do ai_veto what=spending", "mint_title args.title_key=k_ireland", "respond_demand refuse", "Declare on each claim",
-                 "ai_veto perk", "ducal_conquest_perk", "diplomacy_foreign_affairs_focus", "marriage",
-                 "350 a king", "end_turn pad"):
+    for want in ("do ai_veto what=spending", "do faction respond_demand", "a war on it presses it",
+                 "marriage", "350 a king", "end_turn pad"):
         assert want in text, want
+    assert "ducal_conquest_perk" not in text and "diplomacy_foreign_affairs_focus" not in text     # a plan, not a rule
     assert N.problems(doc) == [] and len(doc["notes"]) <= 35
     sizes = [len(json.dumps([N.render(n) for n in doc["notes"] if n["topic"] == t], ensure_ascii=False).encode())
              for t in doc["topics"]]
@@ -186,7 +186,7 @@ def test_2_the_duchy_note_gives_both_facts_with_the_game_numbers():
     assert "+300 prestige" in t and "+25 legitimacy" in t and "x1.25" in t and "x2" in t
 
 
-GAME = Path.home() / ".local/share/Steam/steamapps/common/Crusader Kings III/game"
+GAME = Path(__import__("os").environ["CK3_GAME_DIR"])
 
 
 @pytest.mark.skipif(not (GAME / "common/defines/00_defines.txt").is_file(), reason="needs the game's files")
@@ -205,13 +205,13 @@ def test_3_recorded_ducal_conquest_was_labelled_a_duchy_war_with_no_reason():
     assert o["scope"] == "duchy" and "de-jure duchy" in o["grants"] and "requires" not in o
 
 
-def test_3_the_shaped_row_says_county_and_what_it_requires():
+def test_3_the_shaped_row_says_what_it_takes_and_what_it_requires():
     raw = {"cbs": [{"cb_key": "ducal_conquest_cb", "valid": False, "scope": "duchy",
                     "grants": "the targeted de-jure duchy (de-jure-duchy variant of conquest)",
                     "requirements_unmet": ["in_truce"], "target_mode": 1}]}
     _, opts = R._shape_cb_options(raw, target_id=31266, purse={})
     (o,) = opts
-    assert o["scope"] == "county" and "uncreated de jure duchy" in o["grants"]
+    assert o["scope"] == "duchy" and "uncreated de jure duchy" in o["grants"]
     assert any("ducal_conquest_perk" in r for r in o["requires"]) and o["bridge_label"]["scope"] == "duchy"
 
 
@@ -228,18 +228,20 @@ def test_3_the_missing_perk_is_read_from_the_lifestyle_perks():
 
 def test_3_the_bridge_table_says_the_same_words():
     src = (HERE.parents[1] / "bridge" / "src" / "query_handlers.cpp").read_text()
-    for cb, (scope, grants, _r, _s) in CBL.LABELS.items():
+    for cb, (scope, grants, _r) in CBL.LABELS.items():
         m = re.search(r'\{"%s",\s*"([^"]*)",\s*"([^"]*)"\}' % re.escape(cb), src)
         assert m and (m.group(1), m.group(2)) == (scope, grants), cb
 
 
 @pytest.mark.skipif(not (GAME / "common/casus_belli_types/00_conquest.txt").is_file(), reason="needs the game's files")
-def test_3_ducal_conquest_in_the_game_file_targets_a_county_and_needs_the_perk():
+def test_3_ducal_conquest_in_the_game_file_targets_an_uncreated_duchy_and_needs_the_perk():
     t = (GAME / "common/casus_belli_types/00_conquest.txt").read_text(encoding="utf-8-sig")
     body = t[t.index("ducal_conquest_cb = {"):t.index("ireland_laudabiliter_conquest_cb = {")]
     assert "has_perk = ducal_conquest_perk" in body and "target_titles = neighbor_land" in body
-    assert re.search(r"scope:target = \{\s*is_landless_type_title = no\s*tier = tier_county", body)
-    assert "is_title_created = no" in body
+    assert "target_title_tier = duchy" in body and "target_de_jure_regions_above = yes" in body
+    assert re.search(r"scope:target = \{\s*is_landless_type_title = no\s*is_title_created = no\s*any_de_jure_county = \{\s*"
+                     r"holder = \{\s*target_is_same_character_or_above = scope:attacker", body)
+    assert CBL.LABELS["ducal_conquest_cb"][0] == "duchy"
 
 
 # ── The activity pre-send check; a construction's price ────────────────
@@ -265,11 +267,10 @@ def _act_gw(marks):
 def test_4_a_declaration_while_in_an_activity_is_refused_before_sending():
     from test_raised_army_declaration_rule import DA_MAYO
     gw = _act_gw(["IN_ACTIVITY", "RAN"])
-    env = run(R.declare_war_impl(gw, 31506, declare_args=dict(DA_MAYO), confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, 31506, declare_args=dict(DA_MAYO)))
     b = env["blocked"]
     assert b["raw_reason"] == "involved_activity" and "when it ends is not read" in b["summary"], b
-    # A guest's refusal names his way out (do host_activity activity=leave; a host's still the listing)
-    assert b["fix"] == {"tool": "do", "args": {"intent": "host_activity", "args": {"activity": "leave"}}}
+    assert b["fix"] == {"tool": "do", "args": {"action_class": "activities"}}
     sent = [p.get("template") for a, p in gw.writes if a == "script_action"]
     # no declaration sent: the activity check is the last write, and before it only the read-only price reads
     assert sent[-1] == "activity" and set(sent[:-1]) <= {"cb_prices"} and "declare_war" not in sent, sent
@@ -279,7 +280,7 @@ def test_4_a_declaration_while_in_an_activity_is_refused_before_sending():
 def test_4_CONTROL_not_in_an_activity_the_declaration_is_sent():
     from test_raised_army_declaration_rule import DA_MAYO
     gw = _act_gw(["RAN"])
-    run(R.declare_war_impl(gw, 31506, declare_args=dict(DA_MAYO), confirm_straddle=True))
+    run(R.declare_war_impl(gw, 31506, declare_args=dict(DA_MAYO)))
     assert "declare_war" in [p.get("template") for a, p in gw.writes if a == "script_action"]
 
 

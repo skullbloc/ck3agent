@@ -8,10 +8,11 @@ GOAL: {{goal}}
 RULERS: start with `session(action="whoami")`; `my_claims` lists every ruler
 this session already holds. Bind each AI ruler the goal names that is not held:
 the first with `session(action="control", character_id=...)` if none is bound,
-every further one with `session(action="add", character_id=...)`. Never the
+every further one with `session(action="add", character_id=...)`, which
+needs `CK3_CAMPAIGN_MULTI_REALM=1` set for the server. Never the
 player's own character. If the goal names none and none is bound, stop and say
 so. With several rulers, follow "Several rulers" in CLAUDE.md: pass
-`character_id` on every call, give each ruler its own `set_phase`, and wait
+`character_id` on every call, give each ruler its own personality axes, and wait
 once per cycle for all of them.
 
 END: play cycles of observe, decide, act, wait until the run stops you. The run

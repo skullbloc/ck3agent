@@ -85,7 +85,7 @@ REAL_ROW_NO_SCORE = {"war_id": 13,
                      "attacker_id": 14859, "defender_id": 12932, "is_attacker": True}
 
 #: What observe adds to a row on top of the reply's keys.
-_ADDED = {"my_side", "breakdown"}
+_ADDED = {"my_side", "breakdown", "joined_war_led_by"}
 
 
 def _emitted_war_keys() -> set:

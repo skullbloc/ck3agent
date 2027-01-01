@@ -22,11 +22,17 @@
 // composed against someone else.
 #pragma once
 
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "scheme_window.h"
+#ifdef CK3_BRIDGE_DEBUG_VERBS
+#include "test_facts.h"
+#endif
 
 namespace bridge::script_tpl {
 
@@ -46,10 +52,36 @@ enum class Template : uint8_t {
     kProposalList,   // the seat's open offers, between <token>_BEGIN and <token>_END
     kProposalAnswer, // one offer answered through the mod's one apply effect
     kEndWar,         // A war the actor leads against the target ends (end_war)
-    kGoldReserve,    // (route P3): the actor's AI reserved-gold maximum, gold moved into it
+    kGoldReserve,    // the actor's AI reserved-gold maximum, gold moved into it
     kActivity,       // The activities the actor's AI may host (gates), and one put to its AI
     kClaimPriceFacts,// The actor's claim-war price facts (legitimacy flag, age, faith's gender rule)
     kCbPrices,       // The game's own price of declaring each named casus belli on a defender (read only)
+    // The demo product (ck3demo/mod/ck3demo/): reachable ONLY when the game runs
+    // with CK3_BRIDGE_DEMO=1 (demo_mode.h; do_script_action refuses demo_mode_off
+    // otherwise). The actor is a mind (never the player); the player is never a
+    // parameter: the bridge resolves him from the game's own player id.
+    kDemoMark,       // the mind marker on (variable, persona, modifier) or off, on the actor
+    kDemoLetter,     // a letter from the actor to the player: two runtime keys, the first free slot (or `slot`)
+    kDemoToast,      // a toast on the player, the actor's portrait: "a courier has arrived", or the runtime key
+                     // named as title_key (the pace guard's line, ck3demo/director/hold.py)
+    kDemoHerald,     // the herald event on the player: one runtime key (the cast, the end date)
+    kDemoVerdict,    // the verdict event on the player: two runtime keys
+    kDemoPact,       // a mind's typed terms put before the player (ck3demo.40: accept or refuse in the game)
+    kDemoBook,       // the in-game Chronicle's counts on the player (pages, letters) and the actor's note index
+    kDemoFlag,       // one ck3demo_flag_* character flag on the player, set or cleared: what the director knows, for the mod's triggers
+    kDemoLocProbe,   // info_log = <runtime key> between <token>_BEGIN / _END (the reload oracle)
+    kDemoSeatPlayer, // the human is moved onto the holder of a named title (a start save, no lobby click):
+                     // the game's own set_player_character, run in the CURRENT player's scope
+    kDemoLetterText, // NATIVE, not a script: a letter's words into the engine's per-character text store on
+                     // the player (CCharacter::SetLocalizedText under the game-state guard; demo_text_store.h).
+                     // compose() refuses it (native_template): it can never become script.
+    kDeclareCheck,   // kDeclareWar's questions and marks with nothing declared (read only)
+    kOwnStanding,    // what the actor is that gives an AI ruler terms a player lacks: read only
+    kWarCheck,       // kDeclareWar's guard asked of several wars on one defender, nothing declared (read only)
+    kSchemeWindow,   // what a player's window shows before befriend, court and seduce (scheme_window.h; read only)
+#ifdef CK3_BRIDGE_DEBUG_VERBS
+    kTestFact,       // a fact a live test puts into its throwaway world (test_facts.h)
+#endif
 };
 
 struct TemplateName { const char* name; Template t; };
@@ -71,7 +103,209 @@ inline constexpr TemplateName kTemplates[] = {
     {"activity", Template::kActivity},
     {"claim_price_facts", Template::kClaimPriceFacts},
     {"cb_prices", Template::kCbPrices},
+    {"demo_mark", Template::kDemoMark},
+    {"demo_letter", Template::kDemoLetter},
+    {"demo_toast", Template::kDemoToast},
+    {"demo_herald", Template::kDemoHerald},
+    {"demo_verdict", Template::kDemoVerdict},
+    {"demo_pact", Template::kDemoPact},
+    {"demo_book", Template::kDemoBook},
+    {"demo_flag", Template::kDemoFlag},
+    {"demo_loc_probe", Template::kDemoLocProbe},
+    {"demo_seat_player", Template::kDemoSeatPlayer},
+    {"demo_letter_text", Template::kDemoLetterText},
+    {"declare_check", Template::kDeclareCheck},
+    {"war_check", Template::kWarCheck},
+    {"own_standing", Template::kOwnStanding},
+    {"scheme_window", Template::kSchemeWindow},     // unknown to a caller while no switch of reopened.h asks for it
+#ifdef CK3_BRIDGE_DEBUG_VERBS
+    {"test_fact", Template::kTestFact},             // the same
+#endif
 };
+
+// ── the demo product's names (ck3demo/mod/ck3demo/) ─────────────────────────
+// THE names live here once for the bridge; the mod's files use the same words
+// and ck3demo/letters/test_mod.py reads this header and the mod and checks they
+// agree (every variable, event id, modifier and loc key named below).
+inline constexpr const char* kDemoMindVar = "ck3demo_mind";
+inline constexpr const char* kDemoPersonaVar = "ck3demo_persona";
+inline constexpr const char* kDemoMindModifier = "ck3demo_mind_modifier";
+//: A runtime localization key: the prefix, then at least one of [a-z0-9_]. Only
+//: keys ck3demo/letters/ writes into the runtime file can be named, and a key can
+//: never close a block, open a string or name a vanilla key.
+inline constexpr const char* kDemoRtPrefix = "ck3demo_rt_";
+//: Letter slots on the player: ck3demo_ls_<n> (sender), ck3demo_lt_<n> (flag:
+//: title key), ck3demo_lb_<n> (flag: body key); event ck3demo.1<n>. The event's
+//: `after` frees the slot; all slots full is a refusal (WHY_QUEUE_FULL).
+inline constexpr int kDemoLetterSlots = 4;
+//: Days a slot's / the herald's / the verdict's variables live (a window never
+//: answered does not hold a slot forever).
+inline constexpr int kDemoVarDays = 60;
+inline constexpr const char* kDemoHeraldEvent = "ck3demo.1";
+inline constexpr const char* kDemoVerdictEvent = "ck3demo.30";
+inline constexpr const char* kDemoPactEvent = "ck3demo.40";
+//: the longest truce a pact may swear (the mod's ck3demo_pact_truce_effect spells out 1..this)
+inline constexpr int kDemoPactMaxTruceYears = 10;
+//: demo_verdict offer=true: the ruined player's window (events/ck3demo_ruin_events.txt), the verdict's
+//: variables and two options, end here (call_verdict) or fight on (fight_on), each an envoy line.
+inline constexpr const char* kDemoRuinOfferEvent = "ck3demo.50";
+//: demo_letter_text's slot for the chronicler's account shown INSIDE the verdict window (demo_verdict
+//: epilogue=true sets ck3demo_verdict_epilogue; ck3demo.30 reads ck3demo_l4_body). Not a letter slot:
+//: demo_letter never takes it.
+inline constexpr int kDemoEpilogueSlot = kDemoLetterSlots;
+inline constexpr const char* kDemoToastTitle = "ck3demo_toast_courier";
+inline constexpr const char* kDemoToastType = "event_toast_effect_neutral";
+inline constexpr const char* kDemoModEnabledLine = "ck3demo|mod/ck3demo.mod|Enabled";
+//: demo_letter_text: the text store's keys on the player, kDemoTextKeyPrefix +
+//: <slot> + "_title" / "_body" (ck3demo_l0_title ... ck3demo_l3_body); the mod's
+//: letter events read them ([ROOT.Char.GetLocalizedText( 'ck3demo_l0_body' )])
+//: and remove them in `after` (remove_localized_text), which frees the slot.
+inline constexpr const char* kDemoTextKeyPrefix = "ck3demo_l";
+//: A stored text's cap in UTF-8 bytes (title and body each).
+inline constexpr std::size_t kDemoLetterTextCap = 600;
+//: The ASCII a stored text may never hold (ck3demo/letters/sanitize.py FORBIDDEN
+//: is a superset: test_letters.py checks it): data-function brackets, the $key$
+//: and #style# markers, the double quote, the backslash escape, the @icon! and
+//: the braces. Control characters, C1, line/paragraph separators, bidi and other
+//: format characters, private use, U+00A7 and U+00A3 are refused by code point
+//: (is_demo_letter_text).
+inline constexpr const char* kDemoTextForbiddenAscii = "[]$#\"\\@{}";
+//: The handshake's `demo_capabilities` (ipc_server.cpp): the demo verbs this
+//: build has beyond the script templates. ck3demo/letters/post.py refuses
+//: letters = "game" unless "demo_letter_text" is listed.
+//: demo_player_unlanded: the player who holds no title script resolves (a landless adventurer's camp,
+//: or nothing) is still addressed (random_player: the one human); demo_verdict_offer / demo_verdict_epilogue:
+//: demo_verdict's offer and epilogue parameters (ck3demo/letters/post.py sends them only when listed); demo_book: the in-game Chronicle (below).
+//: PER PLATFORM: the list says what THIS build has shown it can do. demo_letter_text (and demo_book, whose words are
+//: demo_letter_text's lines) calls the engine's text store: on Linux at demo_text_store.h kPins, on Windows through
+//: localized_text_win.h. On Windows 1.21.2 both ran in the game (stored, read back, shown in a window with accents);
+//: on Windows 1.18 the calls are tested on the pinned binary's own functions, never in a running game: not listed.
+inline constexpr const char* kDemoCapabilitiesJsonLinux = "[\"demo_letter_text\",\"demo_pact\",\"demo_player_unlanded\",\"demo_verdict_offer\",\"demo_verdict_epilogue\",\"demo_book\",\"demo_flag\"]";
+inline constexpr const char* kDemoCapabilitiesJsonWindows = "[\"demo_pact\",\"demo_player_unlanded\",\"demo_verdict_offer\",\"demo_verdict_epilogue\",\"demo_flag\"]";
+#if defined(_WIN32) && !defined(CK3_TARGET_1_21_2)
+inline constexpr const char* kDemoCapabilitiesJson = kDemoCapabilitiesJsonWindows;
+#else
+inline constexpr const char* kDemoCapabilitiesJson = kDemoCapabilitiesJsonLinux;
+#endif
+//: The in-game Chronicle (ck3demo/book/layout.py is the Python reader of these numbers; ck3demo/book/test_book.py
+//: checks the two agree, and the mod's book events read the keys). demo_letter_text with `line` = n (instead of a
+//: `slot`) stores ONE text under kDemoBookKeyPrefix + n on the player (ck3demo_b0 ... ck3demo_b95), always
+//: overwriting: the director owns every line and rewrites it when the story changes. demo_book sets the counts
+//: the book's events page by: ck3demo_book_pages (story pages written, 1..kDemoBookPagesMax) and
+//: ck3demo_book_letters (0..kDemoBookLettersMax) on the player, and ck3demo_note_ix (the mind's note block,
+//: 0..kDemoBookNotesMax-1; -1 removes it: no note to copy) on the actor.
+inline constexpr int kDemoBookLines = 96;
+inline constexpr const char* kDemoBookKeyPrefix = "ck3demo_b";
+inline constexpr int kDemoBookPagesMax = 6;
+inline constexpr int kDemoBookLettersMax = 12;
+inline constexpr int kDemoBookNotesMax = 4;
+
+inline bool is_demo_template(Template t) {
+    switch (t) {
+    case Template::kDemoMark: case Template::kDemoLetter: case Template::kDemoToast:
+    case Template::kDemoHerald: case Template::kDemoVerdict: case Template::kDemoLocProbe:
+    case Template::kDemoPact: case Template::kDemoBook: case Template::kDemoFlag:
+    case Template::kDemoSeatPlayer: case Template::kDemoLetterText:
+        return true;
+    default:
+        return false;
+    }
+}
+
+//: The title demo_seat_player seats the human on: [a-z0-9_]+ with a c_/d_/k_/e_
+//: tier prefix (a landed ruler's title; never a barony, a holy order or a
+//: dynamic title), at most 96 characters.
+inline bool is_demo_seat_title(std::string_view k) {
+    if (k.size() < 3 || k.size() > 96 || k[1] != '_') return false;
+    if (k[0] != 'c' && k[0] != 'd' && k[0] != 'k' && k[0] != 'e') return false;
+    for (char c : k)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    return true;
+}
+
+//: The per-session ownership rule (dispatch_router.cpp, the M1 choke point)
+//: does not apply to a demo template in a demo game. Each one addresses its
+//: actor through his title and guards him in the game's own script (never the
+//: human: reject_player_actor, and the templates' is_ai checks), and the demo
+//: director's link holds no claim: the minds' claims belong to their own
+//: toolkit sessions, so an ownership check would refuse every letter
+//: (owned_by_other). The observe-mode refusal still applies; outside a demo
+//: game nothing changes (and do_script_action refuses the template anyway).
+inline bool demo_actor_unowned_ok(bool demo_on, std::string_view action, std::string_view tname);
+
+//: demo_flag's name: this prefix and 1..40 of [a-z0-9_]. The mod's own variables and flags have other names, so a
+//: caller cannot reach them by it; the mod asks `has_character_flag = ck3demo_flag_<name>` of the player.
+//: The game's validator logs a flag that only this template sets as "used but is never set": the mod needs an
+//: add_character_flag of the same name of its own, in a used on_action, that never runs.
+inline constexpr const char* kDemoFlagPrefix = "ck3demo_flag_";
+inline constexpr size_t kDemoFlagNameMax = 40;
+inline bool is_demo_flag(std::string_view k) {
+    const std::string_view pre = kDemoFlagPrefix;
+    if (k.size() <= pre.size() || k.size() > pre.size() + kDemoFlagNameMax || k.substr(0, pre.size()) != pre) return false;
+    for (char c : k.substr(pre.size()))
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    return true;
+}
+
+//: A runtime key: kDemoRtPrefix + [a-z0-9_]+, at most 96 characters.
+inline bool is_demo_rt_key(std::string_view k) {
+    const std::string_view pre = kDemoRtPrefix;
+    if (k.size() <= pre.size() || k.size() > 96 || k.substr(0, pre.size()) != pre) return false;
+    for (char c : k)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    return true;
+}
+
+//: demo_letter_text's key for a slot: ck3demo_l<slot>_title / ck3demo_l<slot>_body.
+inline std::string demo_text_key(int slot, bool title) {
+    return std::string(kDemoTextKeyPrefix) + std::to_string(slot) + (title ? "_title" : "_body");
+}
+
+//: demo_letter_text's key for a book line: ck3demo_b<line>.
+inline std::string demo_book_key(int line) {
+    return std::string(kDemoBookKeyPrefix) + std::to_string(line);
+}
+
+//: A text demo_letter_text may store: 1..kDemoLetterTextCap bytes of
+//: well-formed UTF-8 (no overlong form, no surrogate, at most U+10FFFF), none of
+//: kDemoTextForbiddenAscii, no C0/DEL/C1 control, no U+00A7 / U+00A3 (the old
+//: colour code, the icon marker), no soft hyphen, no zero-width, bidi, line or
+//: paragraph separator or other format character, no BOM, no private use, no
+//: noncharacter. Python's sanitiser yields a subset of this (it also folds
+//: whitespace and normalises); the bridge re-validates whatever arrives.
+inline bool is_demo_letter_text(std::string_view s) {
+    if (s.empty() || s.size() > kDemoLetterTextCap) return false;
+    const std::string_view bad = kDemoTextForbiddenAscii;
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        std::uint32_t cp;
+        std::size_t n;
+        if (c < 0x80) { cp = c; n = 1; }
+        else if (c >= 0xC2 && c <= 0xDF) { cp = c & 0x1F; n = 2; }
+        else if (c >= 0xE0 && c <= 0xEF) { cp = c & 0x0F; n = 3; }
+        else if (c >= 0xF0 && c <= 0xF4) { cp = c & 0x07; n = 4; }
+        else return false;
+        if (i + n > s.size()) return false;
+        for (std::size_t j = 1; j < n; ++j) {
+            const unsigned char d = static_cast<unsigned char>(s[i + j]);
+            if ((d & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (d & 0x3F);
+        }
+        if ((n == 3 && cp < 0x800) || (n == 4 && (cp < 0x10000 || cp > 0x10FFFF))) return false;  // overlong
+        if (cp >= 0xD800 && cp <= 0xDFFF) return false;                                           // surrogate
+        if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) return false;                                // controls
+        if (cp < 0x80 && bad.find(static_cast<char>(cp)) != std::string_view::npos) return false;
+        if (cp == 0xA7 || cp == 0xA3 || cp == 0xAD || cp == 0x061C || cp == 0x180E) return false;
+        if ((cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2028 && cp <= 0x202E) ||
+            (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF || (cp >= 0xFFF9 && cp <= 0xFFFB)) return false;
+        if ((cp >= 0xE000 && cp <= 0xF8FF) || cp >= 0xF0000) return false;                        // private use
+        if ((cp & 0xFFFE) == 0xFFFE || (cp >= 0xFDD0 && cp <= 0xFDEF)) return false;              // nonchars
+        if (cp >= 0xE0000 && cp <= 0xE007F) return false;                                         // tags
+        i += n;
+    }
+    return true;
+}
 
 //: The terms of end_war, NAMED FROM THE ACTOR'S SIDE. The other
 //: developer's mod once carried out "make the enemy surrender" as the ruler's
@@ -130,15 +364,25 @@ inline constexpr ActivityType kActivityTypes[] = {
     {"activity_pilgrimage", "PILGRIMAGE", "ai_zeal", false},
 };
 //: (declarations refused ten months while the ruler was in a coronation the reply called "another
-//: activity type"): every activity type of 1.18.3.1 (common/activities/activity_types/), marked IN_T_<index> when the
+//: activity type"): every activity type of the game (common/activities/activity_types/), marked IN_T_<index> when the
 //: ruler's involved_activity is of that type, so the refusal names it.
 inline constexpr const char* kInvolvedActivityTypes[] = {
     "activity_camp_party", "activity_chariot_race", "activity_coronation", "activity_debate", "activity_feast",
     "activity_festival", "activity_funeral", "activity_gruesome_festival", "activity_roaming", "activity_hunt",
     "activity_imperial_examination", "activity_survey", "activity_local_examination", "activity_journey",
     "activity_pilgrimage", "activity_playdate", "activity_tournament", "activity_tour", "activity_adult_education",
-    "activity_wedding", "activity_witch_ritual",
+    "activity_wedding", "activity_witch_ritual", "activity_carnival", "activity_ecumenical_council",
+    "activity_investiture_council",
 };
+//: The game's own can_host_activity (which passes over a running cooldown), and what a player hosting it does not have: a
+//: pilgrimage, and a feast's good food, at a quarter of the price in the godking story, a feast for nothing on a petitioner's
+//: request.
+inline std::string activity_guard(const ActivityType& a) {
+    const std::string k = a.key;
+    return "can_host_activity = " + k + " NOT = { is_activity_type_on_cooldown = " + k + " }" +
+           (k == "activity_pilgrimage" ? " NOT = { has_variable = mandala_godking }"
+            : k == "activity_feast"    ? " NOT = { has_variable = mandala_godking } NOT = { has_character_flag = feast_ai_override }" : "");
+}
 inline const ActivityType* activity_type(std::string_view k) {
     for (const auto& a : kActivityTypes)
         if (k == a.key) return &a;
@@ -197,6 +441,10 @@ inline Template template_by_name(std::string_view n) {
     for (const auto& t : kTemplates)
         if (n == t.name) return t.t;
     return Template::kNone;
+}
+
+inline bool demo_actor_unowned_ok(bool demo_on, std::string_view action, std::string_view tname) {
+    return demo_on && action == "script_action" && is_demo_template(template_by_name(tname));
 }
 
 //: The standing policies (the mod, ck3agent/policy_mod/). Each is one character
@@ -329,6 +577,15 @@ inline bool is_ident(std::string_view s) {
     return true;
 }
 
+//: The letters of a title's key: the game's own files name titles with capitals, hyphens and apostrophes too
+//: (c_al-arid, d_SUM_palembang) and script takes them as they stand; none of these closes or opens a block.
+inline bool is_title_ident(std::string_view s) {
+    if (s.empty() || s.size() > 96 || !(s[0] >= 'a' && s[0] <= 'z')) return false;
+    for (char c : s)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '\'')) return false;
+    return true;
+}
+
 //: A title key script can resolve. A title the
 //: game creates mid-run (a dynamic title: `x_script_846`, Domnall of Oriel's
 //: primary duchy) has a key, but `title:x_script_846` is not a script link, so
@@ -336,7 +593,7 @@ inline bool is_ident(std::string_view s) {
 //: null". A key script resolves is a de-jure title's: its tier prefix (b_ c_ d_
 //: k_ e_ h_) and an identifier; anything else is never put into a reference.
 inline bool is_script_title_key(std::string_view k) {
-    if (!is_ident(k) || k.size() < 3 || k[1] != '_') return false;
+    if (!is_title_ident(k) || k.size() < 3 || k[1] != '_') return false;
     switch (k[0]) {
     case 'b': case 'c': case 'd': case 'k': case 'e': case 'h': return true;
     default: return false;
@@ -354,6 +611,24 @@ inline std::string province_ref(std::string_view county_key) {
     return "title:" + std::string(county_key) + ".title_province";
 }
 
+//: A claimant with no title of his own, a courtier: no reference names him, so the script finds him among the claimants of
+//: the title the war is for, by his liege, sex and age, and only when exactly one of them fits (the bridge has checked that
+//: the one is he). `age` is the years since his birth: the game's own number may be one off near a birthday (birth_date.h),
+//: so one year each way passes. Not found, the scope stays unset and the guard refuses.
+struct CourtClaimant { bool on = false; int age = 0; bool female = false; };
+inline std::string court_claimant_scope(const std::string& title, const CourtClaimant& c, const std::string& A,
+                                        const std::string& scope) {
+    const std::string is = "is_ruler = no is_courtier_of = " + A + " age >= " + std::to_string(c.age - 1) +
+                           " age <= " + std::to_string(c.age + 1) +
+                           " is_female = " + (c.female ? "yes" : "no");
+    return " " + title_ref(title) + " = { if = { limit = { any_claimant = { count = 1 " + is + " } }"
+           " random_claimant = { limit = { " + is + " } save_scope_as = " + scope + " } } }";
+}
+//: The reference a claimant is written by: his title's holder, or the scope court_claimant_scope saves; "" for none.
+inline std::string claimant_ref(const std::string& title_key, const CourtClaimant& c, const std::string& scope) {
+    return c.on ? "scope:" + scope : title_key.empty() ? "" : holder_ref(title_key);
+}
+
 //: The slots a template is filled from. Every *_key is checked with is_ident;
 //: refs are built by the functions above from checked keys, never taken from a
 //: caller. `token` is the bridge's own (SACT_<n>), written to debug.log by the
@@ -362,6 +637,7 @@ struct Slots {
     std::string actor_title;       // the actor's primary title key
     std::string target_title;      // the recipient / defender's primary title key
     std::string claimant_title;    // declare_war: the claimant's primary title key ("" = none)
+    CourtClaimant court_claimant;  // or, with claimant_title "", the courtier whose claim on war_title it is
     std::string war_title;         // declare_war: the CB's target title key ("" = none)
     std::string cb;                // declare_war: the casus belli key
     std::string seat;              // council_task: the council position key (councillor_*)
@@ -387,7 +663,52 @@ struct Slots {
     bool activity_host = false;    // put `activity` to the actor's AI (ai_attempt_to_host_activity)
     bool activity_leave = false;   // Take the actor out of the activity he is a GUEST in
     // cb_prices
+    struct War { std::string cb, title, claimant; bool offered = true; CourtClaimant court = {}; };   // title / claimant "" = none; cb "" = one that could not be named; offered: offered_wars.h
+    std::vector<War> wars;               // war_check: the wars asked, in the request's order
+    // the game takes the actor for a played ruler while this script runs (asked_as_played.h), so it asks and charges him
+    // itself what kPlayerTerms and the conqueror's guard stand in for
+    std::string scheme;                  // scheme_window: the interaction's key; test_fact: the fact's
+    bool as_played = false;
+    bool played_open = false;            // the acts asked as a played ruler's are switched on (reopened.h Act::Acts)
     std::vector<std::string> price_cbs;  // casus belli keys of kCbPrices (war_title / claimant_title as declare_war)
+    // The demo templates. player_title is the bridge's own read of the human's
+    // title (never a caller's); the keys are runtime keys (is_demo_rt_key).
+    std::string player_title;      // demo_letter / demo_toast / demo_herald / demo_verdict
+    bool player_unlanded = false;  // the player holds no title script resolves (player_title ""): he is addressed
+                                   // as random_player, the one human of a single-player game (player_ref)
+    bool demo_offer = false;       // demo_verdict: the ruined window (kDemoRuinOfferEvent), not the verdict's
+    bool demo_epilogue = false;    // demo_verdict: the window also shows the account in kDemoEpilogueSlot
+    bool demo_on = false;          // demo_mark: mark (true) or unmark; demo_flag: set or clear
+    std::string demo_flag;         // demo_flag: the flag's whole name (is_demo_flag)
+    std::string demo_title_key;    // demo_letter / demo_verdict: the title's runtime key
+    std::string demo_body_key;     // demo_letter / demo_herald / demo_verdict / demo_loc_probe: the text's runtime key
+    std::string demo_persona_key;  // demo_mark: optional persona line's runtime key ("" = none)
+    std::string demo_seat_title;   // demo_seat_player: the title whose holder the human becomes (is_demo_seat_title)
+    int demo_slot = -1;            // demo_letter: -1 the first free slot, 0..3 that slot only (WHY_SLOT_BUSY);
+                                   // demo_letter_text: the slot whose keys are written (0..3, required)
+    std::string demo_text_title;   // demo_letter_text: the words (is_demo_letter_text), never script
+    std::string demo_text_body;
+    bool demo_clear = false;       // demo_letter_text: remove the slot's words instead of storing
+    bool demo_overwrite = false;   // demo_letter_text: store even when words are there (the caller has just
+                                   // probed the slot free: a letter whose variables expired left them behind)
+    int demo_pact_no = 0;          // demo_pact: the pact's number in the game, 1..9999
+    int demo_truce_years = 0;      // demo_pact: 0 none, 1..kDemoPactMaxTruceYears
+    int demo_gold = 0;             // demo_pact: -5000..5000, positive from the mind to the player (WHY_NO_GOLD
+                                   // when the mind holds less than he would pay)
+    bool demo_alliance = false;    // demo_pact
+    int demo_peace = 0;            // demo_pact: 0 none (a war between them still ends in white peace), 1 white
+                                   // peace, 2 the player yields (the mind wins), 3 the mind yields (the player wins)
+    int demo_vassal = 0;           // demo_pact: 0 none, 1 the player swears fealty to the mind, 2 the mind to the player
+    std::string demo_county;       // demo_pact: a county title key (c_...) that changes hands, "" none
+    int demo_county_to = 0;        // demo_pact: 1 the mind cedes it to the player, 2 the player cedes it to the mind
+    int demo_answer = 0;           // demo_pact: 0 his own terms, 1 he accepts the player's terms as offered,
+                                   // 2 he answers the player's offer with terms of his own (the window says which)
+    int demo_line = -1;            // demo_letter_text: a book line 0..kDemoBookLines-1 instead of a slot (-1: none)
+    int demo_book_pages = -1;      // demo_book: 1..kDemoBookPagesMax
+    int demo_book_letters = -1;    // demo_book: 0..kDemoBookLettersMax
+    int demo_note_ix = -2;         // demo_book: -1 (no note) or 0..kDemoBookNotesMax-1
+    bool demo_probe = false;       // demo_letter with a slot: only ask the game whether the slot is free
+                                   // (SLOT_<n>_FREE + RAN, else WHY_SLOT_BUSY); nothing is set, nothing fired
 };
 
 struct Composed {
@@ -398,6 +719,18 @@ struct Composed {
 
 inline Composed refuse(const char* why) {
     Composed c; c.why = why; return c;
+}
+
+//: The player's script reference in the demo templates: through his title, or, when he holds none script
+//: resolves (a landless adventurer, an unlanded heir), random_player. The demo is single-player; the bridge has already checked
+//: the game names a player (no_player), and every template's first guard still refuses an AI (WHY_NOT_PLAYER).
+inline constexpr const char* kPlayerUnlandedRef = "random_player";
+inline std::string player_ref(const Slots& s) {
+    return s.player_unlanded ? std::string(kPlayerUnlandedRef) : holder_ref(s.player_title);
+}
+//: The player slot is well formed: a script title key, or (unlanded) no key at all.
+inline bool player_slot_ok(const Slots& s) {
+    return s.player_unlanded ? s.player_title.empty() : is_script_title_key(s.player_title);
 }
 
 //: The debug.log lines the guard writes: <token>_RAN / <token>_REFUSED.
@@ -426,37 +759,46 @@ inline bool token_ok(std::string_view t) {
 
 //: A declaration's price (a 1066 game: a vassalization declaration estimated 50 prestige took 125)
 //: is its casus belli's own `cost` block, a script value of the war's scopes
-//: (scope:attacker, scope:defender, scope:claimant, the list target_titles). The bridge's family estimate
-//: (query_handlers.cpp cb_cost_for: 50 for any casus belli it does not know) is not the game's price:
-//: vassalization_cb is 125 a county of the defender's realm (00_vassalization.txt). Each row is the
-//: casus belli's prestige and piety value, word for word from common/casus_belli_types/*.txt (1.18.3.1;
-//: comments removed, whitespace folded), evaluated by the game in the cb_prices template and in
+//: (scope:attacker, scope:defender, scope:claimant, the list target_titles). No other read of the bridge tells one:
+//: vassalization_cb is 125 a county of the defender's realm (00_vassalization.txt). The game's text is not in this library:
+//: a row names the casus belli, its file and the SHA-256 of its prestige and piety value (comments removed, whitespace
+//: folded, one line each) in the game version this library is built for. cb_price_file.h reads the block from the player's own
+//: files, evaluated by the game in the cb_prices template and in
 //: declare_war's refused branch. test_declaration_price_and_strength.py checks every row against the install's files. The set: every
 //: casus belli the evidence's cbs / plan_war rows offered (claim_cb, county_conquest_cb,
 //: county_struggle_cb, ducal_conquest_cb, fp2_border_raid, individual_county_de_jure_cb,
 //: make_tributary_cb, vassalization_cb) and their siblings (duchy conquest and de jure, tribal
 //: subjugation, the three religious wars). needs_title: the value reads target_titles or the claimant.
-struct CbPrice { const char* cb; const char* prestige; const char* piety; bool needs_title; };
-inline constexpr CbPrice kCbPrices[] = {
-    {"county_struggle_cb", R"cb({ value = 0 if = { limit = { scope:defender.faith != scope:attacker.faith } value = struggle_cb_phase_modifier_cost } multiply = common_cb_prestige_cost_multiplier_sans_struggles })cb", R"cb({ value = 0 if = { limit = { scope:defender.faith = scope:attacker.faith } value = struggle_cb_phase_modifier_cost } multiply = common_cb_piety_cost_multiplier_sans_struggles })cb", true},
-    {"fp2_border_raid", R"cb({ value = minor_prestige_value if = { limit = { scope:defender.faith != scope:attacker.faith } add = { value = minor_prestige_value desc = CB_COST_DIFFERENT_FAITH } } multiply = common_cb_prestige_cost_multiplier })cb", R"cb({ value = 0 if = { limit = { scope:defender.faith = scope:attacker.faith } add = { value = minor_piety_value desc = CB_SAME_FAITH_COST } } multiply = common_cb_piety_cost_multiplier })cb", false},
-    {"claim_cb", R"cb({ value = 0 add = claim_cb_prestige_cost multiply = common_cb_prestige_cost_multiplier if = { limit = { scope:attacker = { has_character_flag = temp_no_claim_war_cost } } multiply = { value = 0 desc = "free_cost" } } multiply = { value = { value = 0 scope:attacker = { if = { limit = { has_legitimacy_flag = reduced_claim_cb_cost } add = 0.5 } else_if = { limit = { has_legitimacy_flag = very_reduced_claim_cb_cost } add = 0.25 } else_if = { limit = { has_legitimacy_flag = extra_reduced_claim_cb_cost } add = 0.15 } else = { add = 1 } } } desc = legitimacy_high_modifier_tt } multiply = { value = { value = 0 scope:attacker = { if = { limit = { has_legitimacy_flag = massively_increased_claim_cb_cost } add = 2.5 } else_if = { limit = { has_legitimacy_flag = very_increased_claim_cb_cost } add = 2 } else_if = { limit = { has_legitimacy_flag = increased_claim_cb_cost } add = 1.5 } else = { add = 1 } } } desc = legitimacy_low_modifier_tt } })cb", R"cb({ value = 0 add = common_cb_impious_piety_cost })cb", true},
-    {"county_conquest_cb", R"cb({ value = 0 if = { limit = { scope:defender.faith != scope:attacker.faith } add = { value = 50 desc = CB_COST_DIFFERENT_FAITH } add = { value = 5 multiply = scope:attacker.realm_size desc = CB_REALM_SIZE_COST max = 100 } } multiply = common_cb_prestige_cost_multiplier })cb", R"cb({ value = 0 if = { limit = { scope:defender.faith = scope:attacker.faith } add = { value = 25 desc = CB_SAME_FAITH_COST } add = { value = 5 multiply = scope:attacker.realm_size desc = CB_REALM_SIZE_COST max = 75 } } multiply = common_cb_piety_cost_multiplier })cb", false},
-    {"duchy_conquest_cb", R"cb({ value = 0 if = { limit = { scope:defender.faith != scope:attacker.faith } add = { value = 150 desc = CB_COST_DIFFERENT_FAITH } add = { value = 10 multiply = scope:attacker.realm_size desc = CB_REALM_SIZE_COST max = 800 } } multiply = common_cb_prestige_cost_multiplier if = { limit = { scope:attacker.house = { OR = { has_house_modifier = fp2_struggle_hostility_house_culture_modifier has_house_modifier = fp2_struggle_hostility_house_combined_modifier } } any_in_global_list = { variable = fp2_struggle_ending_culture_list this = scope:attacker.culture } any_in_global_list = { variable = fp2_struggle_ending_culture_list this = scope:defender.culture } } divide = { value = 2 desc = CB_COST_FP2_STRUGGLE_HOSTILITY_CULTURE_DISCOUNT } } if = { limit = { has_global_variable = fp2_struggle_compromise_ending any_in_global_list = { variable = fp2_struggle_ending_culture_list this = scope:attacker.culture } any_in_global_list = { variable = fp2_struggle_ending_culture_list this = scope:defender.culture } } multiply = { value = 2 desc = CB_COST_FP2_STRUGGLE_COMPROMISE_MULTIPLIER } } })cb", R"cb({ add = common_cb_impious_piety_cost if = { limit = { scope:defender.faith = scope:attacker.faith } add = { value = 100 desc = CB_SAME_FAITH_COST } add = { value = 10 multiply = scope:attacker.realm_size desc = CB_REALM_SIZE_COST max = 800 } } multiply = common_cb_piety_cost_multiplier })cb", false},
-    {"ducal_conquest_cb", R"cb({ value = 0 if = { limit = { scope:attacker.primary_title.tier <= tier_county } add = { value = 50 desc = CB_BASE_COST } } else = { add = { value = 100 desc = CB_BASE_COST } } multiply = common_cb_prestige_cost_multiplier })cb", R"cb({ value = 0 add = common_cb_impious_piety_cost })cb", false},
-    {"individual_county_de_jure_cb", R"cb({ add = { value = 100 desc = CB_CLAIM_COST_TARGET_TITLES } multiply = common_cb_prestige_cost_multiplier })cb", R"cb({ value = 0 add = common_cb_impious_piety_cost })cb", false},
-    {"individual_duchy_de_jure_cb", R"cb({ value = 0 add = { every_in_list = { list = target_titles every_in_de_jure_hierarchy = { limit = { tier = tier_county OR = { holder.top_liege = scope:defender holder.liege = scope:defender holder.liege = scope:defender.liege } } add = 100 } } desc = CB_CLAIM_COST_TARGET_TITLES } multiply = common_cb_prestige_cost_multiplier })cb", R"cb({ value = 0 add = common_cb_impious_piety_cost })cb", true},
-    {"vassalization_cb", R"cb({ value = 0 add = { desc = CB_SIZE_OF_TARGET_REALM_COST scope:defender = { every_sub_realm_county = { add = { value = 125 } } } } if = { limit = { scope:defender.primary_title = { tier = tier_kingdom } } multiply = { value = 2 desc = CB_VASSALIZING_KING } } multiply = common_cb_prestige_cost_multiplier })cb", R"cb({ value = 0 add = common_cb_impious_piety_cost })cb", false},
-    {"make_tributary_cb", R"cb({ value = { if = { limit = { OR = { scope:attacker = { government_has_flag = government_is_mandala } scope:attacker = { ai_should_get_conqueror_bonuses = yes } } } multiply = 0 } else = { scope:defender = { add = { add = realm_size multiply = 25 if = { limit = { primary_title.tier = tier_county } max = 100 } else_if = { limit = { primary_title.tier = tier_duchy } max = 200 } else = { max = 300 } desc = CB_SIZE_OF_TARGET_REALM_COST } } } } multiply = common_cb_prestige_cost_multiplier })cb", R"cb({ value = { if = { limit = { scope:attacker = { NOT = { government_has_flag = government_is_mandala } } } multiply = 0 } else = { scope:defender = { value = { add = realm_size multiply = 75 if = { limit = { primary_title.tier = tier_county } max = 200 } else_if = { limit = { primary_title.tier = tier_duchy } max = 350 } else = { max = 500 } if = { limit = { scope:attacker = { is_story_godking_trigger = yes } } multiply = 0.25 } desc = CB_SIZE_OF_TARGET_REALM_COST } } } } multiply = common_cb_piety_cost_multiplier })cb", false},
-    {"tribal_subjugation_cb", R"cb(tribal_subjugation_cb_prestige_cost)cb", R"cb({ value = 0 if = { limit = { scope:attacker.faith.religious_head = scope:attacker scope:defender.faith = scope:attacker.faith } add = { value = 1000 desc = CB_BASE_COST } } add = common_cb_impious_piety_cost multiply = common_cb_piety_cost_multiplier if = { limit = { scope:attacker = { has_title = title:d_sunni struggle:persian_struggle ?= { has_struggle_phase_parameter = fp3_caliph_gets_cheaper_subjugation_cb } } } multiply = { value = fp3_caliph_gets_cheaper_subjugation_cb_actual_value desc = CB_STRUGGLE_PHASE_DISCOUNT } } })cb", false},
-    {"minor_religious_war", R"cb()cb", R"cb({ add = { value = 100 desc = CB_BASE_COST } multiply = common_cb_piety_cost_multiplier multiply = holy_war_cb_piety_cost_multiplier if = { limit = { scope:attacker = { any_active_accolade = { accolade_parameter = acclaimed_knight_piety_from_battle } } } multiply = accolade_piety_reduction_value min = 10 } if = { limit = { scope:attacker = { any_active_accolade = { accolade_parameter = acclaimed_knight_piety_from_battle_high } } } multiply = accolade_piety_reduction_value_high min = 10 } })cb", false},
-    {"religious_war", R"cb()cb", R"cb({ add = { value = 200 desc = CB_BASE_COST } multiply = common_cb_piety_cost_multiplier multiply = holy_war_cb_piety_cost_multiplier if = { limit = { scope:attacker.house = { OR = { has_house_modifier = fp2_struggle_hostility_house_faith_modifier has_house_modifier = fp2_struggle_hostility_house_combined_modifier } } any_in_global_list = { variable = fp2_struggle_ending_faith_list this = scope:attacker.faith } any_in_global_list = { variable = fp2_struggle_ending_faith_list this = scope:defender.faith } } divide = { value = 2 desc = CB_COST_FP2_STRUGGLE_HOSTILITY_FAITH_DISCOUNT } } if = { limit = { has_global_variable = fp2_struggle_compromise_ending any_in_global_list = { variable = fp2_struggle_ending_faith_list this = scope:attacker.faith } any_in_global_list = { variable = fp2_struggle_ending_faith_list this = scope:defender.faith } } multiply = { value = 2 desc = CB_COST_FP2_STRUGGLE_COMPROMISE_MULTIPLIER } } if = { limit = { scope:attacker = { any_active_accolade = { accolade_parameter = acclaimed_knight_piety_from_battle } } } multiply = accolade_piety_reduction_value min = 25 } if = { limit = { scope:attacker = { any_active_accolade = { accolade_parameter = acclaimed_knight_piety_from_battle_high } } } multiply = accolade_piety_reduction_value_high min = 25 } })cb", false},
-    {"major_religious_war", R"cb()cb", R"cb({ add = { value = 750 desc = CB_BASE_COST } multiply = common_cb_piety_cost_multiplier multiply = holy_war_cb_piety_cost_multiplier if = { limit = { scope:attacker = { any_active_accolade = { accolade_parameter = acclaimed_knight_piety_from_battle } } } multiply = accolade_piety_reduction_value min = 90 } if = { limit = { scope:attacker = { any_active_accolade = { accolade_parameter = acclaimed_knight_piety_from_battle_high } } } multiply = accolade_piety_reduction_value_high min = 90 } })cb", false},
-};
+struct CbPrice { const char* cb; const char* file; const char* sha256; bool needs_title; };
+inline constexpr const char* kCbFolder = "common/casus_belli_types/";
+//: A row's two values as the player's files have them; known: they are the row's.
+struct CbPriceText { bool known = false; std::string prestige, piety; };
+//: Where they come from: the bridge sets its reader of the game's files (action_handlers.cpp). None set: no price is known.
+using PriceSource = CbPriceText (*)(const CbPrice&);
+inline std::atomic<PriceSource> g_price_source{nullptr};
+inline CbPriceText price_text(const CbPrice& row) {
+    const PriceSource from = g_price_source.load(std::memory_order_acquire);
+    return from ? from(row) : CbPriceText{};
+}
+// The rows of kCbPrices, and of kPlayedCbPrices: kPlayedCbs, priced only while their acts are open (Slots.played_open).
+// scripts/gen_cb_prices.py writes both files from the game's.
+#ifdef CK3_TARGET_1_21_2
+#include "cb_prices_1_21_2.inc"
+#else
+#include "cb_prices_1_18_3_1.inc"
+#endif
 inline int cb_price_index(std::string_view k) {
     for (size_t i = 0; i < sizeof kCbPrices / sizeof kCbPrices[0]; ++i)
         if (k == kCbPrices[i].cb) return static_cast<int>(i);
     return -1;
+}
+// Its price row, or nullptr. Rows of kPlayedCbs only while they are open.
+inline const CbPrice* cb_price_of(std::string_view k, bool played_open) {
+    if (const int i = cb_price_index(k); i >= 0) return &kCbPrices[i];
+    if (played_open)
+        for (const CbPrice& p : kPlayedCbPrices)
+            if (k == p.cb) return &p;
+    return nullptr;
 }
 //: The variable a price is computed into (on the actor, removed before the script ends) and its
 //: encoding as marks: <word>_NEG, <word>_OVER (2^18 or more: not encoded), <word>_I<k> for each bit k of
@@ -494,16 +836,19 @@ inline std::string price_scopes(const std::string& D, const std::string& C, cons
 }
 //: One casus belli's price into marks <word>P_* (prestige) and <word>Q_* (piety); with `why`, the
 //: refused branch's reading first: <token>_WHY_PRESTIGE_BELOW_COST / _WHY_PIETY_BELOW_COST.
-inline std::string price_block(const CbPrice& p, const std::string& token, const std::string& word, bool why) {
+inline std::string price_block(const CbPriceText& p, const std::string& token, const std::string& word, bool why) {
     std::string o;
-    const char* cur[2][3] = {{p.prestige, "P", "prestige"}, {p.piety, "Q", "piety"}};
+    const char* cur[2][3] = {{p.prestige.c_str(), "P", "prestige"}, {p.piety.c_str(), "Q", "piety"}};
     for (auto& c : cur) {
         if (!c[0] || !c[0][0]) continue;
-        o += std::string(" set_variable = { name = ") + kPriceVar + " value = " + c[0] + " }";
+        // The console words a script before it runs it, with no variable set: every read of the price then wrote three
+        // lines into the game's error.log (7,740 readings in two game years). Asked once here, none is worded.
+        o += std::string(" set_variable = { name = ") + kPriceVar + " value = " + c[0] + " } if = { limit = { has_variable = " +
+             kPriceVar + " }";
         if (why)
             o += std::string(" if = { limit = { ") + c[2] + " < var:" + kPriceVar + " } " +
                  log_line(token + "_WHY_" + (c[1][0] == 'P' ? "PRESTIGE" : "PIETY") + "_BELOW_COST") + " }";
-        o += price_marks(token, word + c[1]);
+        o += price_marks(token, word + c[1]) + " }";
     }
     return o + std::string(" remove_variable = ") + kPriceVar;
 }
@@ -517,16 +862,24 @@ inline std::string price_block(const CbPrice& p, const std::string& token, const
 //: mark is the game's reading; no mark for a condition means it held (or that the
 //: game's can_declare_war refused on something this list does not hold).
 //: The rest of the interaction's script
-//: conditions, so a refusal with no mark is the engine's own part (re_declare_refusal.md):
+//: conditions, so a refusal with no mark is the engine's own part:
 //: the defender's side (`D = { ... }`, `A` the actor's reference), the culture-gated
 //: alliance, a subjugation offer, a confederation, the liege's war.
 struct WhyCheck { const char* word; const char* trigger; };
 inline constexpr WhyCheck kDeclareWhy[] = {
     {"RAISED_ARMIES", "has_raised_armies = yes"},
     {"IN_DEBT", "is_in_debt = yes"},
+#ifdef CK3_TARGET_1_21_2
+    {"IN_ACTIVITY", "is_in_activity = yes"},
+#else
     {"IN_ACTIVITY", "exists = involved_activity"},
+#endif
     {"IMPRISONED", "is_imprisoned = yes"},
+#ifdef CK3_TARGET_1_21_2
+    {"INCAPABLE", "is_incapable = yes"},
+#else
     {"INCAPABLE", "has_trait = incapable"},
+#endif
     {"SWORN_PEACE", "has_character_flag = sworn_peace"},
     {"AT_WAR_WITH", "is_at_war_with = D"},
     {"ALLIED_IN_WAR", "is_allied_in_war = D"},
@@ -534,6 +887,8 @@ inline constexpr WhyCheck kDeclareWhy[] = {
     {"HIERARCHY", "NOT = { can_attack_in_hierarchy = D }"},
     {"NO_DISPLAY_CB", "NOT = { has_any_display_cb_on = D }"},
     {"PRESTIGE_BELOW_0", "prestige < 0"},
+    // his wars cost a conqueror the game's AI runs nothing (99_casus_belli_values.txt), a player the full price
+    {"CONQUEROR_PRICE", "has_variable = conqueror"},
     //
     {"ALLIED_NO_ATTACK", "culture = { has_cultural_parameter = cannot_attack_allies } is_allied_to = D"},
     {"SUBJUGATION_OFFER", "has_variable_list = subjugation_offer_under_consideration is_target_in_variable_list = { name = subjugation_offer_under_consideration target = D }"},
@@ -544,6 +899,23 @@ inline constexpr WhyCheck kDeclareWhy[] = {
     {"TARGET_STRONG_HOOK", "D = { has_strong_hook = A }"},
     {"TARGET_YOUR_PRISONER", "D = { is_imprisoned = yes imprisoner = A }"},
     {"TARGET_NOT_PLAYABLE", "D = { is_playable_character = no }"},
+    // the declaration's button takes a hook on the liege here (send_option `hook`), which start_war does not spend
+    {"LIEGE_HOOK", "save_temporary_scope_as = actor D = { save_temporary_scope_as = recipient } "
+                   "war_declarer_needs_hook_on_liege = yes"},
+#ifdef CK3_TARGET_1_21_2
+    // 1.21.2: free and chartered cities, the assembly of a republic, and the peace between Guelphs and Ghibellines
+    // (a city's costs a strong hook on the liege, which the button spends and start_war does not: declare_guard refuses it)
+    {"PROTECTED_CITY", "gdp_is_protected_city_war_target_trigger = { TARGET = D }"},
+    {"ASSEMBLY_APPROVAL", "has_realm_law_flag = republic_war_approval_required "
+                          "highest_liege_matching_rule:uses_assembly != D NOT = { has_variable = has_assembly_approval_declare_war }"},
+    {"PARTY_REPOSE", "situation:guelph_ghibelline ?= { situation_current_phase = repose } OR = { "
+                     "AND = { is_guelph_trigger = yes D = { is_ghibelline_trigger = yes } } "
+                     "AND = { is_ghibelline_trigger = yes D = { is_guelph_trigger = yes } } }"},
+    {"HRE_THEOCRACY", "exists = var:gg_ended_in_guelph_victory_no_hre_wars_on_theocratic_vassals this = title:e_hre.holder "
+                      "D = { is_vassal_of = title:e_hre.holder government_has_flag = government_is_ecclesiastical }"},
+    {"HRE_NORTH_ITALY", "exists = var:gg_hre_no_cb_northern_italy this = title:e_hre.holder D = { primary_title = { "
+                        "title_province = { geographical_region = gdp_guelph_ghibelline_northern_italy_region } } }"},
+#endif
 };
 
 //: A trigger with its references filled: the word `D` (the defender) and `A` (the actor, also
@@ -565,11 +937,120 @@ inline std::string why_trigger(const char* trigger, const std::string& A, const 
     return out;
 }
 
-inline std::string declare_why_listing(const std::string& token, const std::string& D, const std::string& A) {
+inline std::string declare_why_listing(const std::string& token, const std::string& D, const std::string& A,
+                                       bool as_played) {
     std::string out;
-    for (const auto& w : kDeclareWhy)
+    for (const auto& w : kDeclareWhy) {
+        if (as_played && std::string_view(w.word) == "CONQUEROR_PRICE") continue;
         out += " if = { limit = { " + why_trigger(w.trigger, A, D) + " } " + log_line(token + "_WHY_" + w.word) + " }";
+    }
     return out;
+}
+
+//: What a casus belli asks of a player and not of a ruler the game's AI runs (common/casus_belli_types/*.txt,
+//: `is_ai = no`), and can_declare_war therefore passes over for the seat's ruler: asked here beside it, in the attacker's
+//: scope (`D` the defender), so the war is the one a player could declare. WHY_<word> marks a refusal.
+struct PlayerTerm { const char* cb; const char* word; const char* trigger; };
+inline constexpr PlayerTerm kPlayerTerms[] = {
+    {"vassalization_cb", "NOT_BORDERING", "any_neighboring_top_liege_realm_owner = { this = D }"},
+    {"tribal_subjugation_cb", "NOT_BORDERING", "any_neighboring_top_liege_realm_owner = { this = D }"},
+    {"excommunication_war", "NOT_BORDERING", "any_neighboring_top_liege_realm_owner = { this = D }"},
+    {"flowery_war_cb", "NOT_BORDERING", "any_neighboring_top_liege_realm_owner = { this = D }"},
+    // of a player below an emperor only
+    {"dissolve_empire_war", "NOT_BORDERING",
+     "OR = { highest_held_title_tier >= tier_empire any_neighboring_top_liege_realm_owner = { this = D } }"},
+    // a landless adventurer pays ten times the claim's price (claim_cb_prestige_cost), the AI's does not
+    {"claim_cb", "LANDLESS_CLAIM", "NOT = { has_government = landless_adventurer_government }"},
+    // an AI ruler in the godking story pays another price (is_story_godking_trigger)
+    {"make_tributary_cb", "GODKING_PRICE", "NOT = { has_variable = mandala_godking }"},
+    {"mandala_plunder_cb", "GODKING_PRICE", "NOT = { has_variable = mandala_godking }"},
+    {"mandala_raze_capital_structure_cb", "GODKING_PRICE", "NOT = { has_variable = mandala_godking }"},
+};
+//: The casus belli refused outright: the game starts them for its AI's rulers only, or sells or eases them for those,
+//: or asks in them who runs a ruler and they were not read closely (scripts/gen_ai_term_lists.py prints this table).
+inline constexpr const char* kAiTermCbs[] = {
+    "ep3_laamp_adventurer_county_invasion", "ep3_laamp_adventurer_duchy_invasion",
+    "ep3_laamp_adventurer_empire_invasion", "ep3_laamp_adventurer_kingdom_invasion", "fp1_scandi_adventurer_conquest",
+    "fp1_varangian_adventurer_conquest", "fp3_seljuk_invasion_cb", "fp3_zanj_rebellion_war", "imperial_expedition_cb",
+    "legendary_adventure", "mongol_realm_invasion_war", "mpo_gok_onslaught_cb", "mpo_nomad_duchy_invasion_cb",
+    "mpo_nomad_invasion_cb", "pam_challenge_hof_cb", "reclaim_relic_artifact_war",
+    "reinstate_guelph_ghibelline_ruler_cb",
+};
+//: Of those, the ones freer or cheaper only when the war is judged and paid for. While these acts are open (Slots.played_open)
+//: they are declared if the bridge has the ruler taken for a played one (Slots.as_played), and refused without that.
+inline constexpr const char* kPlayedCbs[] = {
+    "fp1_varangian_adventurer_conquest", "legendary_adventure", "imperial_expedition_cb", "reclaim_relic_artifact_war",
+    "ep3_laamp_adventurer_county_invasion", "ep3_laamp_adventurer_duchy_invasion",
+    "ep3_laamp_adventurer_kingdom_invasion", "ep3_laamp_adventurer_empire_invasion",
+};
+// Started by an event, a decision or a revolt only, never declared by anyone: their group says can_only_start_via_script
+// (common/casus_belli_groups), or is the game's debug one.
+inline constexpr const char* kScriptOnlyCbs[] = {
+    "azariqa_rebellion_cb", "burgher_war", "ceremonial_claimant_faction_war", "claimant_faction_war",
+    "crusading_claim_cb", "debug_artifact_war", "debug_war", "depose_war", "diarch_vassalisation_cb", "domination_cb",
+    "ep3_hasan_assassin_war", "ep3_laamp_apprehend_adventurer_cb", "fp3_turkic_invasion_cb",
+    "imperial_policy_faction_war", "independence_faction_war", "influence_war_cb", "japan_refused_ritsuryo_cb",
+    "liberty_faction_war", "migration_cb", "mpo_great_war_of_defiance_cb", "nation_fracturing_faction_war",
+    "nomadic_war", "norman_conquest_cb", "norwegian_invasion_cb", "peasant_war", "populist_war", "raiktor_claim_cb",
+    "raiktor_conquest_cb", "refused_liege_demand_war", "remove_regent_cb", "replace_ceremonial_regent_faction_war",
+    "restore_ceremonial_liege_faction_war", "sons_of_lothbrok_invasion_cb", "undirected_great_holy_war",
+};
+inline bool is_played_cb(std::string_view cb) {
+    for (const char* x : kPlayedCbs)
+        if (cb == x) return true;
+    return false;
+}
+inline bool is_ai_term_cb(std::string_view cb) {
+    for (const char* x : kAiTermCbs)
+        if (cb == x) return true;
+    for (const char* x : kScriptOnlyCbs)
+        if (cb == x) return true;
+    return false;
+}
+inline bool terms_closed(std::string_view cb, bool played_open) {
+    return is_ai_term_cb(cb) && !(played_open && is_played_cb(cb));
+}
+
+// What the declaration's own button does once the war is declared (common/character_interactions/00_war.txt
+// declare_war_interaction on_accept), which start_war alone leaves out: a war promised to a vassal is broken, a lover
+// may leave, wars vassals wage against the same man end, a permission to declare is spent. Its toasts are left out.
+inline std::string declared_war_effects(const std::string& defender) {
+    return " save_scope_as = actor " + defender + " = { save_scope_as = recipient }"
+           " if = { limit = { exists = var:promised_war var:promised_war = { is_alive = yes this != scope:recipient } }"
+           " trigger_event = { id = vassal.2610 days = { 7 10 } } }"
+           " if = { limit = { has_relation_lover = scope:recipient NOT = { has_relation_rival = scope:recipient }"
+           " any_character_war = { casus_belli = { primary_attacker = scope:actor primary_defender = scope:recipient"
+           " any_target_title = { } } } } scope:recipient = { trigger_event = { id = lover.0103 days = { 14 30 } } } }"
+           " scope:recipient = { every_character_war = { limit = { primary_attacker = { is_ai = yes"
+           " is_vassal_or_below_of = scope:actor } } primary_attacker = { trigger_event = war_event.1001 } } }"
+           " if = { limit = { has_variable = admin_permission_to_declare_war }"
+           " remove_variable = admin_permission_to_declare_war }"
+#ifdef CK3_TARGET_1_21_2
+           " if = { limit = { has_variable = has_assembly_approval_declare_war }"
+           " remove_variable = has_assembly_approval_declare_war }"
+#endif
+        ;
+}
+
+//: What declare_war asks before it declares, as one condition: the game's can_declare_war of exactly this war, what the
+//: casus belli asks of a player and not of a ruler the AI runs (not that `as_played`: the game asks it then), and that the war needs no hook on the ruler's liege, which the
+//: button would spend. war_check asks the same. `claimant` is a reference (claimant_ref), "" for none.
+inline std::string declare_guard(const std::string& cb, const std::string& claimant, const std::string& title,
+                                 const std::string& A, const std::string& D, bool as_played) {
+    std::string g = "can_declare_war = { defender = " + D + " casus_belli = " + cb;
+    if (claimant.rfind("scope:", 0) == 0) g = "exists = " + claimant + " " + g;
+    if (!claimant.empty()) g += " claimant = " + claimant;
+    if (!title.empty()) g += " target_titles = { " + title_ref(title) + " }";
+    g += " }";
+    if (!as_played) {
+        g += " NOT = { has_variable = conqueror }";
+        for (const auto& pt : kPlayerTerms)
+            if (cb == pt.cb) g += " " + why_trigger(pt.trigger, A, D);
+    }
+#ifdef CK3_TARGET_1_21_2
+    g += " NOT = { gdp_is_protected_city_war_target_trigger = { TARGET = " + D + " } }";
+#endif
+    return g + " save_temporary_scope_as = actor " + D + " = { save_temporary_scope_as = recipient } war_declarer_needs_hook_on_liege = no";
 }
 
 inline Composed compose(Template t, const Slots& s) {
@@ -582,19 +1063,22 @@ inline Composed compose(Template t, const Slots& s) {
     auto ref = [](const std::string& k) { return is_script_title_key(k); };
     Composed c;
     switch (t) {
+    case Template::kDeclareCheck:
     case Template::kDeclareWar: {
         if (!ref(s.actor_title) || !ref(s.target_title)) return refuse("bad_character_ref");
         if (!need(s.cb)) return refuse("bad_cb_key");
+        if (terms_closed(s.cb, s.played_open)) return refuse("cb_terms_for_ai");
+        if (is_played_cb(s.cb) && !s.as_played) return refuse("asked_as_played_unavailable");
         if (!s.claimant_title.empty() && !ref(s.claimant_title)) return refuse("bad_claimant_ref");
         if (!s.war_title.empty() && !ref(s.war_title)) return refuse("bad_title_key");
+        if (s.court_claimant.on && s.war_title.empty()) return refuse("bad_claimant_ref");
         const std::string A = holder_ref(s.actor_title), D = holder_ref(s.target_title);
-        std::string guard_extra, war_extra;
-        if (!s.claimant_title.empty()) {
-            guard_extra += " claimant = " + holder_ref(s.claimant_title);
-            war_extra += " claimant = " + holder_ref(s.claimant_title);
+        const std::string C = claimant_ref(s.claimant_title, s.court_claimant, "ck3a_claimant");
+        std::string war_extra;
+        if (!C.empty()) {
+            war_extra += " claimant = " + C;
         }
         if (!s.war_title.empty()) {
-            guard_extra += " target_titles = { " + title_ref(s.war_title) + " }";
             war_extra += " target_title = " + title_ref(s.war_title);
         }
         // (1087-1096: 36 refusals with none of the interaction's conditions failing):
@@ -612,15 +1096,25 @@ inline Composed compose(Template t, const Slots& s) {
         // (1080.07: two vassalization declarations refused at 50.07 prestige, "which
         // no read names"; the price was 125 a county): the casus belli's own price, evaluated by the game in
         // the refused branch, against your prestige and piety (WHY_PRESTIGE_BELOW_COST) and as marks COST*
-        const int pi = cb_price_index(s.cb);
-        if (pi >= 0 && (!kCbPrices[pi].needs_title || !s.war_title.empty()))
-            probes += price_scopes(D, s.claimant_title.empty() ? "" : holder_ref(s.claimant_title),
-                                   s.war_title.empty() ? "" : title_ref(s.war_title)) +
-                      price_block(kCbPrices[pi], s.token, "COST", true);
-        c.script = A + " = { if = { limit = { can_declare_war = { defender = " + D +
-                   " casus_belli = " + s.cb + guard_extra + " } } start_war = { cb = " + s.cb +
-                   " target = " + D + war_extra + " } " + ran + " } else = {" +
-                   declare_why_listing(s.token, D, A) + probes + " " + refused + " } }";
+        const CbPrice* const price = cb_price_of(s.cb, s.played_open);
+        if (price && (!price->needs_title || !s.war_title.empty())) {
+            const CbPriceText cost = price_text(*price);
+            probes += cost.known ? price_scopes(D, C, s.war_title.empty() ? "" : title_ref(s.war_title)) +
+                                       price_block(cost, s.token, "COST", true)
+                                 : " " + log_line(s.token + "_COST_UNKNOWN");
+        }
+        for (const auto& pt : kPlayerTerms) {
+            if (s.cb != pt.cb) continue;
+            const std::string trig = why_trigger(pt.trigger, A, D);
+            probes += " if = { limit = { NOT = { " + trig + " } } " + log_line(s.token + "_WHY_" + pt.word) + " }";
+        }
+        if (s.court_claimant.on)
+            probes += " if = { limit = { NOT = { exists = " + C + " } } " + log_line(s.token + "_WHY_CLAIMANT_NOT_FOUND") + " }";
+        c.script = A + " = {" + (s.court_claimant.on ? court_claimant_scope(s.war_title, s.court_claimant, A, "ck3a_claimant") : "") +
+                   " if = { limit = { " + declare_guard(s.cb, C, s.war_title, A, D, s.as_played) + " }" +
+                   (t == Template::kDeclareCheck ? std::string() : " start_war = { cb = " + s.cb +
+                   " target = " + D + war_extra + " }" + declared_war_effects(D)) + " " + ran + " } else = {" +
+                   declare_why_listing(s.token, D, A, s.as_played) + probes + " " + refused + " } }";
         break;
     }
     case Template::kGift:
@@ -778,7 +1272,13 @@ inline Composed compose(Template t, const Slots& s) {
                 act = "if = { limit = { any_character_war = { count >= 2 " + between + " } } " + mark("AMBIGUOUS") +
                       " " + refused + " } else = { " + act + " }";
         }
-        c.script = A + " = { if = { limit = { any_character_war = { " + between +
+        // The game lets an AI attacker half again as strong as a conqueror win at any score, and a player not (00_war.txt,
+        // end_war_attacker_victory_interaction auto_accept): said of any such war, so no victory is sent on those terms.
+        const std::string folds = "if = { limit = { any_character_war = { primary_attacker = " + A + " primary_defender = " + E +
+            " attacker_war_score < " + std::to_string(kWeWinScore) +
+            (s.enemy_landless ? std::string(" primary_defender = { has_variable = conqueror }")
+                              : " " + E + " = { has_variable = conqueror }") + " } } " + mark("CONQUEROR_FOLDS") + " } ";
+        c.script = A + " = { " + folds + "if = { limit = { any_character_war = { " + between +
                    " } } random_character_war = { limit = { " + between + " } " + listing + " } " + act +
                    " } else = { " + mark("NO_WAR") + " " + refused + " } }";
         break;
@@ -797,6 +1297,11 @@ inline Composed compose(Template t, const Slots& s) {
             for (const auto& src : kReserveSources)
                 body += std::string(" if = { limit = { ") + src.trigger + " > 0 } move_budget_gold = { gold = " +
                         src.trigger + " from = " + src.category + " to = budget_reserved } }";
+            // The lesser physician costs an AI ruler nothing when his short-term gold is under the price (health.3001 b):
+            // the price stays in it, so a reserve does not make him free
+            body += " if = { limit = { short_term_gold < low_skill_court_physician_cost reserved_gold >= "
+                    "low_skill_court_physician_cost } move_budget_gold = { gold = low_skill_court_physician_cost "
+                    "from = budget_reserved to = budget_short_term } }";
         }
         c.script = holder_ref(s.actor_title) + " = { " + body + " " + ran + " }";
         break;
@@ -826,7 +1331,7 @@ inline Composed compose(Template t, const Slots& s) {
         body += " }";
         for (const auto& a : kActivityTypes) {
             const std::string w = a.word;
-            body += std::string(" if = { limit = { can_host_activity = ") + a.key + " } " + mark(w + "_CAN_HOST") + " }";
+            body += std::string(" if = { limit = { ") + activity_guard(a) + " } " + mark(w + "_CAN_HOST") + " }";
             body += std::string(" if = { limit = { is_activity_type_on_cooldown = ") + a.key + " } " +
                     mark(w + "_COOLDOWN") + " }";
             body += std::string(" if = { limit = { ") + a.axis + " < 100 } " + mark(w + "_AXIS_BELOW_100") + " }";
@@ -841,7 +1346,7 @@ inline Composed compose(Template t, const Slots& s) {
         body += " if = { limit = { activity_host = scope:ck3a_me } " + mark("HOSTING") + " } } }";
         std::string act;
         if (s.activity_host)
-            act = std::string("if = { limit = { can_host_activity = ") + want->key + " } ai_attempt_to_host_activity = " +
+            act = std::string("if = { limit = { ") + activity_guard(*want) + " } ai_attempt_to_host_activity = " +
                   want->key + " " + ran + " } else = { " + refused + " }";
         else if (s.activity_leave)
             // A recorded game refused declarations involved_activity for nine turns while the ruler
@@ -882,29 +1387,335 @@ inline Composed compose(Template t, const Slots& s) {
         c.script = holder_ref(s.actor_title) + " = { " + body + " " + ran + " }";
         break;
     }
+    case Template::kOwnStanding: {
+        // <token>_CONQUEROR / _KHAN, and READ when the script ran: to such a ruler, when its AI runs him, the game gives
+        // yeses a player does not get (00_revoke_title_interaction.txt, 00_prison_interactions.txt).
+        if (!ref(s.actor_title)) return refuse("bad_character_ref");
+        c.script = holder_ref(s.actor_title) + " = { if = { limit = { has_variable = conqueror } " +
+                   log_line(s.token + "_CONQUEROR") + " } if = { limit = { OR = { has_trait = greatest_of_khans"
+                   " has_character_modifier = the_great_khan_modifier } } " + log_line(s.token + "_KHAN") + " } " +
+                   log_line(s.token + "_READ") + " " + ran + " }";
+        break;
+    }
+    case Template::kWarCheck: {
+        // <token>_CONQUEROR: the ruler is one, whom the guard refuses every war (declare_guard).
+        // <token>_W<j>_YES / _NO: whether the game passes the j-th war asked, by the declaration's own guard; no mark for
+        // one that could not be named.
+        if (!ref(s.actor_title) || !ref(s.target_title)) return refuse("bad_character_ref");
+        if (s.wars.empty() || s.wars.size() > 12) return refuse("bad_war_list");
+        const std::string A = holder_ref(s.actor_title), D = holder_ref(s.target_title);
+        std::string body = " if = { limit = { has_variable = conqueror } " + log_line(s.token + "_CONQUEROR") + " }";
+        for (size_t j = 0; j < s.wars.size(); ++j) {
+            const auto& w = s.wars[j];
+            if (w.cb.empty()) continue;
+            if (!need(w.cb)) return refuse("bad_cb_key");
+            if (!w.title.empty() && !ref(w.title)) return refuse("bad_title_key");
+            if (!w.claimant.empty() && !ref(w.claimant)) return refuse("bad_claimant_ref");
+            if (w.court.on && w.title.empty()) return refuse("bad_claimant_ref");
+            const std::string m = s.token + "_W" + std::to_string(j), who = "ck3a_claimant_" + std::to_string(j);
+            if (terms_closed(w.cb, s.as_played) || !w.offered) { body += " " + log_line(m + "_NO"); continue; }
+            if (w.court.on) body += court_claimant_scope(w.title, w.court, A, who);
+            body += " if = { limit = { " + declare_guard(w.cb, claimant_ref(w.claimant, w.court, who), w.title, A, D, s.as_played) + " } " + log_line(m + "_YES") +
+                    " } else = { " + log_line(m + "_NO") + " }";
+        }
+        c.script = A + " = {" + body + " " + ran + " }";
+        break;
+    }
     case Template::kCbPrices: {
         // Read only: the price of declaring each named casus belli on the defender, the game's own cost
         // blocks evaluated in the war's scopes (kCbPrices), marked C<j> by the key's position j in the request;
-        // a casus belli whose value reads target_titles with no title given writes <token>_C<j>_NOTITLE.
+        // a casus belli whose value reads target_titles with no title given writes <token>_C<j>_NOTITLE, one whose
+        // block in the player's files is not this version's <token>_C<j>_UNKNOWN.
         // Every key must be a row of kCbPrices.
         if (!ref(s.actor_title) || !ref(s.target_title)) return refuse("bad_character_ref");
         if (!s.claimant_title.empty() && !ref(s.claimant_title)) return refuse("bad_claimant_ref");
         if (!s.war_title.empty() && !ref(s.war_title)) return refuse("bad_title_key");
         if (s.price_cbs.empty() || s.price_cbs.size() > 6) return refuse("bad_cb_list");
-        std::string body = price_scopes(holder_ref(s.target_title),
-                                        s.claimant_title.empty() ? "" : holder_ref(s.claimant_title),
+        if (s.court_claimant.on && s.war_title.empty()) return refuse("bad_claimant_ref");
+        std::string body = (s.court_claimant.on ? court_claimant_scope(s.war_title, s.court_claimant,
+                                                                       holder_ref(s.actor_title), "ck3a_claimant") : "") +
+                           price_scopes(holder_ref(s.target_title),
+                                        claimant_ref(s.claimant_title, s.court_claimant, "ck3a_claimant"),
                                         s.war_title.empty() ? "" : title_ref(s.war_title)) +
                            " " + log_line(s.token + "_READ");
         for (size_t j = 0; j < s.price_cbs.size(); ++j) {
-            const int i = cb_price_index(s.price_cbs[j]);
-            if (i < 0) return refuse("bad_cb_key");
+            const CbPrice* const price = cb_price_of(s.price_cbs[j], s.played_open);
             const std::string w = "C" + std::to_string(j);   // the key's position in the request
-            if (kCbPrices[i].needs_title && s.war_title.empty())
-                body += " " + log_line(s.token + "_" + w + "_NOTITLE");
+            // what the casus belli asks of a player beside the price, as the declaration asks it: <token>_C<j>_WHY_<word>
+            bool terms = false;
+            for (const auto& pt : kPlayerTerms) {
+                if (s.price_cbs[j] != pt.cb) continue;
+                terms = true;
+                body += " if = { limit = { NOT = { " + why_trigger(pt.trigger, holder_ref(s.actor_title), holder_ref(s.target_title)) +
+                        " } } " + log_line(s.token + "_" + w + "_WHY_" + pt.word) + " }";
+            }
+            if (!price && !terms) return refuse("bad_cb_key");
+            if (!price) continue;
+            const bool no_title = price->needs_title && s.war_title.empty();
+            const CbPriceText cost = no_title ? CbPriceText{} : price_text(*price);
+            if (cost.known)
+                body += price_block(cost, s.token, w, false);
             else
-                body += price_block(kCbPrices[i], s.token, w, false);
+                body += " " + log_line(s.token + "_" + w + (no_title ? "_NOTITLE" : "_UNKNOWN"));
         }
         c.script = holder_ref(s.actor_title) + " = {" + body + " " + ran + " }";
+        break;
+    }
+    case Template::kSchemeWindow: {
+        // Read only. The target is no title's holder as a rule: the bridge names him while the script walks the living.
+        if (!ref(s.actor_title)) return refuse("bad_character_ref");
+        const scheme_window::Scheme* const w = scheme_window::scheme_of(s.scheme);
+        if (!w) return refuse("bad_scheme");
+        c.script = holder_ref(s.actor_title) + " = {" +
+                   scheme_window::body(*w, [&](const std::string& m) { return log_line(s.token + "_" + m); }) + " " + ran + " }";
+        break;
+    }
+#ifdef CK3_BRIDGE_DEBUG_VERBS
+    case Template::kTestFact: {
+        if (!ref(s.actor_title)) return refuse("bad_character_ref");
+        const test_facts::Fact* const f = test_facts::fact_of(s.scheme.c_str());
+        if (!f) return refuse("bad_fact");
+        c.script = holder_ref(s.actor_title) + " = {" +
+                   test_facts::body(*f, [&](const std::string& m) { return log_line(s.token + "_" + m); }) + " " + ran + " }";
+        break;
+    }
+#endif
+    // ── the demo templates (ck3demo/mod/ck3demo/; gated by demo_mode.h) ─────
+    // Every one runs the game's own effects on two characters only: the actor
+    // (a mind, addressed through his title) and the player (P, the bridge's own
+    // read). A why-mark names the guard that refused: WHY_IS_PLAYER (the actor
+    // is the human), WHY_NOT_PLAYER (P is not the human any more), WHY_NOT_MIND
+    // (the sender carries no mind marker), WHY_QUEUE_FULL (every letter slot taken).
+    case Template::kDemoMark: {
+        if (!ref(s.actor_title)) return refuse("bad_character_ref");
+        if (!s.demo_persona_key.empty() && !is_demo_rt_key(s.demo_persona_key)) return refuse("bad_runtime_key");
+        if (!s.demo_on && !s.demo_persona_key.empty()) return refuse("unmark_takes_no_persona");
+        auto mark = [&](const std::string& m) { return log_line(s.token + "_" + m); };
+        const std::string v = kDemoMindVar, mod = kDemoMindModifier, pv = kDemoPersonaVar;
+        if (s.demo_on) {
+            std::string body = "set_variable = { name = " + v + " value = yes }";
+            if (!s.demo_persona_key.empty())
+                body += " set_variable = { name = " + pv + " value = flag:" + s.demo_persona_key + " }";
+            body += " if = { limit = { NOT = { has_character_modifier = " + mod +
+                    " } } add_character_modifier = { modifier = " + mod + " } }";
+            c.script = holder_ref(s.actor_title) + " = { if = { limit = { is_ai = no } " + mark("WHY_IS_PLAYER") +
+                       " " + refused + " } else = { " + body + " if = { limit = { has_variable = " + v +
+                       " has_character_modifier = " + mod + " } " + ran + " } else = { " + refused + " } } }";
+        } else {
+            c.script = holder_ref(s.actor_title) + " = { remove_variable = " + v + " remove_variable = " + pv +
+                       " remove_character_modifier = " + mod + " if = { limit = { OR = { has_variable = " + v +
+                       " has_character_modifier = " + mod + " } } " + refused + " } else = { " + ran + " } }";
+        }
+        break;
+    }
+    case Template::kDemoLetter:
+    case Template::kDemoToast:
+    case Template::kDemoHerald:
+    case Template::kDemoVerdict: {
+        if (!ref(s.actor_title) || !player_slot_ok(s)) return refuse("bad_character_ref");
+        if (!s.player_unlanded && s.actor_title == s.player_title) return refuse("sender_is_player");
+        const bool need_title = t == Template::kDemoLetter || t == Template::kDemoVerdict;
+        const bool need_body = t != Template::kDemoToast;
+        // demo_toast MAY name a runtime key as its line (the pace guard's ck3demo_rt_pace_<i>); none: the courier
+        const bool may_title = t == Template::kDemoToast;
+        if (need_title ? !is_demo_rt_key(s.demo_title_key)
+                       : !s.demo_title_key.empty() && !(may_title && is_demo_rt_key(s.demo_title_key)))
+            return refuse("bad_runtime_key");
+        if (need_body ? !is_demo_rt_key(s.demo_body_key) : !s.demo_body_key.empty())
+            return refuse("bad_runtime_key");
+        auto mark = [&](const std::string& m) { return log_line(s.token + "_" + m); };
+        const std::string days = " days = " + std::to_string(kDemoVarDays) + " }";
+        auto setv = [&](const std::string& name, const std::string& value) {
+            return "set_variable = { name = " + name + " value = " + value + days;
+        };
+        // The guards every one shares, in order: P is the human; the sender is a mind.
+        std::string guards = "if = { limit = { is_ai = yes } " + mark("WHY_NOT_PLAYER") + " " + refused +
+                             " } else_if = { limit = { NOT = { scope:ck3demo_sender = { has_variable = " +
+                             std::string(kDemoMindVar) + " } } } " + mark("WHY_NOT_MIND") + " " + refused + " }";
+        if (t != Template::kDemoLetter && s.demo_slot != -1) return refuse("bad_slot");
+        if (s.demo_probe && (t != Template::kDemoLetter || s.demo_slot < 0)) return refuse("bad_probe");
+        if (t == Template::kDemoLetter && (s.demo_slot < -1 || s.demo_slot >= kDemoLetterSlots))
+            return refuse("bad_slot");
+        std::string act;
+        if (t == Template::kDemoLetter && s.demo_probe) {
+            // Read only: is the slot's sender variable absent (no letter holds the slot)?
+            const std::string k = std::to_string(s.demo_slot);
+            act = " else_if = { limit = { has_variable = ck3demo_ls_" + k + " } " + mark("WHY_SLOT_BUSY") + " " +
+                  refused + " } else = { " + mark("SLOT_" + k + "_FREE") + " " + ran + " }";
+        } else if (t == Template::kDemoLetter) {
+            // demo_slot -1: the first free of the four; 0..3: that slot only (a
+            // letter whose words demo_letter_text stored under that slot's keys).
+            const int first = s.demo_slot < 0 ? 0 : s.demo_slot;
+            const int last = s.demo_slot < 0 ? kDemoLetterSlots : s.demo_slot + 1;
+            for (int n = first; n < last; ++n) {
+                const std::string k = std::to_string(n);
+                act += " else_if = { limit = { NOT = { has_variable = ck3demo_ls_" + k + " } } " +
+                       setv("ck3demo_ls_" + k, "scope:ck3demo_sender") + " " +
+                       setv("ck3demo_lt_" + k, "flag:" + s.demo_title_key) + " " +
+                       setv("ck3demo_lb_" + k, "flag:" + s.demo_body_key) + " trigger_event = ck3demo.1" + k + " " +
+                       mark("SLOT_" + k) + " " + ran + " }";
+            }
+            act += " else = { " + mark(s.demo_slot < 0 ? "WHY_QUEUE_FULL" : "WHY_SLOT_BUSY") + " " + refused + " }";
+        } else if (t == Template::kDemoToast) {
+            act = std::string(" else = { send_interface_toast = { type = ") + kDemoToastType + " title = " +
+                  (s.demo_title_key.empty() ? std::string(kDemoToastTitle) : s.demo_title_key) +
+                  " left_icon = scope:ck3demo_sender } " + ran + " }";
+        } else if (t == Template::kDemoHerald) {
+            act = " else = { " + setv("ck3demo_herald_mind", "scope:ck3demo_sender") + " " +
+                  setv("ck3demo_herald_body", "flag:" + s.demo_body_key) + " trigger_event = " + kDemoHeraldEvent +
+                  " " + ran + " }";
+        } else {
+            // offer: the ruined window (end here / fight on) instead of the verdict's; epilogue: the verdict
+            // window also shows the account demo_letter_text stored in kDemoEpilogueSlot (never on an offer)
+            if (s.demo_offer && s.demo_epilogue) return refuse("offer_takes_no_epilogue");
+            act = " else = { " + setv("ck3demo_verdict_sender", "scope:ck3demo_sender") + " " +
+                  setv("ck3demo_verdict_title", "flag:" + s.demo_title_key) + " " +
+                  setv("ck3demo_verdict_body", "flag:" + s.demo_body_key) + " " +
+                  (s.demo_epilogue ? setv("ck3demo_verdict_epilogue", "yes") + " "
+                                   : std::string("remove_variable = ck3demo_verdict_epilogue ")) +
+                  "trigger_event = " + (s.demo_offer ? kDemoRuinOfferEvent : kDemoVerdictEvent) + " " + ran + " }";
+        }
+        if (t != Template::kDemoVerdict && (s.demo_offer || s.demo_epilogue)) return refuse("bad_verdict_flag");
+        c.script = holder_ref(s.actor_title) + " = { save_scope_as = ck3demo_sender } " +
+                   player_ref(s) + " = { " + guards + act + " }";
+        break;
+    }
+    case Template::kDemoPact: {
+        // Typed terms before the player: variables on the player and the pact event. The mod's
+        // event applies the terms when the player accepts (ck3demo.40) and prints the answer.
+        if (!ref(s.actor_title) || !player_slot_ok(s)) return refuse("bad_character_ref");
+        if (!s.player_unlanded && s.actor_title == s.player_title) return refuse("sender_is_player");
+        if (s.demo_pact_no < 1 || s.demo_pact_no > 9999) return refuse("bad_pact_no");
+        if (s.demo_truce_years < 0 || s.demo_truce_years > kDemoPactMaxTruceYears) return refuse("bad_truce_years");
+        if (s.demo_gold < -5000 || s.demo_gold > 5000) return refuse("bad_gold");
+        if (s.demo_peace < 0 || s.demo_peace > 3) return refuse("bad_peace");
+        if (s.demo_vassal < 0 || s.demo_vassal > 2) return refuse("bad_vassal");
+        if (s.demo_answer < 0 || s.demo_answer > 2) return refuse("bad_answer");
+        if (!s.demo_county.empty() && (s.demo_county.rfind("c_", 0) != 0 || !is_script_title_key(s.demo_county)))
+            return refuse("bad_county");
+        if (s.demo_county.empty() != (s.demo_county_to == 0) || s.demo_county_to < 0 || s.demo_county_to > 2)
+            return refuse("bad_county");
+        if (s.demo_truce_years == 0 && s.demo_gold == 0 && !s.demo_alliance && s.demo_peace == 0 &&
+            s.demo_vassal == 0 && s.demo_county.empty())
+            return refuse("empty_pact");
+        auto mark = [&](const std::string& m) { return log_line(s.token + "_" + m); };
+        const std::string days = " days = " + std::to_string(kDemoVarDays) + " }";
+        auto setv = [&](const std::string& name, const std::string& value) {
+            return "set_variable = { name = " + name + " value = " + value + days;
+        };
+        const int g = s.demo_gold;
+        // He cannot promise gold he does not have (WHY_NO_GOLD), nor a county the giver does not hold
+        // (WHY_NOT_HOLDER); the window checks both again when the player accepts (ck3demo.40).
+        const std::string gold_guard = g > 0 ? " else_if = { limit = { scope:ck3demo_sender = { gold < " +
+                                                   std::to_string(g) + " } } " + mark("WHY_NO_GOLD") + " " +
+                                                   refused + " }" : std::string();
+        const std::string county_guard = s.demo_county.empty() ? std::string() :
+            " else_if = { limit = { NOT = { exists = title:" + s.demo_county + ".holder } } " +
+            mark("WHY_NOT_HOLDER") + " " + refused + " } else_if = { limit = { NOT = { title:" + s.demo_county +
+            ".holder = " + (s.demo_county_to == 1 ? std::string("scope:ck3demo_sender") : std::string("this")) +
+            " } } " + mark("WHY_NOT_HOLDER") + " " + refused + " }";
+        c.script = holder_ref(s.actor_title) + " = { save_scope_as = ck3demo_sender } " +
+                   player_ref(s) + " = { if = { limit = { is_ai = yes } " + mark("WHY_NOT_PLAYER") +
+                   " " + refused + " } else_if = { limit = { NOT = { scope:ck3demo_sender = { has_variable = " +
+                   std::string(kDemoMindVar) + " } } } " + mark("WHY_NOT_MIND") + " " + refused +
+                   " } else_if = { limit = { has_variable = ck3demo_pact_from } " + mark("WHY_PACT_PENDING") + " " +
+                   refused + " }" + gold_guard + county_guard + " else = { " +
+                   setv("ck3demo_pact_from", "scope:ck3demo_sender") + " " +
+                   setv("ck3demo_pact_no", std::to_string(s.demo_pact_no)) + " " +
+                   setv("ck3demo_pact_truce", std::to_string(s.demo_truce_years)) + " " +
+                   setv("ck3demo_pact_gold_in", std::to_string(g > 0 ? g : 0)) + " " +
+                   setv("ck3demo_pact_gold_out", std::to_string(g < 0 ? -g : 0)) + " " +
+                   setv("ck3demo_pact_alliance", s.demo_alliance ? "1" : "0") + " " +
+                   setv("ck3demo_pact_peace", std::to_string(s.demo_peace)) + " " +
+                   setv("ck3demo_pact_vassal", std::to_string(s.demo_vassal)) + " " +
+                   setv("ck3demo_pact_answer", std::to_string(s.demo_answer)) + " " +
+                   (s.demo_county.empty() ? std::string() :
+                    setv("ck3demo_pact_county", "title:" + s.demo_county) + " " +
+                    setv("ck3demo_pact_county_to", std::to_string(s.demo_county_to)) + " ") + "trigger_event = " +
+                   kDemoPactEvent + " " + ran + " } }";
+        break;
+    }
+    case Template::kDemoBook: {
+        // The in-game Chronicle's counts: plain numbers on the player, the note block's index on the actor (a
+        // mind). Nothing is fired: the player opens the book himself (a decision, an interaction). A landless
+        // player still has his book (player_ref: random_player, as every demo template since np-landless).
+        if (!ref(s.actor_title) || !player_slot_ok(s)) return refuse("bad_character_ref");
+        if (!s.player_unlanded && s.actor_title == s.player_title) return refuse("sender_is_player");
+        if (s.demo_book_pages < 1 || s.demo_book_pages > kDemoBookPagesMax ||
+            s.demo_book_letters < 0 || s.demo_book_letters > kDemoBookLettersMax ||
+            s.demo_note_ix < -1 || s.demo_note_ix >= kDemoBookNotesMax)
+            return refuse("bad_book_counts");
+        auto mark = [&](const std::string& m) { return log_line(s.token + "_" + m); };
+        const std::string note = s.demo_note_ix < 0
+            ? std::string("remove_variable = ck3demo_note_ix")
+            : "set_variable = { name = ck3demo_note_ix value = " + std::to_string(s.demo_note_ix) + " }";
+        c.script = holder_ref(s.actor_title) + " = { save_scope_as = ck3demo_sender } " +
+                   player_ref(s) + " = { if = { limit = { is_ai = yes } " + mark("WHY_NOT_PLAYER") +
+                   " " + refused + " } else_if = { limit = { NOT = { scope:ck3demo_sender = { has_variable = " +
+                   std::string(kDemoMindVar) + " } } } " + mark("WHY_NOT_MIND") + " " + refused +
+                   " } else = { set_variable = { name = ck3demo_book_pages value = " +
+                   std::to_string(s.demo_book_pages) + " } set_variable = { name = ck3demo_book_letters value = " +
+                   std::to_string(s.demo_book_letters) + " } scope:ck3demo_sender = { " + note + " } " + ran +
+                   " } }";
+        break;
+    }
+    case Template::kDemoFlag: {
+        // One flag on the player and nothing else: no event, no price. What it means is the mod's to say in its own
+        // window. FLAG_WAS_* is the state found, FLAG_IS_* the state left, both asked of the game in this script.
+        if (!ref(s.actor_title) || !player_slot_ok(s)) return refuse("bad_character_ref");
+        if (!s.player_unlanded && s.actor_title == s.player_title) return refuse("sender_is_player");
+        if (!is_demo_flag(s.demo_flag)) return refuse("bad_demo_flag");
+        auto mark = [&](const std::string& m) { return log_line(s.token + "_" + m); };
+        const std::string has = "has_character_flag = " + s.demo_flag;
+        const std::string act = s.demo_on ? "if = { limit = { NOT = { " + has + " } } add_character_flag = " + s.demo_flag + " }"
+                                          : "if = { limit = { " + has + " } remove_character_flag = " + s.demo_flag + " }";
+        auto told = [&](const char* w) {
+            return "if = { limit = { " + has + " } " + mark(std::string("FLAG_") + w + "_ON") + " } else = { " +
+                   mark(std::string("FLAG_") + w + "_OFF") + " }";
+        };
+        c.script = holder_ref(s.actor_title) + " = { save_scope_as = ck3demo_sender } " +
+                   player_ref(s) + " = { if = { limit = { is_ai = yes } " + mark("WHY_NOT_PLAYER") +
+                   " " + refused + " } else_if = { limit = { NOT = { scope:ck3demo_sender = { has_variable = " +
+                   std::string(kDemoMindVar) + " } } } " + mark("WHY_NOT_MIND") + " " + refused +
+                   " } else = { " + told("WAS") + " " + act + " " + told("IS") + " " + ran + " } }";
+        break;
+    }
+    case Template::kDemoSeatPlayer: {
+        // The human moves onto the title's holder. set_player_character runs in
+        // the CURRENT player's scope, as vanilla runs it (game 1.18.3.1:
+        // events/game_rule_events.txt game_rule.1142 option c, `is_ai = no` on
+        // the root and `scope:elect = { is_ai = yes }`, then
+        // `set_player_character = scope:elect`; also
+        // events/historical_character_events.txt and common/on_action/death.txt).
+        // Guards, in order: P is the human (WHY_NOT_PLAYER); the title has a
+        // holder (WHY_NO_HOLDER); he is alive (WHY_DEAD); he is AI-controlled,
+        // which also refuses P himself (WHY_NOT_AI). The actor is not in the
+        // script: the caller's actor only satisfies do_script_action.
+        if (!player_slot_ok(s)) return refuse("bad_character_ref");
+        if (!is_demo_seat_title(s.demo_seat_title)) return refuse("bad_title_key");
+        auto mark = [&](const std::string& m) { return log_line(s.token + "_" + m); };
+        const std::string T = holder_ref(s.demo_seat_title);
+        c.script = player_ref(s) + " = { if = { limit = { is_ai = yes } " + mark("WHY_NOT_PLAYER") +
+                   " " + refused + " } else_if = { limit = { NOT = { exists = " + T + " } } " +
+                   mark("WHY_NO_HOLDER") + " " + refused + " } else_if = { limit = { " + T +
+                   " = { is_alive = no } } " + mark("WHY_DEAD") + " " + refused + " } else_if = { limit = { " + T +
+                   " = { is_ai = no } } " + mark("WHY_NOT_AI") + " " + refused + " } else = { set_player_character = " +
+                   T + " " + ran + " } }";
+        break;
+    }
+    case Template::kDemoLetterText:
+        // Native (demo_text_store.h): never a script, whatever its slots hold.
+        return refuse("native_template");
+    case Template::kDemoLocProbe: {
+        // Read only: the game's own localization of a runtime key, written to
+        // debug.log between the window markers. The resolved text there (not the
+        // key) is the oracle that the file watcher has loaded the key. NOTHING CALLS
+        // IT ANY MORE: the live reload it witnessed corrupts the game's heap. It
+        // stays for a probe by hand.
+        if (!ref(s.actor_title)) return refuse("bad_character_ref");
+        if (!is_demo_rt_key(s.demo_body_key)) return refuse("bad_runtime_key");
+        c.script = holder_ref(s.actor_title) + " = { " + log_line(s.token + "_BEGIN") + " info_log = " +
+                   s.demo_body_key + " " + log_line(s.token + "_END") + " " + ran + " }";
         break;
     }
     default:
@@ -1161,6 +1972,32 @@ inline ProposalWindow proposal_window(std::string_view text, const std::string& 
         if (!w.begun || w.complete) continue;
         if (ends_with_word(l, e)) { w.complete = true; continue; }
         if (l.find(kProposalWordPrefix) != std::string_view::npos) w.lines.emplace_back(l);
+    }
+    return w;
+}
+
+//: demo_loc_probe's reading: every line between <token>_BEGIN and <token>_END
+//: (the last BEGIN wins), the game's own prefix kept. The key resolved when the
+//: line carries the text, not the key (ck3demo/letters/post.py judges it: the
+//: bridge does not know the text).
+struct DemoWindow { bool begun = false, complete = false; std::vector<std::string> lines; };
+inline DemoWindow demo_window(std::string_view text, const std::string& token) {
+    const std::string b = token + "_BEGIN", e = token + "_END";
+    auto has_word = [](std::string_view l, const std::string& w) {
+        for (size_t p = l.find(w); p != std::string_view::npos; p = l.find(w, p + 1)) {
+            const size_t q = p + w.size();
+            const bool start_ok = p == 0 || !(std::isalnum((unsigned char)l[p - 1]) || l[p - 1] == '_');
+            const bool end_ok = q >= l.size() || !(std::isalnum((unsigned char)l[q]) || l[q] == '_');
+            if (start_ok && end_ok) return true;
+        }
+        return false;
+    };
+    DemoWindow w;
+    for (std::string_view l : split_lines(text)) {
+        if (has_word(l, b)) { w = DemoWindow{}; w.begun = true; continue; }
+        if (!w.begun || w.complete) continue;
+        if (has_word(l, e)) { w.complete = true; continue; }
+        if (w.lines.size() < 16) w.lines.emplace_back(l.substr(0, 1024));
     }
     return w;
 }

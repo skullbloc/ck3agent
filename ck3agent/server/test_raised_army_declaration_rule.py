@@ -133,11 +133,14 @@ def test_1_the_recorded_blackout():
 
 
 def test_1_the_games_rule_refuses_a_declaration_with_raised_armies():
-    """declare_war_interaction's is_valid_showing_failures_only: NOT has_raised_armies unless
-    the government has can_start_war_with_raised_troops, which only the nomads' has."""
+    """declare_war_interaction's is_valid_showing_failures_only, through allows_declaring_war_against_target_trigger:
+    has_raised_armies = no unless the government has can_start_war_with_raised_troops, which only the nomads' has."""
     f = game_file("common/character_interactions/00_war.txt")
     body = f[f.index("is_valid_showing_failures_only"):][:900]
-    assert "can_start_war_with_raised_troops" in body and "has_raised_armies = yes" in body
+    assert "allows_declaring_war_against_target_trigger = {" in body
+    t = game_file("common/scripted_triggers/00_war_and_peace_triggers.txt")
+    rule = "".join(t[t.index("\nallows_declaring_war_against_target_trigger = {"):].split("\n}\n")[0].split())
+    assert "limit={NOT={government_has_flag=can_start_war_with_raised_troops}}has_raised_armies=no}" in rule
     gov = game_file("common/governments/00_government_types.txt")
     import re
     i = gov.index("can_start_war_with_raised_troops")
@@ -150,7 +153,7 @@ def test_1_raised_armies_refuse_the_declaration_before_it_is_sent():
     armies raised (one recorded game three times, another at 0867.06.30: its RAISED_ARMIES mark), so raised armies are a
     declare_gates refusal, the one the cbs and claim rows read too; nothing is sent."""
     gw = _declare_gw(ARMIES_RAISED, marks=["WHY_RAISED_ARMIES"])
-    b = run(R.declare_war_impl(gw, ME, declare_args=dict(DA_MAYO), confirm_straddle=True))["blocked"]
+    b = run(R.declare_war_impl(gw, ME, declare_args=dict(DA_MAYO)))["blocked"]
     assert len(SA.scripts_sent(gw)) == 0
     assert (b["gate"], b["fix"]) == ("armies_raised", {"tool": "inspect", "args": {"subject": "armies"}})
     chk = b["measured"]["checked"]["armies_raised"]
@@ -160,7 +163,7 @@ def test_1_raised_armies_refuse_the_declaration_before_it_is_sent():
 def test_1_CONTROL_declare_without_raised_armies_is_sent():
     """Non-discriminating control: no army raised, the declare goes to the game."""
     gw = _declare_gw(ARMIES_NONE, guard="ran")
-    run(R.declare_war_impl(gw, ME, declare_args=dict(DA_MAYO), confirm_straddle=True))
+    run(R.declare_war_impl(gw, ME, declare_args=dict(DA_MAYO)))
     assert len(SA.scripts_sent(gw)) == 1
 
 
@@ -188,11 +191,11 @@ def test_1_the_game_names_its_failing_condition_in_the_refused_branch():
     """The refused branch's WHY marks (the template asks each condition of declare_war's
     validity) become the gate; no WHY mark says none of those failed."""
     gw = _declare_gw(ARMIES_NONE, marks=["WHY_RAISED_ARMIES"])
-    b = run(R.declare_war_impl(gw, ME, declare_args=dict(DA_MAYO), confirm_straddle=True))["blocked"]
+    b = run(R.declare_war_impl(gw, ME, declare_args=dict(DA_MAYO)))["blocked"]
     assert (b["gate"], b["raw_reason"]) == ("armies_raised", "can_declare_war_false"), b
     assert "armies are raised" in b["summary"]
     gw = _declare_gw(ARMIES_NONE, marks=[])
-    b = run(R.declare_war_impl(gw, ME, declare_args=dict(DA_MAYO), confirm_straddle=True))["blocked"]
+    b = run(R.declare_war_impl(gw, ME, declare_args=dict(DA_MAYO)))["blocked"]
     assert b["gate"] == "cb_invalid_for_target" and b["game_checked"]["failed"] == []
     assert "none of those conditions failed" in b["game_checked"]["none_failed"]
 
@@ -203,11 +206,15 @@ def test_1_the_bridge_asks_every_condition_the_server_reads():
     h = (BRIDGE / "include" / "script_templates.h").read_text()
     body = h[h.index("kDeclareWhy[] = {"):h.index("};", h.index("kDeclareWhy[] = {"))]
     import re
-    words = re.findall(r'\{"([A-Z_0-9]+)", "([^"]+)"\}', body)
+    words = [(w, "".join(re.findall(r'"([^"]*)"', t))) for w, t in re.findall(r'\{"([A-Z_0-9]+)",((?:\s*"[^"]+")+)\}', body)]
     assert {w for w, _t in words} == set(R.DECLARE_WHY), words
+    words = [w for i, w in enumerate(words) if w[0] not in {x[0] for x in words[:i]} or w[0] != "INCAPABLE"]
     f = game_file("common/character_interactions/00_war.txt")
-    # is_shown, is_valid_showing_failures_only and has_valid_target (the defender's side is asked too)
-    valid = f[:f.index("send_options_exclusive")]
+    # is_shown, is_valid_showing_failures_only and has_valid_target (the defender's side is asked too), and the trigger
+    # they call for the attacker's
+    g = game_file("common/scripted_triggers/00_war_and_peace_triggers.txt")
+    g = g[g.index("allows_declaring_war_against_target_trigger = {"):]
+    valid = f[:f.index("send_options_exclusive")] + g[:g.index("\n}")]
     for w, trig in words:
         core = trig.replace("NOT = { ", "").replace(" }", "").replace(" D", " scope:recipient")
         # The defender's side is asked as `D = { ... }`, the liege's war as `liege ?= { ... }`
@@ -215,6 +222,9 @@ def test_1_the_bridge_asks_every_condition_the_server_reads():
             core = core[len(head):] if core.startswith(head) else core
         if w == "PRESTIGE_BELOW_0":
             continue            # not in the interaction: the casus belli's cost cannot be paid below 0
+        if w == "LIEGE_HOOK":
+            assert "war_declarer_needs_hook_on_liege = yes" in trig and "war_declarer_needs_hook_on_liege = no" in f
+            continue            # after the send options: has_valid_target asks it, the option `hook` pays it
         assert core.split(" = ")[0].split(" ?= ")[0] in valid, (w, core)
 
 
@@ -257,24 +267,17 @@ def test_2_the_check_prices_every_term_for_your_side():
     gw = _priced_war_gw(terms_marks=["LEADS", "OPEN_WHITE_PEACE", "OPEN_WE_YIELD"])
     res = run(R.do_impl(gw, intent="end_war", character_id=SA.ME, args={"enemy_id": SA.FOE, "check": True}))
     pr = res["result"]["prices"]
-    assert pr["we_yield"]["gold"] == -238.7          # 3 x 12 x 6.63; measured 242.74
+    assert pr["we_yield"]["gold"] == R.GOLD_NOT_READ
     assert "loses the claim" in pr["we_yield"]["you"] and "reparations" in pr["we_yield"]["they"]
-    assert pr["white_peace"]["gold"] == 0 and "pressed" in pr["white_peace"]["you"]
+    assert "white_peace" not in pr, "a white peace is make_peace's offer, priced by its own check"
     assert "takes the claimed" in pr["we_win"]["you"] and pr["we_win"]["truce_days"] == 1825
 
 
 def test_2_a_defender_yielding_pays_no_reparations_and_loses_the_title():
-    p = R.peace_prices("claim_cb", "defender", 5.0, ["we_yield", "we_win"])
+    p = R.peace_prices("claim_cb", "defender", ["we_yield", "we_win"])
     assert p["we_yield"]["gold"] == 0 and "loses the claimed" in p["we_yield"]["you"]
     assert p["we_win"]["gold"].startswith("+3 years")
-    assert R.peace_prices("holy_war_cb", "attacker", 5.0, ["we_yield"])["we_yield"]["price"] == "unknown"
-
-
-def test_2_the_send_carries_its_price_and_the_purse_attributes_it():
-    gw = _priced_war_gw(terms_marks=["LEADS", "OPEN_WE_YIELD"])
-    gw.state["war_list_after"] = []
-    env = run(R.do_impl(gw, intent="end_war", character_id=SA.ME, args={"enemy_id": SA.FOE, "terms": "we_yield"}))
-    assert env["result"]["price"]["gold"] == -238.7, env
+    assert R.peace_prices("holy_war_cb", "attacker", ["we_yield"])["we_yield"]["price"] == "unknown"
 
 
 def test_2_the_tables_reparations_are_the_game_files():
@@ -292,14 +295,15 @@ def test_2_the_tables_reparations_are_the_game_files():
             end = re.search(r"\n\t\w+ = ", defeat[1:])
             assert "pay_short_term_gold" not in defeat[:end.start() if end else 3000], cb
             continue
-        if "pay_short_term_income" in str(row.get("gold_basis") or ""):
-            # minor_religious_war pays pay_short_term_income years = N, not the reparations effect
-            assert re.search(rf"pay_short_term_income = \{{\s*years = {row['gold_years']}\b", defeat[:3000]), cb
-            continue
         assert f"GOLD_VALUE = {row['gold_years']}" in defeat[:3000], cb
     eff = game_file("common/scripted_effects/00_war_effects.txt")
     rep = eff[eff.index("pay_short_term_gold_reparations_effect = {"):][:1500]
-    assert "yearly_income = yes" in rep and "multiply = $GOLD_VALUE$" not in rep.split("else")[1][:200]
+    paid = rep.split("else = {")[1]
+    assert "value = $GOLD_VALUE$" in paid and "multiply = yearly_character_income" in paid
+    assert "has_government = landless_adventurer_government" in rep and "monthly_character_income <= 0" in rep
+    # the most it can come to: one year's income more than the loser holds
+    cap = game_file("common/script_values/00_war_values.txt")
+    assert "reparations_max_debt_years_value = 1\n" in cap and "max = reparations_max_payment_value" in paid
     assert "value = 1825" in game_file("common/script_values/00_war_values.txt")
 
 
@@ -344,12 +348,12 @@ def test_3_each_multiplier_the_reads_decide():
     assert any("legitimacy" in u for u in c["unread"])
 
 
-def test_3_the_big_declaring_steps_are_said_as_not_this_price():
+def test_3_no_figure_of_an_earlier_game_stands_beside_the_price():
     for d, drop in (("1070.07.04", -472.02), ("1073.07.04", -334.72), ("1076.09.15", -370.67)):
         assert news_at(d)["purse"]["prestige"]["change"] == drop and news_at(d)["wars_started"]
     o = {"cb": "claim_cb", "scope": "county", "valid": True}
     c = DG.cost_of(o, facts={"attacker": MURCHAD, "defender": MAYO_1082, "pressed": False})
-    assert "several times this price from causes not read" in c["measured"] and "x1.25 the defender is of another faith" in c["basis"]
+    assert "measured" not in c and c["unread_multipliers"] and "x1.25 the defender is of another faith" in c["basis"]
 
 
 def test_3_the_multipliers_are_the_game_files():
@@ -378,18 +382,23 @@ def test_gold_the_ai_asked_the_pope_and_the_seats_own_asks_never_reached_him():
 
 def test_gold_the_lever_is_priced_for_the_ruler():
     row = R.hof_gold_lever({"monthly_income": 7.0, "piety": 709.0})
-    assert (row["gold"], row["piety_cost"]) == (126.0, 250) and "blocked" not in row
-    assert R.hof_gold_lever({"monthly_income": 3.0, "piety": 900.0})["gold"] == 100
+    assert (row["gold"], row["piety_cost"]) == (84.0, 250) and "blocked" not in row
+    assert R.hof_gold_lever({"monthly_income": 1.0, "piety": 900.0})["gold"] == 20
     assert R.hof_gold_lever({"monthly_income": 7.0, "piety": 200.0})["blocked"]["gate"] == "insufficient_piety"
     f = game_file("common/scripted_effects/00_interaction_effects.txt")
-    eff = f[f.index("hof_ask_for_gold_interaction_effect = {"):][:700]
-    assert "gold = scope:actor.head_of_faith_gold_value" in eff and "add_piety = major_piety_loss" in eff
+    eff = f[f.index("hof_ask_for_gold_interaction_effect = {"):]
+    eff = eff[:eff.index("\n}\n")]
+    assert "gold = hof_ask_for_gold_request_value" in eff and "add_piety = major_piety_loss" in eff
     v = game_file("common/script_values/01_dynamic_values.txt")
     hv = v[v.index("head_of_faith_gold_value = {"):][:200]
-    assert "monthly_character_income" in hv and "massive_income_multiplier_value" in hv
+    assert "monthly_character_income" in hv and "major_income_multiplier_value" in hv
+    rv = v[v.index("hof_ask_for_gold_request_value = {"):][:200]
+    assert "max = hof_ask_for_gold_cleric_capacity_value" in rv and "min = medium_gold_min_value" in rv
+    cv = v[v.index("hof_ask_for_gold_cleric_capacity_value = {"):][:260]
+    assert "multiply = 0.5" in cv and "at most half of what he holds" in R.hof_gold_lever({})["label"]
     b = game_file("common/script_values/00_basic_values.txt")
-    assert "massive_income_multiplier_value = 18" in b and "massive_gold_min_value = 100" in b
-    assert "major_piety_value = 250" in b
+    assert f"\nmajor_income_multiplier_value = {R.HOF_GOLD_MONTHS}" in b and f"\nmedium_gold_min_value = {R.HOF_GOLD_MIN}" in b
+    assert f"\nmajor_piety_value = {R.HOF_GOLD_PIETY}" in b
 
 
 # ── 4: the purse names the big moves ──────────────────────────────────────────────────────
@@ -437,9 +446,9 @@ def _hof_letter_picks():
 
 def test_4_the_head_of_faiths_gold_is_named_on_both_sides_with_his_letter():
     out = _diff(dict(_snap("1074.07.04", -43.24, 56.5, 706.7, income=7.0), event_watched=True, event_picks=[]),
-                dict(_snap("1074.09.15", 93.22, 60.7, 464.8, income=7.0), **_hof_letter_picks()))
+                dict(_snap("1074.09.15", 51.22, 60.7, 464.8, income=7.0), **_hof_letter_picks()))
     g, p = out["purse"]["gold"], out["purse"]["piety"]
-    assert any(e.get("expected") == 126.0 for e in g["in_this_step"])
+    assert any(e.get("expected") == 84.0 for e in g["in_this_step"])
     assert any(e.get("expected") == -250 for e in p["in_this_step"])
     assert abs(g["unexplained"] if "unexplained" in g else 0) < 30
 
@@ -460,7 +469,7 @@ def test_4_a_lost_attack_names_its_reparations():
                 _snap("1088.04.22", -173.73, 441.1, 1050.0, income=6.63), gw)
     g = out["purse"]["gold"]
     (ev,) = [e for e in g["in_this_step"] if "war lost" in e["what"]]
-    assert ev["expected"] == -238.68 and "3 years" in ev["basis"]
+    assert "expected" not in ev and "not read here" in ev["basis"] and "3 years" in ev["basis"]
     assert "cb_type" not in out["wars_ended"][0] and "_gold_years" not in out["wars_ended"][0]
 
 
@@ -508,8 +517,7 @@ def test_5_idle_piety_points_at_the_gold_ask_and_never_at_an_unchecked_claim():
     assert p["next"]["args"] == {"action_class": "income_levers"} and "hof_claim" not in p
     news.note_hof_claim_ok(ME, 30822, 527)
     p = news.idle(snap)["piety"]
-    assert p["hof_claim"]["args"]["args"] == {"interaction": news.HOF_CLAIM_SEND, "target_id": 30822,
-                                              "title_id": 527}
+    assert p["hof_claim"]["args"] == {"action_class": "interactions", "candidates": ["hof_ask"]}
     assert news.idle({"actor_id": ME, "date": "1083.11.27", "piety": 50.0}) is None
 
 
@@ -539,7 +547,7 @@ def test_6_the_recorded_empty_cbs_and_the_reason_it_now_gives():
     gw.replies["query_character"] = lambda p: ({"id": 29703, "alive": True, "has_realm": False}
                                                if p.get("character_id") == 29703 else ME_1081)
     env = run(R.cbs_impl(gw, target_id=29703, character_id=ME))
-    (w,) = [w for w in env["result"].get("warnings") or env.get("warnings") or [] if w.get("code") == "no_valid_targets"]
+    (w,) = [w for w in env["result"].get("warnings") or env.get("warnings") or [] if w.get("code") == "no_casus_belli_rows"]
     assert "holds no land" in w["why_empty"]
 
 
@@ -612,7 +620,11 @@ def test_8_the_chaplains_claim_is_unpressed_in_the_games_file():
     body = f[f.index("court_chaplain_task.0301 = {"):][:1200]
     assert "add_unpressed_claim = scope:county" in body and "add_pressed_claim" not in body
     w = game_file("common/casus_belli_types/00_claim.txt")
-    assert "make_claim_strong = prev" in w[w.index("on_white_peace = {"):][:900]
+    assert "on_white_peace_claim_cb_effect = yes" in w[w.index("on_white_peace = {"):][:900]
+    e = game_file("common/scripted_effects/00_war_effects.txt")
+    draw = e[e.index("\non_white_peace_claim_cb_effect = {"):].split("\n}\n")[0]
+    pressed = e[e.index("\nclaim_war_claim_pressed = {"):].split("\n}\n")[0]
+    assert "claim_war_claim_pressed = yes" in draw and "make_claim_strong = prev" in pressed
 
 
 def test_8_cbs_says_one_word_and_that_it_dies_with_you():
@@ -621,6 +633,14 @@ def test_8_cbs_says_one_word_and_that_it_dies_with_you():
                             [{"cb": "claim_cb", "valid": True, "cb_title_id": C_MAYO}])
     assert t["claim_on_target"] == "unpressed" and "pressed_claim_on_target" not in t
     assert "dies with you" in t["claim_note"]
+    # the library's own list: each claim by its state and the title's holder, a vassal of the target's or himself
+    row = [{"title_id": C_MAYO, "pressed": False, "holder_id": 32422}]
+    t = R.claim_state_words({"claims_on_target": row, "pressed_claim_on_target": False, "in_truce": False}, None, [])
+    assert t["claim_on_target"] == "unpressed" and t["claims_on_target"] == row and "dies with you" in t["claim_note"]
+    t = R.claim_state_words({"claims_on_target": [dict(row[0], pressed=True)], "pressed_claim_on_target": True}, None, [])
+    assert t["claim_on_target"] == "pressed" and "claim_note" not in t
+    t = R.claim_state_words({"claims_on_target": [], "pressed_claim_on_target": False}, None, [])
+    assert t == {"claim_on_target": False}
     gw = Gw({}, date="1080.04.22")
     snap0 = dict(_snap("1080.01.01", 10.0, 78.8, 500.0), claims={})
     snap1 = dict(_snap("1080.04.22", 12.0, 80.0, 505.0), age=64, health=2.1,
@@ -647,7 +667,7 @@ def test_9_a_count_granting_a_county_is_told_it_leaves_the_realm():
 
 def test_10_cbs_names_the_defenders_allies_and_what_is_not_read():
     al = {"own_military_strength": 1434, "total_callable_strength": 6695,
-          "alliances": [{"ally_id": 900, "military_strength": 5261}], "forced_allies": []}
+          "alliances": [{"ally_id": 900, "military_strength": 5261}], "spouse_allies": []}
     gw = Gw(cbs_by_target(_mayo_cbs_raw()), date="1088.04.22")
     gw.replies["query_character"] = lambda p: ME_1081 if p.get("character_id") == ME else MAYO_1082
     gw.replies["query_armies"] = ARMIES_NONE
@@ -656,6 +676,6 @@ def test_10_cbs_names_the_defenders_allies_and_what_is_not_read():
     da = res["defender_allies"]
     assert (da["his_own"], da["with_allies"]) == (1434, 6695)
     assert {k: da["allies"][0][k] for k in ("id", "strength")} == {"id": 900, "strength": 5261}
-    # `accepts: "not read"` is replaced by each ally's would_join (test_ally_join_and_loss_price)
-    assert "accepts" not in da and "would_join" in da["allies"][0]
+    # whether he would join is his own AI's choice: not told (test_ally_join_and_loss_price)
+    assert "accepts" not in da and "would_join" not in da["allies"][0]
     assert res["target_state"]["claim_on_target"] in ("unpressed", "held")

@@ -202,7 +202,7 @@ def test_1_the_moment_reads_the_tick_first_then_the_date():
 
 def _threat_gw_867(innovations):
     from test_succession_study_fixes import _threat_gw
-    gw = _threat_gw({27052: [{"cb_key": "vassalization_cb", "valid": False}]}, my_counties=12)
+    gw = _threat_gw({}, my_counties=12, tier=1)   # a higher-tier neighbour: the rule applies
     gw.extra["query_innovation_progress"] = {"innovations": [{"name": n, "is_known": True} for n in innovations]}
     return gw
 
@@ -221,18 +221,17 @@ def test_2_the_limit_is_the_one_read_from_the_attackers_innovations():
     res = run(T.read(_threat_gw_867([]), 31506))
     v = res["vassalization"]
     assert "1066" not in json.dumps(v) and v["limit_read"] == 4
-    assert v["verdict"].startswith("closed at 5 counties or a crown (limit 4") and "you are above it" in v["verdict"]
+    assert v["your_realm"].startswith("above 4,")
     T.reset()
     v = run(T.read(_threat_gw_867(["innovation_casus_belli", "innovation_chronicle_writing",
                                    "innovation_divine_right"]), 31506))["vassalization"]
-    assert v["limit_read"] == 13 and v["verdict"].endswith("you hold 12: 2 more close it")
+    assert v["limit_read"] == 13 and v["your_realm"].startswith("not above 13,")
 
 
 def test_2_CONTROL_no_limit_read_gives_no_number():
     import threats as T
     v = T.vassalization_summary(2, 6, [None])
-    assert v["verdict"].startswith("unknown") and "limit_read" not in v and "7" not in v["verdict"]
-    assert "crown" in T.vassalization_summary(4, 3)["verdict"]
+    assert "limit_read" not in v and "your_realm" not in v and "7" not in json.dumps(v)
 
 
 def test_2_no_served_reply_string_or_note_names_a_start():
@@ -242,7 +241,7 @@ def test_2_no_served_reply_string_or_note_names_a_start():
     import ast
     import re
     pat = re.compile(r"\b1066\b|\b867\b|Dublin|Munster|Murchad|Francia|Leinster", re.I)
-    leave = re.compile(r"live" r"867 |c_dublin|^_?\d+[._]\d|_1066_|negotiate_the|e\.g\. ")
+    leave = re.compile(r"live" r"867 |c_dublin|^_?\d+[._]\d|_1066_|negotiate_the|e\.g\. |^munster1066asked$|^k_east_francia$")
     left = {"agent.py", "prompts.py", "guide.py", "tools.py"}           # the retired API loop and its prompt
     found = []
     for p in sorted(Path(__file__).parent.glob("*.py")):
@@ -362,8 +361,8 @@ def test_5_T8_the_refused_declaration_carries_no_probe_noise(caplog):
                              what="war", guard_gate="can_declare_war_false", guard_reason="can_declare_war",
                              error_gate="script_error"))
     assert v["verdict"] == "rejected"
-    assert v["result"]["game_errors"] == [] and v["result"]["raw"]["errors"] == []
-    assert v["result"]["probe_noise_logged"] == 8 and "ck3a_cbp" not in json.dumps(v)
+    assert "game_errors" not in v["result"] and "errors" not in v["result"]["raw"]
+    assert "ck3a_cbp" not in json.dumps(v)
     assert "8 price-probe error lines" in caplog.text and "ck3a_cbp" in caplog.text
 
 

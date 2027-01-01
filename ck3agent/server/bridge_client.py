@@ -67,9 +67,10 @@ def keep_handshake_ack(ack: dict) -> Optional[str]:
         os.makedirs(d, mode=0o700, exist_ok=True)
         path = os.path.join(d, HANDSHAKE_ACK_FILE)
         tmp = f"{path}.{os.getpid()}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            os.fchmod(fh.fileno(), 0o600)     # a stale tmp keeps its old mode
+            if hasattr(os, "fchmod"):         # Windows: the user's own AppData, no such modes
+                os.fchmod(fh.fileno(), 0o600)     # a stale tmp keeps its old mode
             json.dump(ack_for_disk(ack), fh, indent=2, sort_keys=True)
             fh.write("\n")
         os.replace(tmp, path)

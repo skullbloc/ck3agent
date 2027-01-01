@@ -26,19 +26,12 @@ CALLS = {
     "mint_title": {"title_key": "k_ireland"},
     "take_decision": {"decision": "isolate_capital_decision"},
     "interact": {"interaction": "befriend_interaction", "target_id": 4242},
-    "convert_faith": {"faith": "catholic"},
-    "convert_culture": {"culture": "irish"},
-    "set_doctrine": {"doctrine": "doctrine_pluralism_righteous"},
     "change_law": {"law": "crown_authority_1"},
-    "council_task": {"task": "task_domestic_affairs"},
-    "appoint": {"position_id": 2, "character_id": 4243},
+    "council_task": {"task": "task_collect_taxes"},
     "lifestyle": {"focus": "stewardship_wealth_focus"},
-    "set_education_focus": {"focus": "education_stewardship"},
     "build": {"building": "farm_estates_01", "location_id": 7},
     "men_at_arms": {"action": "recruit", "maa_type": "bowmen"},
     "hire_merc": {"company_id": 58},
-    "move_capital": {"title_id": 7},
-    "set_obligation": {"vassal_id": 4244, "obligation": "feudal_government_taxes", "level": 0},
     "scheme": {"action": "start", "scheme": "murder", "target_id": 4245},
 }
 
@@ -59,7 +52,13 @@ class Gw:
     async def read(self, action, params=None):
         self.reads.append((action, dict(params or {})))
         if action == "query_character":
-            return {"id": ME, "alive": True, "name": "Murchad", "gold": 400.0}
+            return {"id": ME, "alive": True, "name": "Murchad", "gold": 400.0, "ruler_tier": 3, "age": 30}
+        if action == "query_lifestyle":
+            return {"current_focus": None}
+        if action == "query_maa_types":
+            return {"government": "feudal_government", "regiment_refs": {"personal": 1, "title": 0}, "types": []}
+        if action == "query_innovation_progress":
+            return {"innovations": []}
         if action == "query_dejure_progress":
             return {"held": 12, "total": 14, "fraction": 0.86}
         if action == "query_create_title_cost":
@@ -104,7 +103,10 @@ def test_0_the_table_covers_every_generic_intent():
     assert set(CALLS) == set(R.INTENT_TO_ACT) - set(R.WAR_INTENTS)
 
 
-@pytest.mark.parametrize("intent", sorted(CALLS))
+SENT = sorted(CALLS)
+
+
+@pytest.mark.parametrize("intent", SENT)
 def test_1_a_bare_call_sends_the_bound_ruler(intent):
     gw = Gw()
     run(R.do_impl(gw, intent=intent, args=dict(CALLS[intent])))
@@ -112,7 +114,7 @@ def test_1_a_bare_call_sends_the_bound_ruler(intent):
     assert _actor_sent(params) == ME, (intent, action, params)
 
 
-@pytest.mark.parametrize("intent", sorted(CALLS))
+@pytest.mark.parametrize("intent", SENT)
 def test_2_an_explicit_character_id_still_wins(intent):
     gw = Gw()
     run(R.do_impl(gw, intent=intent, character_id=4300, args=dict(CALLS[intent])))
@@ -128,7 +130,7 @@ def test_3_the_offered_mint_call_sends_create_title_with_the_ruler():
 
 def test_4_the_actor_id_required_refusal_says_what_to_send():
     gw = Gw({"success": False, "action": "create_title", "reason": "actor_id_required"})
-    env = run(R.do_impl(gw, intent="move_capital", args={"title_id": 7}))
+    env = run(R.do_impl(gw, intent="scheme", args={"scheme": "sway", "target_id": 7}))
     b = env["blocked"]
     assert b["raw_reason"] == "actor_id_required"
     assert b["retry"] != "never" and b["retryable"] is True
@@ -138,7 +140,7 @@ def test_4_the_actor_id_required_refusal_says_what_to_send():
 
 def test_4_CONTROL_another_missing_argument_keeps_its_answer():
     b = R.why_blocked("missing_required_argument", raw_reason="maa_type_required")
-    assert b["retry"] == "never" and "send_again_with" not in str(b.get("next"))
+    assert b["retry"] == R.RETRY_ARGS and "send_again_with" not in str(b.get("next"))
 
 
 # ── the census, read from the code: which bridge handler takes actor 0 how ─────────────────────
@@ -193,9 +195,9 @@ def test_5_the_census_finds_the_refusing_handlers_and_every_intent_is_sent_its_r
     c = census()
     refusing = {i for i, (_, rule) in c.items() if rule == "refuses"}
     # the handlers that take no default (live: create_title refused the offered k_ireland call)
-    assert {"mint_title", "move_capital", "set_obligation", "appoint", "scheme"} <= refusing, c
+    assert {"mint_title", "scheme"} <= refusing, c
     # fail open: a census that classifies nothing is a broken reader, not a clean tree
-    assert sum(rule != "unread" for _, rule in c.values()) >= 12, c
+    assert sum(rule != "unread" for _, rule in c.values()) >= 10, c
     # and whatever a handler does with 0, the server no longer sends 0 (test_1 drives each)
     assert R.dispatch_actor_of(0, {"id": ME}) == ME and R.dispatch_actor_of(4300, {"id": ME}) == 4300
 
@@ -231,3 +233,23 @@ def test_6_CONTROL_another_holder_is_not_read_as_ours():
                 "reason": "no_poll_on_game_thread", "drains_when": "next_pass"})
     env = run(R.do_impl(gw, intent="mint_title", args={"title_key": "k_ireland"}))
     assert env["verdict"] != "applied"
+
+
+def test_a_men_at_arms_recruit_check_sends_nothing_and_reads_the_price():
+    """do(intent=men_at_arms, args={action: recruit, check: true}) asks only: the bridge's maa_recruit has no check
+    and recruited (a seated run paid 75 gold for each 'check'). Control: without check the recruit is sent."""
+    class G(Gw):
+        async def read(self, action, params=None):
+            if action == "query_maa_types":
+                self.reads.append((action, dict(params or {})))
+                return {"gold": 271.1, "government": "feudal_government", "regiment_refs": {"personal": 1, "title": 0},
+                        "types": [{"maa_type": "pikemen_unit", "recruit_cost": 75.0, "affordable": True}]}
+            return await super().read(action, params)
+    gw = G()
+    env = run(R.do_impl(gw, intent="men_at_arms", args={"action": "recruit", "maa_type": "pikemen_unit", "check": True}))
+    assert gw.writes == [] and env["ok"] is True
+    r = env["result"]
+    assert r["sent"] is False and r["check"] is True and r["recruit_cost"] == 75.0 and r["affordable"] is True
+    gw = G()
+    run(R.do_impl(gw, intent="men_at_arms", args={"action": "recruit", "maa_type": "pikemen_unit"}))
+    assert [w[0] for w in gw.writes] == ["maa_recruit"]

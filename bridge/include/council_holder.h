@@ -1,15 +1,13 @@
-// include/council_holder.h — who sits in a council seat, ONE definition for
-// query_council and appoint_councillor.
+// include/council_holder.h: who sits in a council seat, ONE definition for query_council, query_council_tasks
+// and appoint_councillor.
 //
-// A council position instance carries two holder fields (re/offsets/ck3_offsets.h):
-//   +0x30 COUNCIL_POS_HOLDER_ID      the DISPLAY holder: reads 0xFFFFFF even for FILLED seats (always for the
-//                                    chaplain / consort seats, and on some AI realms on EVERY seat, e.g. Murchad's:
-//                                    query_council said holder_source "seated" for each);
-//   +0x38 COUNCIL_POS_COUNCILLOR_ID  the AUTHORITATIVE seated councillor (do_set_council_task's ctx_a).
-// query_council was fixed (20260619) to prefer +0x30 when populated and else take +0x38; appoint_councillor
-// read +0x30 alone, so on such a realm every seat read vacant and appoint answered
-// vacant_seat_fill_unsupported for a FILLED seat (the Francia run's "vacant steward seat"), and its readback
-// after the swap read no new holder.
+// A council seat's object (CActiveCouncilTask, re/offsets/ck3_offsets.h active_council_task) carries:
+//   +0x38 COUNCIL_POS_COUNCILLOR_ID  `owner`: who sits there now; 0xFFFFFF: nobody;
+//   +0x30 LAST_APPOINTED_COUNCILLOR  `last_appointed_councillor`: whom the ruler appointed last. It stays when he
+//                                    dies or leaves, and it is empty on a seat nobody was ever appointed to by hand.
+// The second was taken for the seat's "display" holder and asked first, so a seat its councillor had left showed him
+// still in it, not `vacant`: 86 of 2,752 seats against the save of 1098.10.10, each of them the save's
+// last_appointed_councillor; where both are set and the seat is filled they are the same person (1,359 of 1,359).
 #pragma once
 #include <cstdint>
 
@@ -17,20 +15,10 @@ namespace council_holder {
 
 inline bool is_id(uint32_t v) { return v != 0 && v != 0xFFFFFFu; }
 
-enum class Source { None, Display, Seated };
-
-// The seat's holder from the two raw u32 fields (masked here to 24 bits): the display field when it names
-// someone, else the seated councillor; 0xFFFFFF when neither does. `src` (optional) says which field answered.
-inline uint32_t resolve(uint32_t display_raw, uint32_t seated_raw, Source* src = nullptr) {
-    const uint32_t d = display_raw & 0xFFFFFFu, s = seated_raw & 0xFFFFFFu;
-    if (is_id(d)) { if (src) *src = Source::Display; return d; }
-    if (is_id(s)) { if (src) *src = Source::Seated; return s; }
-    if (src) *src = Source::None;
-    return 0xFFFFFFu;
-}
-
-inline const char* source_name(Source s) {
-    return s == Source::Display ? "display" : s == Source::Seated ? "seated" : "none";
+// The seat's holder from its raw `owner` (masked here to 24 bits); 0xFFFFFF for an empty seat.
+inline uint32_t resolve(uint32_t owner_raw) {
+    const uint32_t s = owner_raw & 0xFFFFFFu;
+    return is_id(s) ? s : 0xFFFFFFu;
 }
 
 }  // namespace council_holder

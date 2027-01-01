@@ -21,6 +21,7 @@ try:  # absent without the rule: its rows run red
 except ImportError:  # pragma: no cover
     TR = None
 from test_ireland_walk_replies import Gw, cbs_by_target
+from test_event_rule_attacker import sets, told, with_table  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 GAME = Path(os.environ.get("CK3_GAME_DIR") or
@@ -145,13 +146,13 @@ def test_1_declarable_now_is_the_one_answer_and_declare_war_refuses_before_sendi
 
 def test_1_the_peace_prices_state_the_truce_they_make(monkeypatch):
     monkeypatch.setenv("CK3_EPISODE_HORIZON_END", "1096.09.15")
-    p = R.peace_prices("claim_cb", "attacker", 3.9, ["white_peace", "we_yield"], today=WHITE_PEACE_DATE)
+    p = R.peace_prices("claim_cb", "attacker", ["white_peace", "we_yield"], today=WHITE_PEACE_DATE)
     for t in ("white_peace", "we_yield"):
         tr = p[t]["truce"]
         assert tr["until"] == "1097.05.15" and tr["outlasts_episode"] is True, tr
-        assert tr["who"] == "you cannot declare on him"
-    d = R.peace_prices("claim_cb", "defender", 3.9, ["white_peace"], today=WHITE_PEACE_DATE)
-    assert d["white_peace"]["truce"]["who"].startswith("he cannot declare on you")
+        assert tr["who"].startswith("the truce binds you")
+    d = R.peace_prices("claim_cb", "defender", ["white_peace"], today=WHITE_PEACE_DATE)
+    assert d["white_peace"]["truce"]["who"].startswith("the truce binds him")
 
 
 def test_1_the_peace_prices_state_each_casus_belli_s_own_truce(monkeypatch):
@@ -160,22 +161,22 @@ def test_1_the_peace_prices_state_each_casus_belli_s_own_truce(monkeypatch):
     belli whose truce is not read says so."""
     monkeypatch.delenv("CK3_EPISODE_HORIZON_END", raising=False)
     for side, won, lost in (("attacker", "we_win", "we_yield"), ("defender", "we_yield", "we_win")):
-        p = R.peace_prices("refused_liege_demand_war", side, 3.9, ["we_win", "white_peace", "we_yield"],
+        p = R.peace_prices("refused_liege_demand_war", side, ["we_win", "white_peace", "we_yield"],
                            today=WHITE_PEACE_DATE)
         for t in (won, "white_peace"):
             assert p[t]["truce_days"] == 1825 and p[t]["truce"]["until"] == "1097.05.15", (side, t, p[t])
-            assert p[t]["truce"]["who"] == "neither of you can declare on the other"
+            assert p[t]["truce"]["who"].startswith("a truce both ways")
         assert p[lost]["truce_days"] == 0 and "until" not in p[lost]["truce"], (side, p[lost])
         assert p[lost]["truce"]["who"].startswith("no truce")
-    c = R.peace_prices("claim_cb", "attacker", 3.9, ["we_win", "white_peace", "we_yield"], today=WHITE_PEACE_DATE)
-    assert all(c[t]["truce_days"] == 1825 and c[t]["truce"]["who"] == "you cannot declare on him" for t in c)
+    c = R.peace_prices("claim_cb", "attacker", ["we_win", "white_peace", "we_yield"], today=WHITE_PEACE_DATE)
+    assert all(c[t]["truce_days"] == 1825 and c[t]["truce"]["who"].startswith("the truce binds you") for t in c)
     gw = Gw(date=WHITE_PEACE_DATE)
     ended = {"end_date": WHITE_PEACE_DATE, "attacker_id": 7, "cb_type": "refused_liege_demand_war"}
     assert R._peace_truce(dict(ended, outcome="defender_victory"), 7, gw)["days"] == 0
     both = R._peace_truce(dict(ended, outcome="white_peace"), 7, gw)
-    assert both["days"] == 1825 and both["who"] == "neither of you can declare on the other"
+    assert both["days"] == 1825 and both["who"].startswith("a truce both ways")
     one = R._peace_truce(dict(ended, outcome="attacker_victory", cb_type="claim_cb"), 8, gw)
-    assert one["days"] == 1825 and one["who"].startswith("he cannot declare on you")
+    assert one["days"] == 1825 and one["who"].startswith("the truce binds him")
     other = R._peace_truce(dict(ended, outcome="white_peace", cb_type="fp3_seljuk_invasion_cb"), 7, gw)
     assert other["days"] == "not read" and other["who"].startswith("not read") and "until" not in other
 
@@ -197,48 +198,6 @@ def test_1_truce_rule_matches_the_game_files():
 
 # ── 5: a war against a rebel who holds no title, at +100 ─────────────────────────────────
 
-def test_5_end_war_on_a_titleless_rebel_matches_his_war_by_side(monkeypatch):
-    """A recorded game, 1092.01.06: end_war(enemy 8782, we_win) -> target_ineligible "holds no title";
-    the populist war 201326628 was at +100 for Domnall and ended by itself on 1092.01.15."""
-    import test_end_war as TE
-    from test_script_actions import ran
-    REBEL, ME = 8782, TE.ME
-
-    def reply(p):
-        if p.get("enemy_landless"):
-            return dict(ran("end_war"), marks=["LEADS", "OPEN_WE_WIN", "OPEN_WE_YIELD", "SCORE_GE_100"])
-        return {"success": False, "action": "script_action", "reason": "target_not_script_addressable",
-                "detail": "target_id"}
-
-    def ended(st, p):
-        if p.get("enemy_landless"):
-            st["war_list"] = []
-            st["ended"] = [{"war_id": 201326628, "outcome": "defender_victory", "end_date": "1092.01.06"}]
-    war = {"war_id": 201326628, "name": "Irish Insular Uprising", "primary_attacker": REBEL,
-           "primary_defender": ME, "attackers": [REBEL], "defenders": [ME]}
-    monkeypatch.setattr(R, "_SLEEP", TE.R._SLEEP)
-    gw = TE.WarGw(reply, state={"war_list": [war]}, on_write=ended)
-    env = TE.end(gw, enemy_id=REBEL, terms="we_win")
-    sent = [p for a, p in gw.writes if a == "script_action"]
-    assert len(sent) == 2 and sent[1]["enemy_landless"] is True and sent[1]["terms"] == "we_win"
-    assert env.get("verdict") == "applied", env
-    assert "holds no title" in env["result"]["enemy_matched_as"]
-
-
-def test_5_two_landless_wars_are_refused_and_nothing_ends():
-    import test_end_war as TE
-    from test_script_actions import ran
-
-    def reply(p):
-        if p.get("enemy_landless"):
-            return dict(ran("end_war", guard="refused"), marks=["AMBIGUOUS"])
-        return {"success": False, "action": "script_action", "reason": "target_not_script_addressable",
-                "detail": "target_id"}
-    gw = TE.WarGw(reply, state={"war_list": []})
-    env = TE.end(gw, enemy_id=8782, terms="we_win")
-    assert env["blocked"]["raw_reason"] == "two_wars_against_landless_leaders", env
-
-
 # ── 2: the three prestige drops, named with their amounts ───────────────────────────────
 
 def _purse(prev, snap, out_events):
@@ -258,8 +217,13 @@ def test_2_the_recorded_purse_read_partly_unknown():
 
 def test_2_a_culture_change_is_the_decision_and_its_price():
     game_file("common/decisions/10_culture_conversion_decisions.txt")
-    out = _purse(_p("1087.01.19", 1825.25, culture="irish"), _p("1088.01.19", 833.21, culture="norse"), {})
-    (row,) = [e for e in out["in_this_step"] if "culture" in e["what"]]
+    def change(events):
+        out = _purse(_p("1087.01.19", 1825.25, culture="irish"), _p("1088.01.19", 833.21, culture="norse"), events)
+        return out, next(e for e in out["in_this_step"] if "culture" in e["what"])
+    out, row = change({})                    # no record of who changed it: the price is told, not counted
+    assert row["if_by_the_decision"] == -1000 and "expected" not in row and "how is not read" in row["what"], row
+    assert out["unexplained"] < -990
+    out, row = change({"ai_acted": [{"what": "decision", "key": "convert_to_local_culture_decision", "date": "1087.06.01"}]})
     assert row["expected"] == -1000 and "convert_to_local_culture_decision" in row["what"], row
     assert abs(out.get("unexplained", 0)) < 30, out           # the rest is the year's income
 
@@ -297,8 +261,8 @@ def test_3_a_claim_war_says_each_ending_in_prestige():
                         "armies": {"raised": False, "men": 0, "armies": 0}}, {"in_truce": False},
                 title_keys={479: "c_oriel"})
     p = opt["prestige_if"]
-    # a win gives prestige experience (0 prestige); a white peace and a defeat are -5 and -10 x the war's factor
-    assert p["win"] == 0 and "-5 x" in p["white_peace"] and "-10 x" in p["defeat"]
+    # a win gives prestige experience (0 prestige); a white peace and a defeat are worked out for each war
+    assert p["win"] == 0 and p["white_peace"] == p["defeat"] == DG.LOSS_SHOWN
 
 
 def test_3_outnumbered_the_loss_and_the_months_until_the_next_declaration():
@@ -310,7 +274,7 @@ def test_3_outnumbered_the_loss_and_the_months_until_the_next_declaration():
     assert DG.loss_after({"have": 59.49, "declare": "unread", "defeat": -150}, "ducal_conquest_cb") is None
 
 
-def test_3_war_targets_rows_carry_his_strength_with_likely_allies():
+def test_3_war_targets_rows_carry_his_strength_alone_and_with_all_his_allies():
     gw = _gw(_relations([]))
     gw.replies["query_valid_war_targets"] = {"targets": [{"target_char_id": ATHLONE_LORD, "cb_type": "claim",
                                                           "title_id": C_ATHLONE, "target_name": "Athlone"}]}
@@ -319,7 +283,7 @@ def test_3_war_targets_rows_carry_his_strength_with_likely_allies():
                                                {"own_military_strength": 1259, "alliances": []})
     env = run(R.war_targets_impl(gw, actor_id=DOMNALL))
     (row,) = env["result"]["targets"]
-    assert row["his_own"] == 656 and row["his_likely"] == 656 and row["verdict"] == "stronger_than_all_his_allies"
+    assert row["his_own"] == 656 and row["his_with_all_allies"] == 656 and row["verdict"] == "stronger_than_him_and_all_his_allies"
     assert env["result"]["your_strength"] == 1259
 
 
@@ -333,7 +297,10 @@ POP_OPTS = ["FACTION_DEMAND_POPULIST_ACCEPT_CONVERT", "FACTION_DEMAND_POPULIST_A
 def test_4_the_answer_is_named_the_ais_with_the_option_wanted():
     """A recorded game, 1091.07.16: answered REFUSE, by: event_rule, the rule wanting ACCEPT_CONVERT."""
     import faction_letters as FL
-    pick = {"seq": 7, "date": "1091.07.16", "event": POP, "options": POP_OPTS,
+    import shown as SH
+    SH.note_asked(DOMNALL, POP, {"answer": "option", "option": POP_OPTS[0]})
+    told(POP, POP_OPTS, DOMNALL)
+    pick = {"character_id": DOMNALL, "seq": 7, "date": "1091.07.16", "event": POP, "options": POP_OPTS,
             "ai_pick": {"index": 3, "key": POP_OPTS[3]}, "applied": {"index": 3, "key": POP_OPTS[3]},
             "rule": "option option=" + POP_OPTS[0], "why": "option_not_available",
             "wanted": {"index": 0, "key": POP_OPTS[0]}, "answered_by": "ai", "else": "ai"}
@@ -349,34 +316,18 @@ def test_4_the_answer_is_named_the_ais_with_the_option_wanted():
     assert r["rule_wanted"] == POP_OPTS[0] and r["applied_by"].startswith("the game's AI")
 
 
-def test_4_the_demand_rows_say_which_options_are_offered():
-    game_file("events/factions/faction_demands.txt")
-    import faction_letters as FL
-    off = {k: FL.option_offered(POP, k)["offered"] for k in POP_OPTS}
-    assert off[POP_OPTS[3]] == "always" and off[POP_OPTS[0]] == "unknown"
-    assert "fervor" in FL.option_offered(POP, POP_OPTS[0])["when"] or \
-        FL.option_offered(POP, POP_OPTS[0])["when"].endswith("...")
-
-
-def test_4_event_rule_takes_an_else_and_refuses_one_not_in_the_event():
+def test_4_event_rule_takes_an_else_and_answers_a_wrong_one_with_those_shown():
     game_file("events/factions/faction_demands.txt")
     import seat_events as SE
-    gw = Gw({"set_event_rule": None}, date="1091.04.09")
-    sent = []
-
-    async def write(action, params=None):
-        sent.append((action, dict(params or {})))
-        return {"success": True, "rules": []}
-    gw.write = write
-    gw.replies["query_event_rules"] = {"success": True, "seats": [{"character_id": DOMNALL, "rules": [
-        {"event": POP, "answer": "option", "option": POP_OPTS[0], "else": POP_OPTS[2]}]}], "picks": []}
+    gw = with_table(Gw(date="1091.04.09"))
+    told(POP, [POP_OPTS[0], POP_OPTS[3]], DOMNALL)
     env = run(SE.do_event_rule(gw, {"op": "set", "event": POP, "answer": "option", "option": POP_OPTS[0],
-                                    "else": POP_OPTS[2]}, DOMNALL, {"id": DOMNALL}))
-    assert sent and sent[-1][1]["else"] == POP_OPTS[2], sent
-    assert env["result"]["event_check"]["option_offered"]["offered"] == "unknown"
+                                    "else": POP_OPTS[3]}, DOMNALL, {"id": DOMNALL}))
+    assert env["verdict"] == "applied" and sets(gw.table)[-1]["else"] == POP_OPTS[3], env
     bad = run(SE.do_event_rule(gw, {"op": "set", "event": POP, "answer": "option", "option": POP_OPTS[0],
                                     "else": "NOT_AN_OPTION"}, DOMNALL, {"id": DOMNALL}))
-    assert bad["blocked"]["raw_reason"] == "bad_else_option_key"
+    assert bad["blocked"]["raw_reason"] == "option_not_shown" and len(sets(gw.table)) == 1
+    assert "NOT_AN_OPTION" not in str(bad) and POP_OPTS[3] in str(bad)
 
 
 # ── 6: the succession before the death (a seated game, turn 31) ───────────────────────────────
@@ -389,7 +340,7 @@ def test_6_turn_31_names_the_son_who_takes_leinster_and_the_ready_calls():
     import test_succession_study_fixes as T5
     ruler = dict(T5.RULER_A, age=56, health=4.0, prestige=-10.7, piety=1108.6)
     sim = {"primary_title_id": 463, "partition_heir_basis": "children_in_line",
-           "partition_heirs": [36124, 37111, 37528], "line_not_partition_heirs": [],
+           "line_not_partition_heirs": [],
            "heirs": [{"character_id": 36124, "name": "Domnall", "is_player_heir": True,
                       "titles": [T5.county(463, "c_dublin")]},
                      {"character_id": 37111, "name": "Enna", "is_player_heir": False,
@@ -397,17 +348,15 @@ def test_6_turn_31_names_the_son_who_takes_leinster_and_the_ready_calls():
                      {"character_id": 37528, "name": "Donnchad", "is_player_heir": False, "titles": []}]}
     kids = {36124: T5.kid(36124, "Domnall", age=36), 37111: T5.kid(37111, "Enna", age=30),
             37528: T5.kid(37528, "Donnchad", age=27)}
-    gw = T5.Gw(ruler, kids, sim)
+    gw = T5.Gw(ruler, kids, T5.library(sim))
     out = T5.plan(gw)
     assert out["outcome"] == "splits" and out["breaker"]["id"] == 37111, out["breaker"]
-    assert out["breaker"]["takes"] == [508]
+    assert out["breaker"]["takes"] == ["c_leinster"]
     take_out = (out.get("levers") or {}).get("take_out_of_split")
     assert take_out, out.get("levers")
     calls = json.dumps(take_out)
     assert '"tool": "do"' in calls and "37111" in calls
-    brief = R._forecast_brief(out["partition_forecast"]) if hasattr(R, "_forecast_brief") else None
-    split = brief or {"takers": out["partition_forecast"]["takers"], "intact": False,
-                      "leaves_realm": [37111]}
+    split = R._forecast_brief(out["partition_forecast"])
     snap = N.snapshot(actor_id=31506, date="1082.02.10", chr_sect={"age": 56, "health": 4.0}, wars={}, claims={},
                       council=None, heir=None, split=split, held={"held_titles": []})
     prev = N.snapshot(actor_id=31506, date="1081.02.10", chr_sect={"age": 55, "health": 4.1}, wars={}, claims={},
@@ -432,40 +381,14 @@ def test_1_live_every_truce_refusal_names_its_end():
 
 def test_2b_the_end_war_price_carries_the_prestige_live_measured():
     """A live read, 1067.12.03: white peace of a county claim war as attacker, prestige 287.89 -> 280.39."""
-    p = R.peace_prices("claim_cb", "attacker", 2.3, ["white_peace", "we_win", "we_yield"], today="1067.12.03")
-    # the white peace's -7.5 is -5 x that war's factor (1.5); the factor is the engine's for each war, so the rows
-    # carry the rule, not a number
-    assert "-5 x" in p["white_peace"]["prestige"] and p["we_win"]["prestige"] == 0
-    assert "-10 x" in p["we_yield"]["prestige"]
+    p = R.peace_prices("claim_cb", "attacker", ["white_peace", "we_win", "we_yield"], today="1067.12.03")
+    # the game works the amount out for each war: the rows say so, with no number
+    assert p["white_peace"]["prestige"] == p["we_yield"]["prestige"] == DG.LOSS_SHOWN and p["we_win"]["prestige"] == 0
     assert round(287.89 - 280.39, 2) == 7.5
-    assert "prestige" not in R.peace_prices("claim_cb", "defender", 2.3, ["white_peace"])["white_peace"]
+    assert "prestige" not in R.peace_prices("claim_cb", "defender", ["white_peace"])["white_peace"]
 
 
 # ── 9: one title, one taker (a recorded game 1071.01.12) ─────────────────────────────────────────
-
-def test_9_two_younger_sons_do_not_share_the_same_titles():
-    """A recorded game, 1071.01.12: younger_shares Énna [469, 508] and Donnchad [469, 508]; the per-title map named
-    Donnchad for both, the simulation Énna for both."""
-    import partition_forecast as PF
-    import test_succession_study_fixes as T5
-    ruler = dict(T5.RULER_B, age=47)
-    sim = {"primary_title_id": 463, "partition_heir_basis": "children_in_line",
-           "partition_heirs": [36124, 37111, 37528], "line_not_partition_heirs": [],
-           "heirs": [{"character_id": 36124, "is_player_heir": True, "titles": [T5.county(463, "c_dublin")]},
-                     {"character_id": 37111, "is_player_heir": False,
-                      "titles": [T5.county(469, "c_athlone"), T5.county(508, "c_leinster")]},
-                     {"character_id": 37528, "is_player_heir": False, "titles": []}]}
-    kids = [T5.kid(36124, "Domnall"), T5.kid(37111, "Enna"), T5.kid(37528, "Donnchad")]
-    map_titles = [{"title_id": 463, "heir_id": 36124}, {"title_id": 469, "heir_id": 37528},
-                  {"title_id": 508, "heir_id": 37528}]
-    fc = PF.forecast_from_reads(ruler=ruler, law_names=["confederate_partition_succession_law", "male_preference_law"],
-                                children=kids, sim=sim, primary_heir_id=36124, map_titles=map_titles)
-    takes = {s["id"]: s["takes"] for s in fc["younger_shares"]}
-    assert takes[37528] == [469, 508] and takes[37111] == [], takes
-    assert fc["titles_disagree"]["titles"] == [469, 508]
-    seen = [t for v in takes.values() for t in v]
-    assert len(seen) == len(set(seen))
-
 
 # ── 7: a refusal inside the casus belli's part, narrowed by the game's own probes ──────────
 
@@ -504,3 +427,26 @@ def test_8_culture_conversion_ahead_names_the_decision_and_its_price():
     news.reset()
     same = Gw({"query_map_graph": {"text": "# NODES\n@c_dublin +d_meath/k_ireland *irish\n"}})
     assert run(news.culture_conversion_ahead(same, snap)) is None
+
+
+# ── discover(what="war_validity") ────────────────────────────────────────────────────────────────────────────────
+
+def _validity(*rows):
+    import tools
+    return tools.war_conditions({"action": "pre_validate_war", "valid": True, "conditions": list(rows)})
+
+
+def test_war_validity_warns_of_a_truce_and_does_not_judge_it():
+    """RED without the rule: it said no_truce, met, whatever stood (it searched the ruler's neighbours for his truces)."""
+    out = _validity({"id": "A10", "condition": "no_truce", "pass": None, "breaks": "truce", "truce_end_date": "1097.05.15",
+                     "warns": "Declaring War will break the truce!"})
+    row = out["conditions"][0]
+    assert row["pass"] is None and row["warns"].endswith("break the truce!") and row["truce_end_date"] == "1097.05.15"
+    assert "not the game's rule" in row["this_toolkit"]
+    assert out["valid"] is None                                     # no refusal the game does not have
+
+
+def test_war_validity_CONTROL_no_truce_and_an_unread_one():
+    out = _validity({"id": "A10", "condition": "no_truce", "pass": True},
+                    {"id": "A9", "condition": "not_allied", "pass": None, "detail": "unavailable: not read"})
+    assert out["conditions"] == [{"condition": "no_truce", "pass": True}, {"condition": "not_allied", "pass": None}]

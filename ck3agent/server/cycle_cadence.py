@@ -36,7 +36,7 @@ the block and the episode's horizon) and the bundle's lineage reader
     the index it reports.
   * `ordinal` — game-days since year 0 on the ENGINE's calendar: a fixed
     365-day year with real month lengths and no leap years
-    (re/findings/re_game_calendar.md; `bridge/include/game_date.h`).
+    (`bridge/include/game_date.h`).
   * `plan_wait` — the next bounded bridge wait (seconds ≤ WAIT_CAP_S) from the
     days still owed and the rate measured so far: a short probe first, then
     `remaining / rate`, so the overshoot is about one second of game time

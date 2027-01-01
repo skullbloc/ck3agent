@@ -105,6 +105,46 @@ inline const char* restore_verdict_name(RestoreVerdict v) {
     return "unknown";
 }
 
+// ── whose scope is it that the arm would displace ───────────────────────────
+// One check without a model lost every armed verb at its first ruler (the only trip of the latch in 428 logs), and five
+// games from before the latch have the same refused restore after a displaced scope. The road: the arm
+// found the scope of ANOTHER thread in the slot (the main thread's per-frame one, a node on its stack), took it as
+// `saved`, and by the time of the restore that thread had popped it. Its pop writes its own predecessor over our fake,
+// the restore finds neither its fake nor `saved`, and the latch trips. Such a scope is gone within microseconds, so the
+// arm WAITS for the slot to be free, for at most ARM_WAIT_US. A node on the arming thread's own stack is one that we run
+// inside of: it cannot pop before we return, so it is displaced at once, as before. So is one that outlasts the wait.
+// The wait is short because the arming thread holds the session mutex, behind which every engine command waits. An owner
+// that is itself blocked behind us cannot pop before our restore, so displacing its scope after the wait is safe.
+inline constexpr std::uint64_t ARM_WAIT_US = 5000;
+inline constexpr std::uint64_t ARM_STACK_SPAN = 8u << 20;
+
+inline bool on_own_stack(std::uint64_t node, std::uint64_t here) {
+    return node >= here && node - here < ARM_STACK_SPAN;
+}
+
+inline bool wait_at_arm(std::uint64_t saved, std::uint64_t our_fake_scope, std::uint64_t here) {
+    return saved != 0 && saved != our_fake_scope && !on_own_stack(saved, here);
+}
+
+//: arms that met another thread's scope and waited, and those of them whose wait ran out
+inline std::atomic<std::uint64_t> g_arm_waited{0};
+inline std::atomic<std::uint64_t> g_arm_wait_ran_out{0};
+
+// The slot's value to arm over. `load` reads the slot, `nap` sleeps for about the microseconds it is given.
+template <typename Load, typename Nap>
+inline std::uint64_t slot_free_or_waited(Load load, Nap nap, std::uint64_t our_fake_scope, std::uint64_t here) {
+    std::uint64_t saved = load();
+    if (!wait_at_arm(saved, our_fake_scope, here)) return saved;
+    g_arm_waited.fetch_add(1, std::memory_order_relaxed);
+    for (std::uint64_t waited = 0, step = 20; waited < ARM_WAIT_US; waited += step, step = step < 500 ? step * 2 : step) {
+        nap(step);
+        saved = load();
+        if (!wait_at_arm(saved, our_fake_scope, here)) return saved;
+    }
+    g_arm_wait_ran_out.fetch_add(1, std::memory_order_relaxed);
+    return saved;
+}
+
 // ── what the slot held at the arm: THREE states, not two ────────────────────
 // `saved != 0` was used as a proxy for "we are displacing a LIVE engine
 // scope", and the proxy is wrong in a way this very file documents: eight call
@@ -496,8 +536,13 @@ inline std::atomic<std::uint64_t> g_jump_engine_lock_held{0};
 // 0xc5b34e0 with "GameStateMutex". HIGH (the three ctor calls in objdump +
 // the ctor's decompile storing the name at +0x28). The hang's main thread
 // waited on 0xc5b34b0, owned by the session thread.
+#ifdef CK3_TARGET_1_21_2   // the same three ctor calls, 0x2fd0a3d..0x2fd0a6a
+inline constexpr std::uint64_t GAME_STATE_ACQUISITION_MUTEX_LINUX = 0x0c00f350;
+inline constexpr std::uint64_t GAME_STATE_MUTEX_LINUX             = 0x0c00f380;
+#else
 inline constexpr std::uint64_t GAME_STATE_ACQUISITION_MUTEX_LINUX = 0x0c5b34b0;
 inline constexpr std::uint64_t GAME_STATE_MUTEX_LINUX             = 0x0c5b34e0;
+#endif
 inline constexpr std::uint64_t PTHREAD_MUTEX_OWNER_FIELD          = 0x08;  // glibc __data.__owner (tid)
 
 // The post-jump verdict: which game-state mutexes the jumping thread still owns.
@@ -527,7 +572,8 @@ inline const char* format_scope_slot_counters(char* buf, std::size_t n) {
                   "restore_deferred=%llu restore_deferred_ok=%llu "
                   "arm_refused_pending=%llu fake_tag_reset_at_anchor=%llu "
                   "sact_started=%llu sact_returned=%llu sact_jumped=%llu "
-                  "watchdog_fired=%llu jump_engine_lock_held=%llu",
+                  "watchdog_fired=%llu jump_engine_lock_held=%llu "
+                  "arm_waited=%llu arm_wait_ran_out=%llu",
                   (unsigned long long)g_arm_displaced_live,
                   (unsigned long long)g_arm_cas_failed,
                   (unsigned long long)g_restore_refused,
@@ -556,7 +602,9 @@ inline const char* format_scope_slot_counters(char* buf, std::size_t n) {
                   (unsigned long long)g_sact_returned.load(std::memory_order_relaxed),
                   (unsigned long long)g_sact_jumped.load(std::memory_order_relaxed),
                   (unsigned long long)g_watchdog_fired.load(std::memory_order_relaxed),
-                  (unsigned long long)g_jump_engine_lock_held.load(std::memory_order_relaxed));
+                  (unsigned long long)g_jump_engine_lock_held.load(std::memory_order_relaxed),
+                  (unsigned long long)g_arm_waited.load(std::memory_order_relaxed),
+                  (unsigned long long)g_arm_wait_ran_out.load(std::memory_order_relaxed));
 #if defined(_WIN32)
     // The post-jump lock check reads glibc mutexes at Linux addresses; the Windows build never
     // looks (script_jump_engine_lock_mask), so its 0 is "not looked", said beside the count.

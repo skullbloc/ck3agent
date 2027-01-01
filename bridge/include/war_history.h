@@ -89,10 +89,6 @@ struct WarEndRecord {
 
     uint64_t tick            = 0;       // bridge tick at termination
     uint64_t timestamp_ms    = 0;       // wall clock, for log correlation
-
-    // The engine field re/offsets called END_DATE_PACKED. Emitted raw so the
-    // refutation stays visible instead of being re-guessed. Always 0 so far.
-    uint64_t end_date_field_raw = 0;
 };
 
 // A query against the ledger. Every set field must match (AND).

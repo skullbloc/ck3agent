@@ -66,7 +66,7 @@ def _payload(out):
 
 
 def test_D2_declare_war_takes_the_null_claimant_plan_war_writes(refusing):
-    # the exact arguments of budget0 e1/s4 line 31
+    # the exact arguments of a recorded call
     args = {"character_id": 14942, "target_id": 14660, "cb": "individual_county_de_jure_cb",
             "cb_title_id": 16938, "claimant_id": None}
     env = _payload(run(ms.mcp.call_tool("declare_war", args)))

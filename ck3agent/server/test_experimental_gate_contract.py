@@ -1,6 +1,6 @@
 """The default-off write gate, read from the code.
 
-A persona test found
+Once
 `do(intent="scheme")` refused `experimental_write_disabled` by an allow-list
 that no public doc named, with a summary pointing at a field the reply did not
 carry. Three places now state the gate, and these tests make them agree:
@@ -215,8 +215,7 @@ class _Gateway:
 
     async def read(self, action, params=None):
         if action == "query_character":
-            return {"id": 12491, "alive": True,
-                                  "name": "Halfdan"}
+            return {"id": 12491, "alive": True, "liege_id": 0, "name": "Halfdan"}
         return {}
 
     async def read_many(self, specs):
@@ -245,33 +244,15 @@ def test_a_scheme_with_no_character_id_dispatches_the_bound_ruler():
     actor_id 0 and the scheme handler has no controlled-primary fallback."""
     env, writes = _do_scheme({"success": True, "action": "scheme_action",
                               "result_raw": "{}"})
-    assert writes and writes[0][0] == "scheme_action"
+    assert writes and writes[0][0] == "send_interaction"
     assert writes[0][1]["actor_id"] == 12491, writes
     assert writes[0][1]["target_id"] == 12037
-    assert writes[0][1]["scheme"] == "murder"
+    assert writes[0][1]["interaction_type"] == "start_murder_interaction"
 
 
 def test_an_explicit_character_id_still_wins():
     env, writes = _do_scheme({"success": True}, character_id=12038)
     assert writes[0][1]["actor_id"] == 12038
-
-
-def test_the_do_gate_refusal_carries_the_operator_fix():
-    env, _ = _do_scheme({"success": False, "action": "scheme_action",
-                         "reason": "experimental_write_disabled",
-                         "enabled_writes_file": "/x/ck3agent/ck3-enabled-writes"})
-    b = env["blocked"]
-    assert env["verdict"] == "rejected"
-    assert b["gate"] == "experimental_write_disabled"
-    assert b["fix"]["enabled_writes_file"] == "/x/ck3agent/ck3-enabled-writes"
-    assert b["fix"]["add_line"] == "scheme_action"
-
-
-def test_the_engine_refusal_reaches_the_seat_typed():
-    env, _ = _do_scheme({"success": False, "action": "scheme_action",
-                         "reason": "engine_refused_scheme_null_sentinel"})
-    assert env["blocked"]["gate"] == "scheme_start_refused"
-    assert env["blocked"]["retry"] == "never"
 
 
 def test_the_explicit_actor_intents_are_exactly_the_handlers_without_a_fallback():

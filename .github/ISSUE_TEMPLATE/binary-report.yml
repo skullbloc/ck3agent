@@ -26,8 +26,8 @@ body:
     id: game_version
     attributes:
       label: Game version
-      description: As shown by the game's main menu or the Steam branch. The supported build is 1.18.3.1.
-      placeholder: "1.18.3.1"
+      description: As shown by the game's main menu or the Steam branch. The supported build is 1.21.2.
+      placeholder: "1.21.2"
     validations:
       required: true
   - type: dropdown

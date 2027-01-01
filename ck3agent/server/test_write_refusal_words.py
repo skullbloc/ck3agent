@@ -56,6 +56,7 @@ class Bridge:
                         # without the list now refuses before the send.
                         "get_active_wars": {"success": True, "action": "get_active_wars",
                                             "character_id": ME, "wars": [], "war_count": 0},
+                        "query_dejure_progress": {"character_id": ME, "title_id": 7, "held": 9, "total": 12, "fraction": 0.75},
                         "query_create_title_cost": {
                             "success": True, "action": "query_create_title_cost",
                             "actor_id": ME, "title_key": "k_york", "engine_valid": True,
@@ -77,7 +78,9 @@ class Bridge:
             return r(params) if callable(r) else r
         if action == "query_character":
             return {"id": (params or {}).get("character_id") or ME, "alive": True,
-                                  "name": "seat", "gold": 50, "prestige": 300, "age": 30}
+                                  "name": "seat", "gold": 50, "prestige": 300, "age": 30, "ruler_tier": 3}
+        if action == "query_title_hierarchy":
+            return {"title": {"title_id": (params or {}).get("title_id"), "key": "c_x", "tier": 2}}
         if action == "query_dispatch_result":
             return {"success": True, "status": "rejected", "rejection_reason": self.reason,
                     "dispatch_id": (params or {}).get("dispatch_id"), "actor_id": ME}
@@ -121,25 +124,13 @@ def run(coro):
 _WAR = {"war_id": WAR, "name": "War", "primary_attacker": ME, "primary_defender": FOE,
         "attackers": [ME], "defenders": [FOE]}
 
-_UNADDRESSABLE = {"success": False, "action": "script_action",
-                  "reason": "target_not_script_addressable", "detail": "target_id"}
-
 #: Each write path that sends a write the GAME can refuse, driven to that refusal.
 DRIVERS = {
     "_do_impl": lambda gw: R.do_impl(gw, intent="interact", character_id=ME,
                                     args={"interaction": "grant_titles_interaction",
                                           "target_id": FOE, "title_id": 1141}),
-    "_do_scheme": lambda gw: R.do_impl(gw, intent="scheme", character_id=ME,
-                                       args={"action": "start", "scheme": "befriend",
-                                             "target_id": FOE}),
     "_do_war_intent": lambda gw: R.do_impl(gw, intent="make_peace", character_id=ME,
                                            args={"war_id": WAR, "terms": "enforce_demands"}),
-    # declare_war goes through the script layer first; this row drives
-    # its native fallback (the bridge says the defender holds no title to address
-    # him by), which is the path whose refusal rides the intent ring.
-    "_declare_war_impl": lambda gw: (gw.write_replies.update(script_action=_UNADDRESSABLE),
-                                    R.declare_war_impl(gw, ME, target_id=FOE, cb="claim_cb",
-                                                       confirm_straddle=True))[1],
     "_confirm_intent_write": lambda gw: R.do_impl(gw, intent="mint_title", character_id=ME,
                                                   args={"title_key": "k_york"}),
 }
@@ -150,11 +141,13 @@ NOT_THE_GAMES = {
     "_do_scripted": ("the script layer: the game's words come from error.log in the "
                      "script_action reply, not the intent ring; test_script_actions.py drives them "
                      "into blocked.detail"),
+    "_declare_war_impl": "the script layer's declare_war (start_war under can_declare_war); driven in test_script_actions.py",
     "_do_set_policy": ("the script layer's set_policy; its words come from error.log, "
                        "driven in test_script_actions.py"),
     "_do_end_war": ("the script layer's end_war; its guard says no without words (the "
                     "reading rides in blocked.measured), and any error.log words ride through "
                     "script_verdict; driven in test_end_war.py"),
+    "_do_scheme": "a cancel only; a start goes by its interaction (_do_impl)",
     "_do_cancel_pending": "the bridge's own queue answers a cancel (not_found), not the game",
     "_set_experimental_flag": "a bridge switch; the game is not asked",
     "set_phase_impl": "writes personality weights and a bridge flag; the bridge refuses with its own codes",
@@ -172,6 +165,12 @@ NOT_THE_GAMES = {
     "steer_impl": "set_ai_personality is the bridge's own synchronous write; it refuses with its codes",
     "end_war_open_terms": ("end_war's read-only listing (no terms): nothing is ended; its marks are the "
                            "game's reading of the war, which the news' wars_at_we_win row stands on"),
+    "_declare_check": ("a read-only script template (declare_check): declare_war's own check with nothing declared; its "
+                       "marks are the reading, an unanswered check leaves the row not ready"),
+    "_read_scheme_window": ("a read-only script template (scheme_window): what a scheme's window shows, nothing started; its marks "
+                            "are the reading, and an unread window is refused (scheme_window_refusal) and nothing is sent"),
+    "war_answers": ("a read-only script template (war_check): the declaration's condition asked of several wars with none "
+                    "declared; an unanswered one is not called declarable"),
     "cb_game_prices": ("a read-only script template (cb_prices) that writes nothing the script does not "
                        "remove; its marks are the reading, an unanswered read keeps the bridge's estimate"),
 }
@@ -205,7 +204,7 @@ def test_every_write_path_is_enumerated_and_accounted_for():
     found = set(_write_paths()) - MACHINERY
     assert found == set(DRIVERS) | set(NOT_THE_GAMES), (
         f"unaccounted: {sorted(found - set(DRIVERS) - set(NOT_THE_GAMES))}; "
-        f"gone: {sorted(set(DRIVERS) | set(NOT_THE_GAMES) - found)}")
+        f"gone: {sorted((set(DRIVERS) | set(NOT_THE_GAMES)) - found)}")
 
 
 def test_no_write_path_builds_its_refusal_around_write_blocked():
@@ -384,7 +383,7 @@ def test_a_cost_only_refusal_is_the_resource_gate_and_retryable():
     # the control: a refusal with any line that is not a price keeps the engine's gate
     mixed = dict(TITLE_LAW, engine_reason="Missing prestige 960\nIs not adult")
     b = _title_law(Bridge(send_reply=mixed))["blocked"]
-    assert b["gate"] == "engine_refused" and b["retryable"] is False, b
+    assert b["gate"] == "engine_refused" and b["retry"] == R.RETRY_STATE, b
     two = dict(TITLE_LAW, engine_reason="Missing prestige 960\nMissing gold 50")
     assert _title_law(Bridge(send_reply=two))["blocked"]["gate"] == "cannot_afford"
 

@@ -17,13 +17,11 @@ id) was offered claim_cb on his liege Charles 12015 as its top row.
   P1  plan_war() and cbs() with no character_id read every casus belli for the
       bound ruler's id, and a row offered is one declare_war's pre-check passes
       on the same game state (duke 1.1's tributary row)
-  P2  the CB a row offers is the CB the pre-check passed: a cbs option the
-      pre-check refused is not offered under another CB's verdict
+  P2  the CB a row offers is one the game itself passed (war_answers, declare_check)
   P3  a war on the actor's own liege is never offered (duke 3.5)
-  P4  a claim whose claimant is not in the actor's court is never offered (duke
-      1.2); CONTROL: a claimant whose liege is the actor is
-  P5  declare_war refuses on the same pre-check: a claim CB the strict read
-      marks declarable false is refused before anything is sent
+  P4  a claim whose claimant is not in the actor's court is the game's to judge; CONTROL: a claimant
+      whose liege is the actor
+  P5  declare_war stops at the pre-check for a truce or an ally only; the rest is asked of the game
 
 Every reply carries the keys its EMITTER writes (bridge/src/query_handlers.cpp):
 build_char_profile (`id`, `alive`, `age`, `stress`, `liege_id`, `top_liege_id`),
@@ -73,6 +71,10 @@ class GW:
         self.reads.append((action, dict(params or {})))
         r = self.replies.get(action, {})
         return r(params or {}) if callable(r) else r
+
+    async def write(self, action, params=None):
+        assert params["template"] in ("cb_prices", "declare_check"), params      # the two scripts that only read
+        return {"success": True, "guard": "ran", "marks": []}
 
     async def confirmed_write(self, action, params, *, readback, deadline_s=12.0):
         self.writes.append((action, dict(params or {})))
@@ -205,30 +207,64 @@ def test_a_cb_read_with_no_actor_resolved_is_refused():
 
 # ── P2 ─────────────────────────────────────────────────────────────────────────
 
-def test_the_cb_offered_is_the_cb_the_precheck_passed():
-    """The strict read passes county_conquest_cb and refuses make_tributary_cb; the
-    cbs read (taken separately) lists only make_tributary_cb as valid. RED without
-    the rule: plan_war checked the strict read's FIRST declarable CB and then
-    offered the widest cbs option, make_tributary_cb, as "declarable per
-    strict-CB inner gate"."""
+@pytest.mark.parametrize("game", [True, False])
+def test_a_cb_is_offered_by_the_games_own_answer_not_by_the_strict_read(monkeypatch, game):
+    """The strict read refuses make_tributary_cb and the cbs read lists it: the game, asked of exactly that war, decides."""
+    async def answers(_gw, _actor, _target, wars):
+        return [game] * len(wars)
+    monkeypatch.setattr(R, "war_answers", answers)
     gw = _base(query_character=_people(DUKE, {DUKE: (KING, KING)}),
                query_conquest_targets=_conquest_county(TARGET),
                query_cb_validity_strict=_strict(
-                   _strict_row("county_conquest_cb", True, mode="title"),
                    _strict_row("make_tributary_cb", False, "engine_cb_validity_check_failed")),
                query_cbs_for_target=_cbs(_cbs_row("make_tributary_cb", True)))
+    res = _run(R.plan_war_impl(gw, character_id=DUKE))["result"]
+    assert [r["declare_args"]["cb"] for r in res["targets"]] == (["make_tributary_cb"] if game else []), res
+    if not game:
+        assert R.WAR_REFUSED in str(res["excluded"]), res["excluded"]
+
+
+def test_a_truce_the_casus_belli_read_names_closes_the_war_and_says_whose_rule_it_is():
+    gw = _base(query_character=_people(DUKE, {DUKE: (KING, KING)}),
+               query_conquest_targets=_conquest_county(TARGET),
+               query_cb_validity_strict=_strict(_strict_row("make_tributary_cb", False, "target_in_truce")),
+               query_cbs_for_target=_cbs(_cbs_row("make_tributary_cb", True)))
+    res = _run(R.plan_war_impl(gw, character_id=DUKE))["result"]
+    assert res["targets"] == [] and "this toolkit sends no war" in str(res["excluded"]), res
+
+
+def test_a_list_that_did_not_read_is_no_empty_plan():
+    gw = _base(query_character=_people(DUKE, {DUKE: (KING, KING)}),
+               query_valid_war_targets={}, query_conquest_targets={"duchies": []})
     env = _run(R.plan_war_impl(gw, character_id=DUKE))
-    offered = [r["declare_args"]["cb"] for r in env["result"]["targets"]]
-    assert "make_tributary_cb" not in offered, env["result"]["targets"]
-    for row in env["result"]["targets"]:
-        assert R.cb_precheck(_strict(_strict_row("county_conquest_cb", True)),
-                             row["declare_args"]["cb"])["passed"] is True
+    assert "candidates_unread" in [w["code"] for w in env["warnings"]]
+    why = env["result"]["empty_reason"]
+    assert why["gate"] == "read_timeout" and why["retryable"] is True and "did not read whole" in why["summary"], why
+
+
+def test_every_claim_on_a_ruler_is_put_to_the_game_when_the_first_is_refused(monkeypatch):
+    """Two claims in one realm: the list keeps one row a ruler, and the second claim is tried when the game refuses the
+    first."""
+    claim = lambda t: {"target_char_id": TARGET, "target_name": "T", "title_id": t, "cb_type": "claim",  # noqa: E731
+                       "pressed": True, "declarable": True}
+
+    async def check(_gw, _me, args):
+        ok = args["cb_title_id"] == 902
+        return {"passed": ok, "as_of": "", "basis": "", "excluded": not ok, **({} if ok else {"summary": "no"})}
+    monkeypatch.setattr(R, "_declare_check", check)
+    gw = _base(query_character=_people(DUKE, {DUKE: (KING, KING)}),
+               query_valid_war_targets={"targets": [claim(901), claim(902)]},
+               query_cb_validity_strict=_strict(_strict_row("claim_cb", True, mode="claim")),
+               query_cbs_for_target=_cbs(_cbs_row("claim_cb", True, family="claim", scope="county", mode=6, title=901,
+                                                  claimant=DUKE)))
+    (row,) = _run(R.plan_war_impl(gw, character_id=DUKE))["result"]["targets"]
+    assert row["declare_args"] == {"target_id": TARGET, "cb": "claim_cb", "cb_title_id": 902, "claimant_id": DUKE}
 
 
 def test_a_row_offered_says_what_the_precheck_covers():
     """CONTROL (the fix does not empty plan_war): the duke's own read passes
-    make_tributary_cb, the row is offered, and it carries the pre-check's date and
-    the gates the strict read says it does not evaluate; no row text claims more."""
+    make_tributary_cb, the game passes the declaration, the row is offered, and it
+    carries the check's date; no row text claims more."""
     gw = _base(query_character=_people(DUKE, {DUKE: (KING, KING)}),
                query_conquest_targets=_conquest_county(TARGET),
                query_cb_validity_strict=_strict(_strict_row("make_tributary_cb", True)),
@@ -237,7 +273,7 @@ def test_a_row_offered_says_what_the_precheck_covers():
     assert [r["declare_args"]["cb"] for r in rows] == ["make_tributary_cb"], rows
     row = rows[0]
     assert row["precheck"]["passed"] is True and row["precheck"]["as_of"] == "0873.11.29"
-    assert row["precheck"]["not_checked"] == GATES_UNCHECKED
+    assert "not_checked" not in row["precheck"] and row["ready_to_declare"] is True      # the game was asked
     assert row["precheck_by_cb"] == {"make_tributary_cb": True}
     assert "ready_to_declare_by_cb" not in row
     assert "declarable per strict-CB inner gate" not in row["notes"], row["notes"]
@@ -272,15 +308,16 @@ def _claim_gw(claimant, lieges):
                                                     mode=6, title=K_ITALY, claimant=claimant)))
 
 
-def test_a_claimant_outside_the_actors_court_is_never_offered():
-    """Duke 1.2: the row named the king 12015 (independent: top_liege_id his own id)
-    as claimant; the dispatch refused claimant_not_in_court. RED without the rule:
-    offered."""
-    res = _run(R.plan_war_impl(_claim_gw(KING, {DUKE: (KING, KING)}), character_id=DUKE,
-                               ally_free_only=False))["result"]
-    assert res["targets"] == [], res["targets"]
-    raws = [(x.get("blocked") or {}).get("raw_reason") for x in res.get("excluded") or []]
-    assert "claimant_not_in_court" in raws, res.get("excluded")
+def test_a_claimant_outside_the_actors_court_is_the_games_to_judge(monkeypatch):
+    """The game's check of the declaration names the claimant: its answer decides, not where he lives."""
+    gw = _claim_gw(KING, {DUKE: (KING, KING)})
+    for ok in (True, False):
+        async def check(_gw, _me, args, ok=ok):
+            assert args["claimant_id"] == KING
+            return {"passed": ok, "as_of": "", "basis": "", "excluded": not ok, **({} if ok else {"summary": "no"})}
+        monkeypatch.setattr(R, "_declare_check", check)
+        res = _run(R.plan_war_impl(gw, character_id=DUKE, ally_free_only=False))["result"]
+        assert bool(res["targets"]) is ok, res
 
 
 def test_a_claimant_in_the_actors_court_is_offered():
@@ -292,18 +329,22 @@ def test_a_claimant_in_the_actors_court_is_offered():
 
 # ── P5 ─────────────────────────────────────────────────────────────────────────
 
-def test_declare_war_refuses_on_the_same_precheck_before_sending():
-    """The strict read marks claim_cb declarable false (claim_not_pressed) with its
-    engine verdicts passing. RED without the rule: declare_war passed it (its rule read
-    outer+inner pass over `declarable`) and sent the war; now cb_precheck refuses
-    it, the same answer plan_war gives, and nothing is sent."""
-    gw = _base(query_character=_people(DUKE, {DUKE: (KING, KING)}),
-               query_cb_validity_strict=_strict(
-                   _strict_row("claim_cb", False, "claim_not_pressed", mode="claim")))
-    env = _run(R.declare_war_impl(gw, character_id=DUKE, target_id=LOTHAR, cb="claim_cb",
-                                  cb_title_id=K_ITALY))
-    assert env["ok"] is False and env["blocked"]["gate"] == "claim_not_pressed", env
-    assert gw.writes == [], gw.writes
+def test_declare_war_asks_the_game_of_a_war_the_strict_read_refuses(monkeypatch):
+    """The strict read marks claim_cb declarable false on a rule of the bridge's own: the game is asked by the send itself.
+    CONTROL: a truce stops it before anything is sent."""
+    sent = []
+
+    async def no(_gw, template, params):
+        sent.append(params.get("cb"))
+        return {"raw": {"success": True}, "guard": "refused", "errors": [], "marks": ["PROBED"], "late": False, "channel": None}
+    monkeypatch.setattr(R, "_script_write", no)
+    for cull, went in (("claim_not_pressed", True), ("target_in_truce", False)):
+        sent.clear()
+        gw = _base(query_character=_people(DUKE, {DUKE: (KING, KING)}),
+                   query_cb_validity_strict=_strict(_strict_row("claim_cb", False, cull, mode="claim")))
+        env = _run(R.declare_war_impl(gw, character_id=DUKE, target_id=LOTHAR, cb="claim_cb", cb_title_id=K_ITALY))
+        assert env["ok"] is False and ("claim_cb" in sent) is went, (cull, env)
+        assert went or "this toolkit" in env["blocked"]["summary"], env
     assert R.cb_precheck(_strict(_strict_row("claim_cb", False, "claim_not_pressed")),
                          "claim_cb") == {"passed": False, "reason": "claim_not_pressed"}
     assert R.cb_precheck(_strict(), "claim_cb") == {"passed": None, "reason": "cb_not_in_precheck"}

@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -22,6 +23,7 @@ from pathlib import Path
 import pytest
 
 import declare_gates as DG
+import game_facts
 import redesign as R
 import threats as TH
 import tools as T
@@ -81,6 +83,9 @@ class PricedGw(Gw):
             marks = ["READ"]
             for j, cb in enumerate(str(p.get("cbs")).split(",")):
                 if cb in self.prices:
+                    if self.prices[cb] is None:         # the player's files have another block
+                        marks.append(f"C{j}_UNKNOWN")
+                        continue
                     pr, pi = self.prices[cb]
                     marks += marks_for(f"C{j}P", pr) + marks_for(f"C{j}Q", pi)
             return {"success": True, "guard": "ran", "marks": marks, "token": "SACT_9"}
@@ -90,11 +95,11 @@ class PricedGw(Gw):
 # ── 2. the declaration's price is the game's ──────────────────────────────────────────────────────────────
 
 def _header_rows():
-    src = HEADER.read_text()
+    src = (HEADER.parent / f"cb_prices_{game_facts.FACTS_FOR.replace('.', '_')}.inc").read_text()
     body = src[src.index("inline constexpr CbPrice kCbPrices[] = {"):]
     body = body[:body.index("\n};")]
-    rows = re.findall(r'\{"([a-z0-9_]+)", R"cb\((.*?)\)cb", R"cb\((.*?)\)cb", (true|false)\}', body)
-    return {cb: (p, q, n == "true") for cb, p, q, n in rows}
+    rows = re.findall(r'\{"([a-z0-9_]+)", "([\w.]+)", "([0-9a-f]{64})", (true|false)\}', body)
+    return {cb: (f, h, n == "true") for cb, f, h, n in rows}
 
 
 def _strip(t):
@@ -135,23 +140,35 @@ def _file_cost(cb):
         m = re.search(r"(?m)^" + cb + r"\s*=\s*\{", t)
         if m:
             cost = _child(_block_at(t, m.end() - 1), "cost")
-            return [" ".join((_child(cost, k) or "").split()) for k in ("prestige", "piety")]
+            return f.name, [" ".join((_child(cost, k) or "").split()) for k in ("prestige", "piety")]
     return None
 
 
 def test_2a_every_price_row_is_the_install_files_cost_block():
     need_game()
     rows = _header_rows()
-    assert len(rows) == 14, sorted(rows)
-    bad = {cb: (p, q) for cb, (p, q, _n) in rows.items() if _file_cost(cb) != [p, q]}
+    assert len(rows) == 16, sorted(rows)
+    bad = {cb: f for cb, (f, h, _n) in rows.items() if _file_row(cb) != (f, h)}
     assert not bad, bad
+
+
+def _file_row(cb, change=lambda v: v):
+    f, (p, q) = _file_cost(cb)
+    return f, hashlib.sha256(f"{change(p)}\n{q}".encode()).hexdigest()
+
+
+def test_2a_no_price_block_of_the_game_stands_in_the_bridges_source():
+    """The bridge reads the block from the player's own files; its source holds a name, a file and a fingerprint."""
+    for f in sorted(HEADER.parent.glob("cb_prices_*.inc")):
+        assert not re.search(r"cost_multiplier|scope:|value =", f.read_text()), f.name
 
 
 def test_2a_CONTROL_a_changed_row_is_seen():
     """The comparison is not vacuous: the vassalization row with 100 a county in place of 125 differs."""
     need_game()
-    p, q, _n = _header_rows()["vassalization_cb"]
-    assert "value = 125" in p and _file_cost("vassalization_cb") != [p.replace("value = 125", "value = 100"), q]
+    f, h, _n = _header_rows()["vassalization_cb"]
+    assert "value = 125" in _file_cost("vassalization_cb")[1][0]
+    assert _file_row("vassalization_cb", lambda v: v.replace("value = 125", "value = 100")) != (f, h)
 
 
 def test_2b_the_server_prices_the_set_the_bridge_prices():
@@ -206,6 +223,21 @@ def test_2e_CONTROL_a_bridge_that_gives_no_price_keeps_the_estimate_and_says_so(
     env = run(R.cbs_impl(gw, target_id=FOE, character_id=ME))
     (o,) = env["result"]["valid_options"]
     assert o["cost_prestige"] == 50 and "blocked_now" not in env["result"]
+
+
+@pytest.mark.parametrize("cb", ["vassalization_cb", "claim_cb"])
+def test_2e_a_price_the_bridge_does_not_know_is_said_so_and_no_other_figure_stands_in(cb):
+    """Neither the bridge's estimate nor the formula of the build this server was made for."""
+    opt = {"cb": cb, "valid": True, "cb_title_id": 7, "scope": "county", "cost_prestige": 50, "cost_piety": 0}
+    prices = run(R.cb_game_prices(_cbs_gw(50.07, {cb: None}), ME, FOE, [opt]))
+    (got,) = prices.values()
+    assert got["unknown"] is True and got["prestige"] is None and got["piety"] is None, got
+    cost = DG.cost_of(opt, title_key="c_ossory", facts=DG.facts_for(opt, {}, None, prices))
+    assert cost["prestige"] is None and cost["piety"] is None and "not known" in cost["unread"], cost
+    if cb == "vassalization_cb":
+        env = run(R.cbs_impl(_cbs_gw(50.07, {cb: None}), target_id=FOE, character_id=ME))
+        (o,) = env["result"]["valid_options"]
+        assert o["cost_prestige"] is None and "not known" in o["cost_source"], o
 
 
 def test_2f_the_declarations_price_shown_is_the_charge():
@@ -316,22 +348,21 @@ def test_1b_plan_war_compares_a_target_with_what_your_open_war_leaves():
     wars = [{"war_id": 7, "name": "the first war", "attacker_id": PW.CHARLES, "defender_id": FOE,
              "attackers": [PW.CHARLES], "defenders": [FOE], "is_attacker": True}]
     env = run(R.plan_war_impl(PW._gw() if False else _plan_gw(wars), character_id=PW.CHARLES, goal_scoped=False,
-                              ally_free_only=False, exclude_straddling=False))
+                              ally_free_only=False))
     res = env["result"]
     (row,) = res["targets"]
     assert row["strength"]["committed"] == 1500 and row["strength"]["mine_left"] == 500, row["strength"]
     assert row["strength"]["ratio"] == 2.0 and row["strength"]["ratio_left"] == 0.5
-    assert row["score"] == 0.5, "ranked from what is left"
     assert "you already lead 1 offensive war(s)" in res["offensive_war_open"]
     assert res["committed_strength"]["left"] == 500
 
 
 def test_1b_CONTROL_at_peace_plan_war_is_unchanged():
     env = run(R.plan_war_impl(_plan_gw([]), character_id=PW.CHARLES, goal_scoped=False,
-                              ally_free_only=False, exclude_straddling=False))
+                              ally_free_only=False))
     res = env["result"]
     (row,) = res["targets"]
-    assert "committed" not in row["strength"] and row["score"] == 2.0
+    assert "committed" not in row["strength"] and row["strength"]["ratio"] == 2.0
     assert "offensive_war_open" not in res and "committed_strength" not in res
 
 
@@ -344,8 +375,7 @@ def test_1c_cbs_and_declare_war_say_it_plainly():
     gw.replies["query_cb_validity_strict"] = {"results": [{"cb_name": "vassalization_cb", "target_mode": "none",
                                                            "outer_status": "pass", "inner_status": "pass",
                                                            "declarable": True}]}
-    env = run(R.declare_war_impl(gw, character_id=ME, target_id=FOE, cb="vassalization_cb",
-                                 confirm_straddle=True))
+    env = run(R.declare_war_impl(gw, character_id=ME, target_id=FOE, cb="vassalization_cb"))
     w = [x for x in env.get("warnings") or [] if x.get("code") == "offensive_war_open"]
     assert w and "700 is committed" in w[0]["detail"], env.get("warnings")
 
@@ -376,9 +406,9 @@ def test_4b_the_listing_prices_a_tribal_ruler_in_prestige():
                      "affordable": False, "upkeep_per_stack": 1.0, "fielded_regiments": 0}]}
     gw = Gw({"query_maa_types": mt})
     env = run(R.do_impl(gw, action_class="men_at_arms", character_id=ME))
-    (row,) = env["result"]["unavailable"]
+    (row,) = env["result"]["unchecked"]           # a price before his own modifiers refuses nothing: the recruit asks the game
     assert row["label"] == "bowmen (recruit 110.0 prestige before modifiers)" and row["currency"] == "prestige"
-    assert row["blocked"]["gate"] == "insufficient_prestige" and row["blocked"]["measured"]["have"] == 100.0
+    assert row["blocked"] is None and "you hold 100.0 prestige, less than the listed price" in row["not_checked"]
     (w,) = [w for w in env["warnings"] if w["code"] == "maa_price_in_prestige"]
     assert "before your own cost modifiers" in w["detail"]
 
@@ -391,11 +421,12 @@ def test_4b_a_refused_purchase_names_its_price():
 
 
 def test_4b_CONTROL_a_bridge_that_sends_no_currency_says_gold_and_says_so():
-    mt = {"actor_id": ME, "gold": 30.0, "types": [{"maa_type": "bowmen", "recruit_cost": 55.0,
+    mt = {"actor_id": ME, "gold": 30.0, "government": "feudal_government", "regiment_refs": {"personal": 1, "title": 0},
+          "types": [{"maa_type": "bowmen", "recruit_cost": 55.0,
                                                    "affordable": False, "upkeep_per_stack": 1.0}]}
     env = run(R.do_impl(Gw({"query_maa_types": mt}), action_class="men_at_arms", character_id=ME))
-    (row,) = env["result"]["unavailable"]
-    assert row["label"] == "bowmen (recruit 55.0 gold before modifiers)" and row["blocked"]["gate"] == "insufficient_gold"
+    (row,) = env["result"]["unchecked"]
+    assert row["label"] == "bowmen (recruit 55.0 gold before modifiers)" and "you hold 30.0 gold" in row["not_checked"]
     assert any(w["code"] == "maa_currency_not_sent" for w in env["warnings"])
 
 
@@ -462,7 +493,7 @@ def test_5a_every_verb_a_hint_names_exists():
 
 def test_5a_CONTROL_the_census_sees_the_raid_hint_and_the_vocabulary():
     v = _vocab()
-    assert "appoint" in v["intent"] and "county" in v["domain"] and "raid" not in v["intent"]
+    assert "build" in v["intent"] and "appoint" not in v["intent"] and "county" in v["domain"] and "raid" not in v["intent"]
     line = '"needs_prestige — raid (act type=raid) or win battles to fund"'
     assert re.search(r"\bact type=", line) and CALL.search("act(type='appoint', position_id=1)")
     assert CALL.search("query(domain='county_details')").group(3) not in v["domain"]

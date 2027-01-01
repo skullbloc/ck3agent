@@ -36,23 +36,24 @@ TITLE_REF = ("A title argument (title_id, cb_title_id, target_title_id, location
 
 OBSERVE = (
     "Your situation, first every cycle. brief: de_jure (your held titles' de-jure county counts; "
-    "next_title: the title above them and every requirement to create it), standing (gold, debt, stress, strongest faction %, succession ETA, "
-    "at_war), wars (each war, your side, war_score when the game has computed it), money, military "
-    "(strength, levies, men-at-arms), liege, council (seat, holder, task), succession (the verdict "
-    "succession_plan gives), posture (the personality genome), news (what changed since your last "
+    "next_title: the title above and every requirement to create it), standing (gold, debt, stress, strongest faction %, "
+    "at_war), wars (each war, your side, war_score once computed), money, military "
+    "(strength, levies, men-at-arms), liege, council (seat, holder, task), succession (verdict; "
+    "partition: who gets which title), posture (personality genome), news (what changed since your last "
     "observe: claims, wars started and ended, schemes ended, titles gained and lost, ruler, liege, "
     "heir and council changes, fabrication, wars at we_win, purse moves (what priced them), "
     "idle (what nothing uses), each with a `next` call; offers are incoming_proposals when served), "
-    "since (records naming your realm; withheld counts the rest) and goal. Any other value is refused. "
+    "since (records naming your realm; the rest is neither listed nor counted) and goal. Any other value is refused. "
     f"Which tool: query, one raw read per domain (up to {QUERY_BATCH_MAX}); inspect, a typed or "
     "composed subject; discover, whether one action would pass; do, ready calls and acts; plan_war, "
-    "cbs, declare_war for wars; succession_plan; set_phase a posture, steer single axes; session. "
+    "cbs, declare_war for wars; succession_plan; steer and set_phase the personality axes; session. "
     + ENVELOPE + " " + UNITS)
 
 QUERY = (
     "One bridge read per domain, its reply under result (domains=[...]: up to "
     f"{QUERY_BATCH_MAX}, each under its own key; one that failed is an errors[] row, ok false). "
-    "inspect: composed subjects; observe: the cycle's view. Each argument applies to the "
+    "inspect: composed subjects; observe: the cycle's view. Reads of another ruler are limited to a list: his "
+    "AI weights, stress, factions, council are not on it, his health is given in words only. Each argument applies to the "
     "domains it names. characters: the character browser (filter, sort, court_of, "
     f"female; default {T.CHARACTERS_DEFAULT_ROWS} rows); marriage_candidates: landed unmarried "
     f"rulers in range (default {T.MARRIAGE_DEFAULT_ROWS}), rows paired with you or your child; "
@@ -73,11 +74,15 @@ INSPECT = (
     "control); the realms present; and the counties the title's creation needs. map: one line per "
     "county of a kingdom (title_key; default your primary title's) and its border, layers chosen "
     "(holders, casus belli, your wars' sieges and armies, strength, neighbours); ? = not read. heir_plan: each "
-    "child and heir with the levers that exist for them. guardian_candidates: guardians for a child. "
-    "threats: who can declare war on you now and with what (the game's check, rulers near you as "
-    "attacker) and the vassalization rule. "
-    "war_stance: each war's side, stance, occupation and a stall verdict. war_score: your wars, or "
-    "war_id's. factions: as liege, each faction with its threat and the levers against its leader. "
+    "child and heir with the levers that exist for them. guardian_candidates: skills and traits "
+    "of possible guardians, to read only: no call names one. "
+    "threats: rulers near you: strength, claims on your titles, at war with you, a higher rank than yours. "
+    "truces: your ruler's active truces both ways (who, his realm, who is barred, until, days left). "
+    "health: health in words and health traits (your ruler's only), the learning_medicine_focus "
+    "lifestyle as a do call, the court physician (not hireable here), and stress, its level and the "
+    "stress-relief decisions the game shows you as do calls. "
+    "war_stance: each war's side, stance and occupation. war_score: your wars, or "
+    "war_id's. factions: as liege, each faction and the levers against its leader. "
     f"pending: the writes still queued and the outcomes of the last {R.PENDING_RING_SIZE} drained "
     f"(a {R.PENDING_RING_SIZE + 1}th drops the oldest); max_results lists the newest (default "
     f"{R.INSPECT_MAX_RESULTS_DEFAULT}, at most {R.PENDING_LIST_MAX}). marriage: the same "
@@ -93,12 +98,21 @@ DISCOVER = (
     "war_validity: casus belli checks; war_targets: candidates judged by cbs's read; "
     "construction_check (building, location_id, slot): the build button's verdict; imprisonment: "
     "the grounds against target_id; targets (action, title_id for claim): the valid targets for one "
-    "action; decision_why_blocked (decision_type): per-clause pass or fail; scheme_types; "
+    "action; decision_why_blocked (decision_type): the game's answer on one; scheme_types; "
     "scheme_targets (scheme, target_id or candidates, max_results default "
-    f"{R.SCHEME_TARGETS_DEFAULT}): whom a scheme can start against, by the game's check (a refused row lists the game's reasons, "
+    f"{R.SCHEME_TARGETS_DEFAULT}): whom it can start against, by the scheme's check and its button's (not befriend, seduce, courting; a refused row has reasons, "
     "each {check, summary}). Lists with "
     "ready calls (mercenaries, fabricate-claim targets, factions) are do(action_class=...). "
     "actor_id or character_id is the actor (0 = yours). " + TITLE_REF)
+
+
+def discover_schemes(names: tuple) -> str:
+    """Appended to DISCOVER while a switch opens one of the three (reopened.schemes()); "" with none."""
+    return "" if not names else (
+        f" Open from the character's menu, whatever a guide says: {', '.join(names)}: acceptance (interaction_type, target_id) checks "
+        "one and its before_you_start tells what the window shows a player (difficulty in the game's word, its reasons, how long it takes, "
+        "secret or not, the running scheme it ends, its price); do(intent='interact') starts it. scheme_targets and do(intent='scheme') do not.")
+
 
 #: Appended to DISCOVER while the shared notes are on (notes.py).
 DISCOVER_NOTES = " notes (topic): game rules and tool use, by topic; no topic: the index."
@@ -117,15 +131,15 @@ DO = (
     "days). inspect(subject='pending') reads a pending write; "
     "do(intent='cancel_pending', args={'request_id': <intent_id>}) withdraws one not yet run. "
     "Peace: make_peace offers white_peace, surrender (you lose, always taken) or enforce_demands "
-    "(you win); end_war ends a war you lead against enemy_id with the casus belli's outcome "
-    "(we_win, white_peace, we_yield = you lose); check=true reads the open terms and prices each "
+    "(you win); end_war sends the same for a war you lead against enemy_id "
+    "(we_win at war score 100, we_yield = you lose); check=true reads the open terms and prices each "
     "(gold, prestige, truce). "
     # The sentence the build's switches make true (army_orders.py; off by default,
     # where it reads as before, byte for byte)
     + _army.do_sentence() +
-    "appoint only swaps two seated councillors. "
-    "event_rule: a standing answer to your ruler's event (decline = the other of two options; news "
-    "events_answered). gold_reserve: reserved gold, not a stop on AI buying (ai_veto is). "
+    "event_rule: a standing answer to your ruler's events. Before an event has come, and for a family "
+    "(event=\"<family>.*\", claim_letter, stress_events): decline = take no option that takes gold; pay_up_to = pay at most amount and leave "
+    "keep in the purse. Once it came (news events_answered): also option, and pay_if, by the options shown. gold_reserve: reserved gold, not a stop on AI buying (ai_veto is). "
     "ai_veto: stops your ruler's AI acts (news ai_vetoed). "
     "A refused write is re-sent after a day or a write of yours. "
     + TITLE_REF)
@@ -135,14 +149,15 @@ DO_ARGS = ("Intent-specific keys; values after = are the closed set the code tak
            "fix.rejected_fields. ")
 
 PLAN_WAR = (
-    "Your best next wars, ranked: targets already declarable, ally-free and goal-advancing, each "
+    "Wars you could declare: ready rows first, then the most counties gained, then the fewest soldiers against you; each "
     "with declare_args for declare_war as is. Each row's casus belli passed the game's "
     "own check when read (precheck says when and what it does not cover); strength (yours and the "
-    "target's, with allies, and their ratio), score (de-jure counties gained times that ratio), "
+    "target's, with allies, and their ratio), his_allies (ally_free true only when he has none, null "
+    "when unread), dejure_gain (de jure counties a win gives), "
     "truce and affordability (the casus belli's base cost; the game prices it per target). Rows that "
     "fail are in excluded with their gate. A claim casus belli is offered on your own claim or on a "
-    "courtier's pressed claim (claim_pressed). Empty: empty_reason names the commonest gate, and fix "
-    "the argument that would admit those rows. goal_scoped false adds every duchy bordering your "
+    "courtier's pressed claim (claim_pressed). Empty: empty_reason names the commonest gate, or fix "
+    "the argument that lists what was left out. goal_scoped false adds every duchy bordering your "
     "realm; toward (a title key) puts that title's duchies first. A refused declaration returns "
     "after a day or a write of yours.")
 
@@ -152,8 +167,7 @@ DECLARE_WAR = (
     "rejected with the gate (debt, the claim war's price for this target and a truce are checked "
     "before sending, raised armies read; the game's own refusal names its failed condition), "
     "pending when it is not "
-    "listed yet (read inspect(subject='wars') before declaring again). A war that would run across "
-    f"your succession (you are {R.STRADDLE_AGE} or older) needs confirm_straddle=true.")
+    "listed yet (read inspect(subject='wars') before declaring again).")
 
 CBS = (
     "Every casus belli against one target (target_id, required), by the game's check: "
@@ -163,26 +177,25 @@ CBS = (
     "(invalid_by_gate), whole with include_invalid.")
 
 SUCCESSION_PLAN = (
-    "Will your realm pass to your heir intact? outcome intact, splits (breaker: the heir who takes "
-    "titles away) or undetermined (undetermined_reason); partition_forecast: who takes land (your "
-    "eligible children) and whose share leaves the realm; the per-title map; death_estimate from "
-    "health; levers with do calls: take_out_of_split (a son's vows or disinheritance, priced, the "
-    "forecast after), designate_heir, disinherit, grant_title, revoke, title_law, marriage. "
-    "observe's succession block is the same verdict.")
+    "Will your realm pass to your heir intact? outcome intact, splits (breaker: the heir taking "
+    "titles) or undetermined (undetermined_reason); partition_verdict (page one): what each "
+    "younger heir gets, his fate, open titles; partition_forecast: detail; the per-title map; ruler_health (health, age, health traits); levers (do calls): take_out_of_split (a "
+    "son's vows or disinheritance, priced), designate_heir, disinherit, grant_title, "
+    "revoke, title_law, marriage. observe shows it in short.")
 
 SET_PHASE = (
-    "Write a named posture: every personality axis of the phase's genome (the phase description "
-    "gives each phase's leading values), plus the native AI's tick re-enabled. phase null reads the "
-    "genome and names the phase it matches (null when none). result.lock_state is the bridge's word "
-    "on the write (live: held against the AI's rewrites). Nothing re-applies it after a succession. "
-    "Use steer for single axes.")
+    "Write personality axes of your own choice that your heir inherits (steer's axes he does not), plus the "
+    "native AI's tick re-enabled: overrides={axis: value}, the axes and values steer takes. There are no named "
+    "postures and no default values. No arguments: read the axes. result.lock_state is the bridge's word "
+    "on the write (live: held against the AI's rewrites).")
 
 STEER = (
     f"Read (no arguments) or write the {len(_pa.AXES)} personality axes that steer what the game's "
-    f"AI chooses for this ruler: {', '.join(_pa.AXES)}, integers {_pa.AXIS_MIN} to {_pa.AXIS_MAX}. "
+    f"AI chooses for this ruler: {', '.join(_pa.AXES)}, integers {_pa.AXIS_MIN} to {_pa.AXIS_MAX} (greed at most {_pa.GREED_MAX}, and held there or lower by any write). "
     "The axes you pass are written and held; the rest keep their values. Any other key or value is "
     "refused and nothing is written. A write answers applied with result.readback, rejected or "
-    "pending. set_phase writes a whole named posture.")
+    "pending. Your heir does not inherit them (set_phase's he does). Your own rulers only: another character's "
+    "axes are not read.")
 
 PASS_TURN = "Choose not to act this cycle; the reason goes to the decision log."
 #: Under an environment's clock, pass_turn does not end the turn.
@@ -190,12 +203,20 @@ PASS_TURN_CLOCKLESS = PASS_TURN + " It does not end your turn."
 
 SESSION_CORE = (
     "Identity and liveness. whoami: the ruler you control (control can drift: confirm it is alive and "
-    "landed); with none bound, ok=false with gate no_ruler_bound. control switches to another ruler after a succession (character_id required); add claims "
-    "one more (the first stays primary: a call without character_id acts as it; with several, pass "
-    "character_id on every call); release frees one. A character reserved for another seat is "
+    "landed); with none bound, ok=false with gate no_ruler_bound. control (character_id required) binds "
+    "only your ruler or, after his death, the holder of his primary title; add is refused. Only a "
+    "server started with CK3_CAMPAIGN_MULTI_REALM=1 may control any ruler "
+    "and add more (the first stays primary; pass character_id on every call); release frees one. A character reserved for another seat is "
     "refused (reserved_for_another_seat). health: the bridge's liveness ('hung' = stop calling). "
     "experimental_flags lists the off-by-default engine flags; set_experimental (flag, enabled "
     "required) arms or disarms one.")
+
+#: The same where the run closes the toolkit's own switches to its seat (redesign.switches_closed)
+SESSION_CORE_CLOSED = (
+    "Identity and liveness. whoami: the ruler you control (control can drift: confirm it is alive and "
+    "landed); with none bound, ok=false with gate no_ruler_bound. control (character_id required) binds "
+    "only your ruler or, after his death, the holder of his primary title. "
+    "health: the bridge's liveness ('hung' = stop calling).")
 
 SESSION_CLOCK = (
     " The clock: only this tool changes it; every other tool works paused or running. speed "
@@ -211,14 +232,5 @@ SESSION_CLOCKLESS = (
     "(pause, unpause, speed and wait are not served: clock_owned_by_env).")
 
 
-def session_text(clockless: bool) -> str:
-    return SESSION_CORE + (SESSION_CLOCKLESS if clockless else SESSION_CLOCK)
-
-
-def phase_meanings() -> str:
-    """Each phase with its three highest-valued axes, read from PHASE_GENOME."""
-    out = []
-    for name, g in R.PHASE_GENOME.items():
-        top = sorted(g.items(), key=lambda kv: -kv[1])[:3]
-        out.append(f"{name} ({', '.join(f'{k} {v}' for k, v in top)})")
-    return "The posture, or null to read: " + "; ".join(out) + "."
+def session_text(clockless: bool, closed: bool = False) -> str:
+    return (SESSION_CORE_CLOSED if closed else SESSION_CORE) + (SESSION_CLOCKLESS if clockless else SESSION_CLOCK)

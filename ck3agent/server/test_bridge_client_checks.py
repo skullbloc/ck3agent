@@ -25,6 +25,8 @@ except ImportError:                                   # bare: cwd is ck3agent/se
     import bridge_client as bc                        # type: ignore
     import instance as inst                           # type: ignore
 
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the checks of the Unix socket")
+
 PATH = "/nonexistent/ck3-test/agent.sock"
 
 

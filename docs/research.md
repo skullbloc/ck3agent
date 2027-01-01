@@ -25,7 +25,7 @@ differ only in the model, and what is recorded.
 
 **Several rulers in one session.** One run can steer several rulers under one
 clock: `CK3_AGENT_CHARACTER_ID=<id1>,<id2>` pre-binds both, the goal gives
-each its posture, and every read and write names its ruler with
+each its personality axes, and every read and write names its ruler with
 `character_id`. The action log stamps each write with its arguments, so the
 `set_phase` per ruler is on record; the manifest's `rulers` lists the rulers
 at start and at stop. Where a study needs several rulers' state over time,
@@ -69,26 +69,17 @@ Speed is not pinned in the public path.
 
 The manifest does not record speed. Put `session(action="speed", speed=N)` in the run prompt's first cycle and cite N; the `set_speed` lines in `action_log.jsonl` are the evidence. Ignore the bridge log's "resting game speed" line: that value applies only in `pipeline` mode. A slow model at high speed misses events between cycles.
 
-## `set_phase` presets
+## `set_phase`
 
-`set_phase(phase)` writes these 9 personality axes, -100 to 100, for the
-controlled ruler; `overrides={axis: int}` replaces single axes. A test in this
-repository fails if this table drifts from the code.
-
-| Phase | honor | greed | ration. | energy | bold. | zeal | venge. | compas. | social. |
-|-------|------:|------:|--------:|-------:|------:|-----:|-------:|--------:|--------:|
-| `expansion` | 20 | -20 | 50 | 90 | 85 | 40 | 30 | -10 | 30 |
-| `rebuild` | 40 | 0 | 70 | 55 | 45 | 30 | 10 | 30 | 50 |
-| `succession_trough` | 40 | 0 | 80 | 55 | 40 | 30 | 10 | 20 | 40 |
-| `stalled_siege` | 10 | -20 | 40 | 100 | 95 | 50 | 40 | -20 | 20 |
-| `fragile_minority` | 50 | 0 | 80 | 50 | 30 | 30 | 10 | 40 | 50 |
-| `consolidate` | 40 | -10 | 70 | 60 | 35 | 40 | 20 | 30 | 50 |
+`set_phase(overrides={axis: int})` writes the personality axes you name, -100
+to 100, for the controlled ruler, and his heir inherits them. There are no
+presets: a call that names a phase is refused and nothing is written.
 
 Every call also writes, for the ruler:
 
 - `set_character_ai`: re-enables the ruler's native AI tick.
 
-No phase arms the off-goal war veto (AI-picked wars vetoed, `declare_war`
+It does not arm the off-goal war veto (AI-picked wars vetoed, `declare_war`
 wars not): it is an experimental hook with no live validation, armed only by
 `session(action="set_experimental", flag="off_goal_veto", enabled=true)`.
 It is one process-wide flag for every controlled character of every session;
@@ -126,7 +117,7 @@ was made; the call row's `result.success` is the queueing receipt's and is
 `false` for every queued write.
 
 Logged as `management`: `pause_game`, `unpause_game`, `set_pause`, `set_speed`,
-`set_character_ai`, `set_offgoal_veto`,
+`quit_game`, `set_character_ai`, `set_offgoal_veto`,
 `set_faction_demand_response`, `set_event_rule`, `set_ai_veto`.
 Not logged: reads, and `set_controlled_character`, `release_character`,
 `set_cb_selector_override`, `set_war_stance_record_walk`, `toggle_all_ai`, `toggle_ai_subsystem`,
@@ -137,10 +128,19 @@ Not logged: reads, and `set_controlled_character`, `release_character`,
 The bridge log also prints lines from the experiment machinery (`clock-start
 gate`, `Q5`, `X=UNARMED`); they are inert outside an episode and can be ignored.
 
-**Handshake ack.** It carries `bridge_version`, `instance_layout` and
-`effective_config`: the value of each `CK3_*` and `BRIDGE_*` variable below,
-`""` when unset, except `CK3MAP_BIN` and `CK3_BRIDGE_BOOT_LOG`. Tokens are
-reported as `<set>`.
+**Leaving the game.** `quit_game` (no parameters) is the pause menu's own Exit
+to Desktop, main menu included. With a game loaded it pauses the game, as
+opening the menu does, and the game writes its exit save first. The reply comes before the message goes out, and
+the connection closes when the process ends. It is for the program that
+started the game: no tool of the MCP server sends it. The handshake's
+`can_quit_game` says whether the library has it; a library for CK3 1.18.3.1
+refuses it.
+
+**Handshake ack.** It carries `bridge_version`, `instance_layout`,
+`can_quit_game` and `effective_config`: the value of each `CK3_*` and
+`BRIDGE_*` variable below,
+`""` when unset, except `CK3MAP_BIN` and `CK3_BRIDGE_BOOT_LOG`. The four
+`CK3_BRIDGE_PLAYED_*` are named only while set. Tokens are reported as `<set>`.
 
 **Run files** from `ck3agent run`: prompt, stream-json transcript, manifest
 with model, session id, versions, usage, cost, and start and end date. See
@@ -210,6 +210,11 @@ reads from the environment of each program the launcher execs, to stay preloaded
 | `CK3_BRIDGE_UNLOCK_PERK` | diagnostic | `0` makes `unlock_perk` refuse `unlock_perk_disabled` before any engine call; unset, the ruler can spend his own lifestyle point on a perk through the game's own check (a focus, a point in that lifestyle, the perk's prerequisites) |
 | `CK3_BRIDGE_ARMY_ORDERS` | research | `1` enables the army orders `army_disband`, `army_move` and `army_raid` (run against a live 1066 game: reads, moves and the disband check proven, a disband applied at war; a disband at peace not yet seen; `army_raid` not yet run live); unset or any other value, all three refuse `army_orders_off` before touching the game. The toolkit lists its `army` intent only when it is `1` in the server's environment too |
 | `CK3_BRIDGE_ARMY_HOLD` | research | `1` installs the hook that drops the game's AI move orders for an army the seat holds (`army_hold`; run against a live 1066 game, holds of 60 days and more proven; a held army in battle or retreat not yet seen); unset or any other value, the hook is not installed and `army_hold` refuses `army_hold_off` |
+| `CK3_BRIDGE_PLAYED_BEFRIEND` | research | off by default; opens the befriend scheme (`befriend_interaction`) to the ruler you play, with the chance its window shows and your running schemes one of which it may end (on 1.21.2 the length, and which one ends, are not read). Started in 1.21.2 games on Linux and Windows, not yet played to its end. Exactly `1` opens it, and only when it is `1` in the server's environment too; unset or any other value, it stays closed |
+| `CK3_BRIDGE_PLAYED_COURT` | research | off by default; opens the court scheme (`court_interaction`) the same way. Started in a 1.21.2 game on Windows, not yet played to its end. Exactly `1` opens it, and only when it is `1` in the server's environment too; unset or any other value, it stays closed |
+| `CK3_BRIDGE_PLAYED_SEDUCE` | research | off by default; opens the seduce scheme (`seduce_interaction`) the same way, and has two places of the game's own script answered for your ruler as for a player's; where they are not found, seducing refuses. Not yet tried in a game. Exactly `1` opens it, and only when it is `1` in the server's environment too; unset or any other value, it stays closed |
+| `CK3_BRIDGE_PLAYED_ACTS` | research | off by default; opens the other acts whose rules treat a ruler the game's AI runs unlike a player's: the interactions, decisions, wars, laws, orders and answers to events this toolkit can have the game judge as for a player, and the council task `task_find_secrets` on a named ruler's court. For that task two places of the game's own script answer for your ruler as for a player's for as long as the game runs, so the game's AI may also choose it for him on a player's terms. Not yet tried in a game. Exactly `1` opens it, and only when it is `1` in the server's environment too; unset or any other value, it stays closed |
+| `CK3_BRIDGE_DEMO` | research | `1` is a game a human plays against Claude minds (a separate product, not in this repository): the `demo_*` script templates are reachable, the no-client fallback that releases the game's own event pause is off, and the UI-input verbs (`inject_mouse_click`, `select_observe_default`, `enter_observe_mode`) refuse `demo_mode_human_player`; unset or any other value, the `demo_*` templates refuse `demo_mode_off` and nothing else changes |
 | `CK3_BRIDGE_STRICT` | diagnostic | `1` turns caught faults into crashes |
 | `CK3_BRIDGE_BOOT_LOG` | diagnostic | `1` writes a boot log, in every build: to `<private base>/bridge_boot.log`, or `/tmp/ck3_bridge_boot.log` in the legacy layout. Unset, no boot log |
 | `CK3_AI_WATCH` | diagnostic | `1` logs changes to AI-enabled flags |
@@ -219,14 +224,10 @@ reads from the environment of each program the launcher execs, to stay preloaded
 
 The four `BRIDGE_*` variables are ablations of the war-validity checker.
 
-On Windows (the bridge builds with clang-cl and the MSVC libraries from Linux and is not yet proven on a live
-Windows game) four of these do less, whatever their value: `army_disband`,
-`army_move` and `army_raid` refuse `unsupported_os`, and the `army_hold` hook is
-never installed. With `CK3_BRIDGE_AI_VETO` unset the veto hook is installed as on
-Linux, but `set_ai_veto` refuses the `legacy`, `faction` and `activity` kinds
-`not_on_windows` (their command classes are not mapped there), and a decision veto's
-`gold_cost` rule is not stored (the reply says `gold_cost_not_set: not_on_windows`;
-the named keys are still dropped).
+On Windows `army_disband`, `army_move` and `army_raid` refuse whatever `CK3_BRIDGE_ARMY_ORDERS` says, and the
+`army_hold` hook is never installed. `set_ai_veto` takes every kind there, but a decision veto's `gold_cost` rule is
+not stored (the reply says `gold_cost_not_set: not_on_windows`; the named keys are still dropped).
+
 Variables read by the Python side are in
 [files and paths](reference/files-and-paths.md#environment-variables).
 
@@ -291,10 +292,10 @@ faction is aimed at, `press_demand` by the leader's own faction read on a later
 tick, where the game must now refuse a second press. When the second read
 cannot see the faction, the reply is `write_unconfirmed`, not `applied`. A
 pressed demand is an event the liege answers within days;
-`inspect(subject="factions")` on the liege lists the answer. `do(action_class="factions_to_join")` lists
-what the game allows now, with the reason for what it does not. A faction whose AI leader may
-press its demand now reads `ultimatum: "ai_may_press"`, with his chance at each
-monthly faction tick, and its `threat_level` is `critical`; the game keeps no
+`inspect(subject="factions")` lists the answer in the liege's own session (of another ruler it is refused). `do(action_class="factions_to_join")` lists
+what the game allows now, with the reason for what it does not. A faction whose discontent and power
+let its leader press its demand now reads `ultimatum: "ai_may_press"` (whether he means to
+is not shown); the game keeps no
 countdown to a due date. A liege sets
 its standing answer to a faction's ultimatum with `do(intent="faction",
 args={"action": "respond_demand", "response": "accept" | "refuse" | "ai"})`;
@@ -305,7 +306,7 @@ given.
 ## Limits
 
 - Headless or batch runs on a server are unsupported in this release. The
-  game needs a display and a Steam session.
+  game needs a display.
 - The bridge sees game state, not the RNG. Runs from one save diverge; use
   many saves rather than reruns of one.
 - `claude -p` records tool calls and text, not hidden reasoning.
@@ -320,7 +321,7 @@ token usage and cost with your results; the run manifest has them.
 ## Citing
 
 Cite the exact version from `ck3agent version` through
-[CITATION.cff](../CITATION.cff). Report the game build, the save, the speed
+[CITATION.cff](https://github.com/skullbloc/ck3agent/blob/main/CITATION.cff). Report the game build, the save, the speed
 and the model.
 
 ## Check it worked

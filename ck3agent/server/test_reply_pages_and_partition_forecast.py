@@ -28,6 +28,8 @@ import redesign as R  # noqa: E402
 import reply_fit as F  # noqa: E402
 import seat_events as SE  # noqa: E402
 from test_ireland_walk_replies import Gw  # noqa: E402
+from test_partition_forecast import library  # noqa: E402
+from test_event_rule_attacker import sets, told, with_table  # noqa: E402
 
 FILES = SE.game_dir() is not None
 need_files = pytest.mark.skipif(not FILES, reason="the game's files are not on this host")
@@ -184,10 +186,17 @@ def _munster_gw(age=47, health=4.02, ulster_held=3, laws=("confederate_partition
         if p.get("title_key") == "d_ulster":
             return {"de_jure_children": [{"key": k, "tier": 2} for k in ("c_ulster", "c_oriel", "c_ailech")]}
         return {}
-    sim = {"primary_title_id": 518, "heirs": [
-        {"character_id": BRIAN, "titles": [{"title_id": 518, "tier": 3, "key": "d_munster"},
-                                           {"title_id": 519, "tier": 2, "key": "c_thomond"},
-                                           {"title_id": 531, "tier": 2, "key": "c_desmond"}]}]}
+    split = {"primary_title_id": 518, "heirs": [
+        {"character_id": BRIAN, "name": "Brian", "titles": [{"title_id": 518, "tier": 3, "key": "d_munster"},
+                                                            {"title_id": 519, "tier": 2, "key": "c_thomond"},
+                                                            {"title_id": 531, "tier": 2, "key": "c_desmond"}]}]}
+    ulster = {"title_id": 473, "key": "d_ulster", "tier": 3, "counties_held": ulster_held, "counties_total": 3}
+    if ulster_held == 3:          # the law creates it for the younger son
+        sim = library(dict(split, heirs=split["heirs"] + [{"character_id": DONNCHAD, "name": "Donnchad", "titles": []}]),
+                      created={DONNCHAD: [ulster]})
+    else:                         # it may, by his legitimacy
+        sim = library(split, sharers=[BRIAN, DONNCHAD],
+                      may_be_created=[dict(ulster, why="hangs_on_his_legitimacy")] if ulster_held else ())
     return Gw({"query_character": lambda p: people.get(p.get("character_id"), {}),
                "query_realm_laws": {"active_laws": [{"name": n} for n in laws]},
                "query_succession_simulation": sim,
@@ -207,12 +216,12 @@ def _goal_row():
                                                      "k_ireland before your death to pay 325.0"}}}
 
 
-def test_1_the_goal_row_names_the_chain_duchy_the_law_creates_for_a_son_who_leaves():
+def test_1_the_goal_row_names_the_chain_duchy_the_law_creates_and_who_leaves_with_it():
     ad = run(R.goal_death_forecast(_munster_gw(), MURCHAD, _goal_row()))
     (leave,) = ad["leaves_realm"]
-    assert leave == {"to": DONNCHAD, "name": "Donnchad", "takes": "d_ulster", "created_by_the_law": True,
+    assert leave == {"to": DONNCHAD, "name": "Donnchad", "takes": "d_ulster",
                      "counties": {"in_your_realm": 3, "of": 3}, "county_keys": ["c_ulster", "c_oriel", "c_ailech"]}
-    assert ad["price_after"]["price"] == 425.0 and ad["ruler"]["age"] == 47 and ad["ruler"]["act_now"] is False
+    assert ad["price_after"]["price"] == 425.0 and ad["ruler"]["age"] == 47 and "act_now" not in ad["ruler"]
     levers = {x["lever"] for x in ad["levers"]}
     assert {"disinherit", "vows"} <= levers
     dis = next(x for x in ad["levers"] if x["lever"] == "disinherit")
@@ -220,9 +229,14 @@ def test_1_the_goal_row_names_the_chain_duchy_the_law_creates_for_a_son_who_leav
     assert dis["call"]["args"]["args"] == {"interaction": "disinherit_interaction", "target_id": DONNCHAD}
 
 
+def test_1_a_duchy_the_law_may_create_is_named_as_open():
+    ad = run(R.goal_death_forecast(_munster_gw(ulster_held=1), MURCHAD, _goal_row()))
+    assert ad["leaves_realm"] == [{"to": DONNCHAD, "name": "Donnchad", "takes": None, "may_take": ["d_ulster"],
+                                   "fate_unread": True, "heirs": [{"id": DONNCHAD, "name": "Donnchad"}]}]
+
+
 def test_1_nothing_when_no_chain_title_leaves_and_the_price_holds():
-    row = {"title_key": "k_ireland"}
-    assert run(R.goal_death_forecast(_munster_gw(ulster_held=1), MURCHAD, row)) is None
+    assert run(R.goal_death_forecast(_munster_gw(ulster_held=0), MURCHAD, {"title_key": "k_ireland"})) is None
 
 
 def test_1_a_share_outside_the_goal_land_is_not_named_and_an_unread_goal_land_lists_all():
@@ -250,7 +264,7 @@ def test_1_only_the_goal_title_and_never_under_a_peaceful_goal(monkeypatch):
 LINE_28 = ("k_ireland needs 1 more duchy title first: d_ulster waits only for gold (it costs 162.5, you have 48.12). "
            "Then k_ireland waits only for gold (325): 439.38 gold still needed in all (487.5); 99 months at the last "
            "step's net +4.46 gold a month (one-off -10.09 gold left out) (1429 men raised cost 4.29 a month; stood "
-           "down, 51 months at +8.75). At your death the price rises to 425 (your own ducal_conquest_perk discount "
+           "down, 51 months at +8.75). At your death the price can rise to 425 (your own ducal_conquest_perk discount "
            "dies with you).")
 
 
@@ -276,44 +290,32 @@ def test_1_the_goal_rows_reply_over_the_cap_keeps_the_goal_row_whole_and_first()
 
 def _letter_gw(gold, learning):
     """The chaplain's learning, the purse, and an event-rule table that holds what was written (the readback)."""
-    rules: list = []
-
-    def table(_p):
-        return {"success": True, "seats": [{"character_id": MURCHAD, "rules": list(rules)}], "picks": []}
-    gw = Gw({"query_council": {"council": [{"position_key": "councillor_court_chaplain", "holder_id": 9,
-                                              "skills": {"learning": learning}}]},
-               "query_character": {"id": MURCHAD, "gold": gold, "income_breakdown": {"total_monthly": 2.6}},
-               "query_event_rules": table,
-               "query_armies": {"armies": []}})
-    write = gw.write
-
-    async def recording(action, params=None):
-        if action == "set_event_rule":
-            rules[:] = [r for r in rules if r.get("event") != params.get("event")] + [
-                {k: v for k, v in params.items() if k != "character_id"}]
-        return await write(action, params)
-    gw.write = recording
+    gw = with_table(Gw({"query_council": {"council": [{"position_key": "councillor_court_chaplain", "holder_id": 9,
+                                                       "skills": {"learning": learning}}]},
+                        "query_character": {"id": MURCHAD, "gold": gold, "income_breakdown": {"total_monthly": 2.6}},
+                        "query_armies": {"armies": []}}))
+    for e in (L0301, L0302):
+        told(e, me=MURCHAD)
     return gw
 
 
 @need_files
 def test_2_RED_the_recorded_always_pay_rule_is_set_floored_at_the_letters_price():
     """Turn 47 1086.05: event_rule set 0301 answer=option option=0301.a at 221.56 gold (letter 108: learning 4); it paid
-    108 at 38.19 on 1090.11.06. Now it is set as pay_if gold>=108 with the free option as else, on both variants."""
+    108 at 38.19 on 1090.11.06. Now it is set as pay_if gold>=65 (CK3 1.21.2: (40 - learning) x 1.8, in fives) with the free option as else, on both variants."""
     gw = _letter_gw(221.56, 4)
     env = run(SE.do_event_rule(gw, {"op": "set", "event": L0301, "answer": "option",
                                     "option": L0301 + ".a"}, MURCHAD, {"id": MURCHAD}))
     assert env["verdict"] == "applied", env
-    sent = [p for w, p in gw.writes if w == "set_event_rule"]
-    assert sent[0]["answer"] == "pay_if" and sent[0]["amount"] == 108 and sent[0]["else"] == L0301 + ".b"
-    assert sent[1]["event"] == L0302 and sent[1]["answer"] == "pay_if" and sent[1]["amount"] == 108
-    fl = env["result"]["event_check"]["always_pay_floor"]
-    assert fl["set_as"] == f"pay_if gold>=108 else={L0301}.b" and "args.debt=true" in fl["why"]
+    sent = sets(gw.table)
+    assert sent[0]["answer"] == "pay_if" and sent[0]["amount"] == 65 and sent[0]["else"] == L0301 + ".b"
+    assert sent[1]["event"] == L0302 and sent[1]["answer"] == "pay_if" and sent[1]["amount"] == 65
+    assert "args.debt=true" in env["result"]["claim_letter"] and "65" not in str(env["result"])
     # at fire time the bridge declines (38.19 < 108), and the news says why
     row = SE.pick_row({"character_id": MURCHAD, "event": L0301, "rule": f"pay_if gold>=108 option={L0301}.a "
                        f"else={L0301}.b", "covered": False, "gold": 38.19, "applied": L0301 + ".b",
-                       "answered_by": "event_rule_else", "wanted": L0301 + ".a", "why": "else"})
-    assert "did not pay: the gold (38.19) was below the letter's 108" in row["payment_refused"]
+                       "answered_by": "event_rule", "wanted": L0301 + ".b", "why": "applied"})
+    assert "did not pay: it pays when your gold covers the most the letter can ask, and yours (38.19)" in row["payment_refused"]
 
 
 @need_files
@@ -321,9 +323,9 @@ def test_2_debt_true_sets_the_always_pay_rule_as_asked():
     gw = _letter_gw(221.56, 4)
     env = run(SE.do_event_rule(gw, {"op": "set", "event": L0301, "answer": "option", "option": L0301 + ".a",
                                     "debt": True}, MURCHAD, {"id": MURCHAD}))
-    sent = [p for w, p in gw.writes if w == "set_event_rule"]
+    sent = sets(gw.table)
     assert sent[0]["answer"] == "option" and "amount" not in sent[0], sent
-    assert env["result"]["event_check"]["debt"].startswith("set: this rule pays at any gold")
+    assert env["result"]["rules"][0]["answer"] == "option"
     assert SE._FLOORED == {}
 
 
@@ -332,7 +334,7 @@ def test_2_a_decline_rule_is_not_floored_and_clears_the_floor():
     gw = _letter_gw(221.56, 4)
     run(SE.do_event_rule(gw, {"op": "set", "event": L0301, "answer": "option", "option": L0301 + ".a"},
                          MURCHAD, {"id": MURCHAD}))
-    assert SE._FLOORED[(MURCHAD, L0302)] == 108
+    assert SE._FLOORED[(MURCHAD, L0302)] == 65
     run(SE.do_event_rule(gw, {"op": "set", "event": L0301, "answer": "option", "option": L0301 + ".b"},
                          MURCHAD, {"id": MURCHAD}))
     assert SE._FLOORED == {}
@@ -346,10 +348,9 @@ def test_4_RED_decline_on_0302_takes_its_free_option():
     gw = _letter_gw(9.0, 4)
     env = run(SE.do_event_rule(gw, {"op": "set", "event": L0302, "answer": "decline"}, MURCHAD, {"id": MURCHAD}))
     assert env["verdict"] == "applied", env
-    sent = [p for w, p in gw.writes if w == "set_event_rule"]
-    assert sent[0] == {"character_id": MURCHAD, "op": "set", "event": L0302, "answer": "option",
-                       "option": L0301 + ".b"}
-    assert env["result"]["event_check"]["decline_as"]["option"] == L0301 + ".b"
+    sent = sets(gw.table)
+    assert sent[0] == {"event": L0302, "answer": "option", "option": L0301 + ".b"}
+    assert env["result"]["rules"][0] == {"event": L0302, "answer": "decline"}
     assert sent[1]["event"] == L0301 and sent[1]["option"] == L0301 + ".b"
 
 
@@ -418,4 +419,7 @@ def test_1_the_real_forecast_runs_on_a_gateway_that_answers_little():
     import test_mint_price as MP
     env = MP._formable(MP.Gateway(MP.price_reply()))
     rows = env["result"]["available"] + env["result"]["unavailable"]
-    assert rows and "at_death" not in rows[0]          # nothing read leaves the realm, the price does not rise
+    # (a recorded game) a forecast whose reads did not answer is said unread on the goal row, never left out as "nothing
+    # leaves": this gateway answers no split
+    assert rows and "the split at your death was not read" in rows[0]["at_death"]["partition_unread"]
+    assert "leaves_realm" not in rows[0]["at_death"]

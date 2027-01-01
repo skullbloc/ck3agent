@@ -11,7 +11,7 @@ The tools built here (mcp_server.py registers all 13):
   declare_war    — declare ONE war (the only irreversible high-stakes verb)
   succession_plan— passes_intact verdict + the lever that actually works + the per-title
                    partition map (which heir gets which title under which law)
-  set_phase      — assert a named strategic posture (a personality genome + toggles)
+  set_phase      — write personality axes the heir inherits, and re-enable the ruler's AI tick
   do             — one non-war write OR enumerate-what-can-I-do (with handed-back do_call)
   inspect        — deep typed read of ONE subject
   cbs            — the casus belli on one target, judged by the game's own check
@@ -36,9 +36,13 @@ import re
 from typing import Any, Optional
 
 # Reuse the existing resolvers — the redesign tools delegate dispatch to them so the
-# agent<->bridge contract (inv_bridge-map.md) stays single-sourced.
+# agent<->bridge contract stays single-sourced.
+import ai_terms  # Decisions and casus belli whose terms the game eases for a ruler its AI runs
+import reopened as _reopened  # The acts closed to the seat that come back, by switch
+import scheme_window as _scheme_window  # What the window shows before a scheme is started
 import tools as _tools
 import factions as _factions
+import program_text as _ptext  # What the game's program and the bridge write for programmers
 import seat_events as _seat_events  # event_rule, gold_reserve
 import activities as _activities  # host_activity, action_class activities
 import army_orders as _army_orders  # Army (default off)
@@ -49,15 +53,20 @@ import truces as _truces  # The ruler's truces as the game holds them, and what 
 import cb_labels as _cbl  # What a casus belli takes and grants, from the game files
 import partition_forecast as _pf  # who takes land under partition, the levers
 import heir_dynasty as _hd  # Whose dynasty inherits; marriages whose children leave it
-import ruler_death as _rd  # the death estimate from the health read
+import ruler_death as _rd  # his health as his window shows it
 import law_reach as _lr  # The succession laws the game allows now or one step away
+import maa_rules as _maa  # Which regiments a ruler may recruit, and how many
 import diarchy as _diarchy  # The ruler's diarch, what it blocks, how it ends
+import buildings_read as _buildings_read  # what a holding can be given
 import task_goal as _task_goal  # The task's goal kind
+import succession_reads as _sreads  # Inputs where the seat can still act: price in hand, heir vs faction, a demand
+import law_line_reads as _llr  # The succession law and crown authority, the heirs two deep
+import faction_war_read as _fwr  # A faction over its threshold: its backers, strength, opinions and the levers
 #: THE pre-dispatch validator, not a second copy of it: the
 #: legacy `act` tool in mcp_server.py calls this same function, so the two
 #: surfaces cannot disagree about which field a verb requires.
 from action_selector import validate_act_params as _validate_act_params
-from personality_axes import AXES, AXIS_MIN, AXIS_MAX, personality_refusal  # noqa: F401  (steer and set_phase validate with these)
+from personality_axes import AXES, AXIS_MIN, AXIS_MAX, GREED_MAX, personality_refusal  # noqa: F401  (steer and set_phase validate with these)
 
 
 # ===========================================================================
@@ -73,14 +82,13 @@ GATE_TABLE: dict[str, dict[str, Any]] = {
     "insufficient_gold":         {"class": "resource",       "severity": "blocked", "retryable": True},
     "insufficient_prestige":     {"class": "resource",       "severity": "blocked", "retryable": True},
     "insufficient_piety":        {"class": "resource",       "severity": "blocked", "retryable": True},
-    "missing_innovation":        {"class": "resource",       "severity": "invalid", "retryable": False},
+    "missing_innovation":        {"class": "resource",       "severity": "blocked", "retryable": True},
     "missing_prerequisite_law":  {"class": "resource",       "severity": "blocked", "retryable": True},
-    "vassal_cannot_change_realm_law": {"class": "resource",  "severity": "invalid", "retryable": False},
+    "vassal_cannot_change_realm_law": {"class": "resource",  "severity": "blocked", "retryable": True},
     "cooldown_active":           {"class": "timing",         "severity": "transient", "retryable": True},
     "claim_not_pressed":         {"class": "target_state",   "severity": "blocked", "retryable": True},
     # do(intent='end_war') named terms the game's guard did not open
-    # now (we_win under our war score 100, white_peace with the enemy at 25 or
-    # more). War score moves within a month, so `timing`: the refusal memo
+    # now. War score moves within a month, so `timing`: the refusal memo
     # (GAME_CLASSES) never answers a later ask from memory.
     "peace_terms_not_open":      {"class": "timing",         "severity": "blocked", "retryable": True},
     # plan_war's exclusion of a declaration the game refused at this tick, nothing
@@ -103,13 +111,12 @@ GATE_TABLE: dict[str, dict[str, Any]] = {
     # engine-gate refusal here is almost always the gold/peace gate (or not-extant). Map
     # to a loud distinct gate carrying the raw reason rather than silently bucketing.
     "create_title_engine_gate":  {"class": "resource",       "severity": "blocked", "retryable": True},
-    "succession_straddle":       {"class": "timing",         "severity": "blocked", "retryable": True},
     # The disinherit kin guard (KIN_GUARDED_INTERACTIONS): the target is not
     # the actor's own child, grandchild or great-grandchild.
     "target_not_own_descendant": {"class": "target_state",   "severity": "invalid", "retryable": False},
     # The engine's own validity check said no (set_title_law: the title-law
     # window's IsValid); `summary` carries the engine's text. A re-plan, not a retry.
-    "engine_refused":            {"class": "target_state",   "severity": "invalid", "retryable": False},
+    "engine_refused":            {"class": "target_state",   "severity": "blocked", "retryable": True},
     "custom_scope_bridge_cannot_fire": {"class": "steer_vs_control", "severity": "invalid", "retryable": False, "is_known_limitation": True},
     "regency_blocks_action":     {"class": "steer_vs_control", "severity": "blocked", "retryable": True},
     "gate_introspection_unavailable": {"class": "bridge",    "severity": "blocked", "retryable": True, "is_known_limitation": True},
@@ -119,7 +126,7 @@ GATE_TABLE: dict[str, dict[str, Any]] = {
     # so the resolve in why_blocked yields a complete envelope — a gate NAME
     # resolved while class/severity/retryable fall back to the `unknown` row is
     # a half-resolved refusal, which is worse than an honest `unknown`.
-    "target_ineligible":         {"class": "target_state",   "severity": "invalid", "retryable": False},
+    "target_ineligible":         {"class": "target_state",   "severity": "blocked", "retryable": True},
     "experimental_write_disabled": {"class": "bridge",       "severity": "invalid", "retryable": False, "is_known_limitation": True},
     # This build of the bridge cannot make the write on this OS (its game function has no
     # address there); the bridge refused before anything reached the game.
@@ -138,10 +145,10 @@ GATE_TABLE: dict[str, dict[str, Any]] = {
     #   scheme_bridge_fault     the bridge's own call faulted or could not be prepared
     #                           (crash-net fired, null objects unreadable). Contained,
     #                           and not something a retry fixes.
-    "scheme_start_refused":      {"class": "target_state",   "severity": "invalid", "retryable": False},
+    "scheme_start_refused":      {"class": "target_state",   "severity": "blocked", "retryable": True},
     "scheme_type_unsupported":   {"class": "bridge",         "severity": "invalid", "retryable": False, "is_known_limitation": True},
     # The bridge's council write swaps occupied seats only; it cannot fill a vacant one
-    "council_seat_vacant":       {"class": "bridge",         "severity": "invalid", "retryable": False, "is_known_limitation": True},
+    "council_seat_vacant":       {"class": "bridge",         "severity": "blocked", "retryable": True, "is_known_limitation": True},
     "scheme_bridge_fault":       {"class": "bridge",         "severity": "invalid", "retryable": False, "is_known_limitation": True},
     "cannot_act_as_player":      {"class": "bridge",         "severity": "invalid", "retryable": False},
     # The control refusals. Without these eight,
@@ -242,10 +249,8 @@ GATE_TABLE: dict[str, dict[str, Any]] = {
                                           "do NOT wait for it — plan with the verbs you still "
                                           "have. Steered war still works; its validity pre-check "
                                           "is skipped and the reply says so"},
-    # The engine drained the slot and returned 0 usable CBs for this target — a REAL
-    # "no casus belli here" verdict (truced/allied/ineligible), not a tooling failure.
-    # The agent should pick a DIFFERENT target, not retry this one.
-    "no_valid_targets":          {"class": "target_state",   "severity": "blocked",  "retryable": False},
+    # The reads found nothing that can be done now; it can change with the game.
+    "no_valid_targets":          {"class": "target_state",   "severity": "blocked",  "retryable": True},
     # A steered-war intent that dispatched and is unconfirmed as persisted. The
     # intent drains on the session thread's next pass, after the reply — this is
     # NOT a hard block. severity:"pending", retryable:False (VERIFY, do not re-declare).
@@ -269,7 +274,7 @@ GATE_TABLE: dict[str, dict[str, Any]] = {
     # refusing on its own rules, and they still refuse; what changes is that the
     # agent is told which kind of wall it is, so "wait until richer" and "this
     # will never work" stop reading identically.
-    "decision_unavailable":      {"class": "target_state",   "severity": "invalid", "retryable": False},
+    "decision_unavailable":      {"class": "target_state",   "severity": "blocked", "retryable": True},
     # do(action_class="decisions") named a decision the engine
     # has no entry for (the bridge's `unmatched`); another name may work, this never.
     "unknown_decision":          {"class": "target_state",   "severity": "invalid", "retryable": False},
@@ -282,17 +287,17 @@ GATE_TABLE: dict[str, dict[str, Any]] = {
     # and the bridge refused to read the failed requirement's name because it could
     # not witness the diag record's destructor (diag_dtor.h resolve_diag_dtor() == 0;
     # the row's `failure_key_unwitnessed`). A verdict WAS reached; its reason was not read.
-    "decision_reason_unwitnessed": {"class": "bridge",       "severity": "blocked", "retryable": False,
+    "decision_reason_unwitnessed": {"class": "bridge",       "severity": "blocked", "retryable": True,
                                   "is_known_limitation": True,
                                   "note": "the engine said no; the bridge could not safely read which requirement failed"},
     # The engine's is_shown said no (the row's shown:false)
     # and no requirement failed: a verdict the bridge reported, not a missing reason.
-    "decision_not_shown":        {"class": "target_state",   "severity": "invalid", "retryable": False},
-    "ai_potential_not_met":      {"class": "target_state",   "severity": "invalid", "retryable": False},
+    "decision_not_shown":        {"class": "target_state",   "severity": "blocked", "retryable": True},
+    "ai_potential_not_met":      {"class": "target_state",   "severity": "blocked", "retryable": True},
     # Gold accrues. This is the one kind in the group a later attempt CAN win,
     # so it is the one that keeps retryable True.
     "cannot_afford":             {"class": "resource",       "severity": "blocked", "retryable": True},
-    "already_in_that_state":     {"class": "target_state",   "severity": "invalid", "retryable": False},
+    "already_in_that_state":     {"class": "target_state",   "severity": "blocked", "retryable": True},
     "no_such_contract":          {"class": "target_state",   "severity": "invalid", "retryable": False},
     # The call named something the game has no such thing as. A different name
     # may work; THIS one never will.
@@ -316,6 +321,11 @@ GATE_TABLE: dict[str, dict[str, Any]] = {
     # The agent named an intent or an action_class the surface does not
     # have. A different name may work; this one is not in the vocabulary.
     "unknown_verb":              {"class": "bridge",         "severity": "invalid", "retryable": False},
+    # Player parity: the call would do what a player cannot (an engine setter with no cost or
+    # gate, an end the enemy is not asked about, another character's seat). Refused by the
+    # toolkit at the seat's entry; the summary names the player's own route where there is one.
+    "not_a_player_action":       {"class": "bridge",         "severity": "invalid", "retryable": False},
+    "not_visible_to_player":     {"class": "bridge",         "severity": "invalid", "retryable": False},
     # The bridge answered that it had not run the evaluation at all.
     # a seat reading this as "no" abandons an action
     # the engine never judged.
@@ -400,9 +410,7 @@ GATE_TABLE: dict[str, dict[str, Any]] = {
     # The same call prunes the same rows (a deterministic sort), so a
     # retry is not what surfaces them; fix.max_results is.
     "low_priority_pruned":       {"class": "timing",         "severity": "transient", "retryable": False},
-    "faction_power_tripwire":    {"class": "target_state",   "severity": "blocked", "retryable": True},
-    "stress_break_risk":         {"class": "target_state",   "severity": "blocked", "retryable": True},
-    "stress_climbing":           {"class": "target_state",   "severity": "transient", "retryable": True},
+    "faction_power_threshold":   {"class": "target_state",   "severity": "blocked", "retryable": True},
     "game_did_not_unpause":      {"class": "pause",          "severity": "transient", "retryable": True},
     # session(action="wait", game_days=N). An ask over the
     # registered cadence is refused as sent, never clamped; a cadence env that
@@ -421,15 +429,16 @@ GATE_TABLE: dict[str, dict[str, Any]] = {
     # registered condition the runner established; session(speed) is refused.
     "speed_registered":          {"class": "pause",          "severity": "invalid", "retryable": False, "is_known_limitation": True},
     # An environment owns the clock (CK3_CLOCK_OWNER=env); session's clock actions are not served.
+    "closed_by_run":             {"class": "forbidden",      "severity": "invalid", "retryable": False, "is_known_limitation": True},
     "clock_owned_by_env":        {"class": "pause",          "severity": "invalid", "retryable": False, "is_known_limitation": True},
     # The war intents (make_peace, call_ally, join_war) and the
     # game's two refusals of a directly sent interaction (ai_eval_hook.cpp
     # execute_tls_pipeline_dispatch): CTX_VALIDATE said no, or the recipient's
     # own acceptance check said no.
-    "interaction_invalid":       {"class": "target_state",   "severity": "invalid", "retryable": False},
+    "interaction_invalid":       {"class": "target_state",   "severity": "blocked", "retryable": True},
     "recipient_refuses":         {"class": "target_state",   "severity": "blocked", "retryable": True},
     "war_not_found":             {"class": "target_state",   "severity": "invalid", "retryable": False},
-    "not_war_leader":            {"class": "target_state",   "severity": "invalid", "retryable": False},
+    "not_war_leader":            {"class": "target_state",   "severity": "blocked", "retryable": True},
     # Faction management. faction_refused is the GAME's own
     # faction rules saying no (can_create / can_join / can_leave / can press the
     # demand); `summary` carries the game's sentence. Retryable: discontent, power,
@@ -438,23 +447,26 @@ GATE_TABLE: dict[str, dict[str, Any]] = {
     # The bridge's own pre-check, made before the game is asked (factions.cpp:
     # not the faction's leader, not a member, no liege); the summary says which in
     # plain words. Not the game's rule, so never faction_refused.
-    "faction_precondition":      {"class": "target_state",   "severity": "invalid", "retryable": False},
+    "faction_precondition":      {"class": "target_state",   "severity": "blocked", "retryable": True},
     "faction_bridge_fault":      {"class": "bridge",         "severity": "invalid", "retryable": False, "is_known_limitation": True},
     "faction_write_not_applied": {"class": "bridge",         "severity": "invalid", "retryable": False},
     "faction_query_busy":        {"class": "bridge",         "severity": "transient", "retryable": True},
     # One game-thread read slot of its kind (an interaction's acceptance, its gate cascade, the decisions list,
     # a trigger) was taken by another read of the same kind; the read ran nothing
     "read_busy":                 {"class": "bridge",         "severity": "transient", "retryable": True},
+    # The game's main thread kept the game state to itself for the whole wait before a write: nothing was called
+    "game_state_busy":           {"class": "bridge",         "severity": "transient", "retryable": True},
     # A mint whose price and engine verdict could
     # not both be read (query_create_title_cost failed, or the price functions are
     # unmapped and the engine's IsValid unread). Refused rather than sent: an
     # unpriced mint is how k_ireland was created at 17.85 gold.
-    "mint_cost_unverified":      {"class": "bridge",         "severity": "blocked", "retryable": False, "is_known_limitation": True},
+    # The price is read again at every send, so asking again can pass.
+    "mint_cost_unverified":      {"class": "bridge",         "severity": "blocked", "retryable": True, "is_known_limitation": True},
     # The game's own casus-belli check says this CB cannot be
     # used against this target now (the strict CB read's cull_reason: the engine's
-    # inner verdict, or the family gate the bridge names beside it). A re-plan.
-    "cb_invalid_for_target":     {"class": "target_state",   "severity": "invalid", "retryable": False},
-    # The game refuses a declaration while the ruler is in an activity (00_war.txt involved_activity); it
+    # inner verdict, or the family gate the bridge names beside it). A claim, a truce or a border can change it.
+    "cb_invalid_for_target":     {"class": "target_state",   "severity": "blocked", "retryable": True},
+    # The game refuses a declaration while the ruler is in an activity (00_war.txt); it
     # passes when the activity ends
     "in_activity":               {"class": "timing",         "severity": "blocked", "retryable": True},
     # census: the bridge could not make the call at all — an engine function,
@@ -477,9 +489,15 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "bad_key": "invalid_argument",
     "bad_token": "invalid_argument",
     "bad_count_word": "invalid_argument",
+    "bad_needs": "invalid_argument",
     "bad_character_ref": "invalid_argument",
     "bad_cb_key": "invalid_argument",
     "bad_claimant_ref": "invalid_argument",
+    # The war asked for beside the game's own list for this casus belli on him (bridge/include/offered_wars.h)
+    "war_not_offered": "cb_invalid_for_target",
+    "war_offers_unread": "gate_introspection_unavailable",
+    "claimant_not_script_addressable": "gate_introspection_unavailable",
+    "claimant_not_told_apart": "gate_introspection_unavailable",
     "bad_title_key": "invalid_argument",
     "bad_seat_key": "invalid_argument",
     "bad_task_key": "invalid_argument",
@@ -502,11 +520,14 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "no_province": "target_ineligible",
     "primary_title_holder_mismatch": "target_ineligible",
     "effect_handler_not_mapped": "engine_unreachable",
-    "not_on_windows": "not_on_this_platform",   # Bridge win_anchor_refusal.h
+    "game_state_busy": "game_state_busy",
+    "not_on_windows": "not_on_this_platform",
+    "unavailable_on_build": "not_on_this_platform",      # a library for another version of the game has no value for it (build_gate.h)   # Bridge win_anchor_refusal.h
     "title_key_unreadable": "engine_unreachable",
     "task_key_unreadable": "engine_unreachable",
     "handler_crashed": "bridge_fault",
     "effect_handler_refused": "engine_refused",
+    _ptext.REFUSED: "engine_refused",        # refused in the program's own words, which are told to nobody
     "cannot_act_as_player": "cannot_act_as_player",
     "experimental_write_disabled": "experimental_write_disabled",
     # A dead actor is a dead actor: the same gate as a dead target (retry
@@ -523,10 +544,19 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "holder_not_independent": "target_not_independent",
     "holder_allied": "target_allied",
     "holder_truced": "target_truced",
+    "in_your_own_realm": "target_ineligible",
+    "engine_cb_invalid": "cb_invalid_for_target",
+    # A cause of war the game refused, with the bridge's guess at why (cb_cull_reason): the refusal is the game's
+    "maybe_not_realm_adjacent": "cb_invalid_for_target",
+    "maybe_de_jure_not_liege": "cb_invalid_for_target",
+    "maybe_not_tribal_government": "cb_invalid_for_target",
+    "maybe_target_not_independent": "cb_invalid_for_target",
+    "maybe_faith": "cb_invalid_for_target",
     "target_imprisoned": "target_imprisoned",
     "target_in_alliance": "target_allied",
     "target_in_truce": "target_truced",
-    "already_at_war_opposing": "target_truced",
+    "already_at_war_opposing": "cb_invalid_for_target",
+    "can_declare_war_false": "cb_invalid_for_target",
     "at_war": "not_at_peace",
     "cooldown_active": "cooldown_active",
     "insufficient_prestige": "insufficient_prestige",
@@ -536,6 +566,9 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "maa_currency_unread": "gate_introspection_unavailable",
     # The cb_prices read sent with no casus belli (the server always names one)
     "cbs_required": "missing_required_argument",
+    "wars_required": "missing_required_argument",
+    "bad_war": "invalid_argument",
+    "bad_war_list": "invalid_argument",
     "missing_prerequisite": "missing_prerequisite_law",
     "not_eligible_yet": "cooldown_active",
     "cb_query_timeout": "drain_timeout",
@@ -560,6 +593,12 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "construction_refused": "target_ineligible",
     "construction_not_started": "write_unconfirmed",
     "invalid_location": "target_not_assignable",
+    "no_free_district_place": "target_ineligible",
+    "district_place_taken": "target_ineligible",
+    "no_such_district_place": "target_ineligible",
+    "no_district_here_takes_it": "target_ineligible",
+    "previous_level_not_built_here": "target_ineligible",
+    "no_free_building_place_in_its_district": "target_ineligible",
     # set_obligation_level: the contract has no such obligation, or a
     # raise (the game asks the vassal's consent and it costs opinion; this write
     # does neither, so it is refused). The vassal that is not the liege's (no
@@ -594,11 +633,12 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     # would let a short English word shadow a code through the substring pass.
     "ai_controller_unbound": "ai_controller_unbound",
     "actor_not_claimed": "actor_not_claimed",
-    "not_allowed_or_unaffordable": "cannot_afford",
-    "rejected_or_unaffordable": "cannot_afford",
+    "not_allowed_or_unaffordable": "engine_refused",
+    "rejected_or_unaffordable": "engine_refused",
     "no_contract_with_that_vassal": "no_such_contract",
     "no_vassal_contracts": "no_such_contract",
     "no_change_already_set": "already_in_that_state",
+    "council_task_set_again": "already_in_that_state",
     "focus_not_found": "name_not_found",
     "building_not_found": "name_not_found",
     "decision_not_found": "name_not_found",
@@ -684,6 +724,8 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     # The send pipeline's other two refusals (query_interaction_check's
     # refused_by and a direct send): the game's can_send, and the cost.
     "send_conditions_not_met": "interaction_invalid",
+    "order_conditions_not_met": "interaction_invalid",   # the window's own order, refused by the game's check (ask_and_run)
+    "child_id_required": "missing_required_argument",
     "send_cost_unaffordable": "cannot_afford",
     # faction_action (factions.cpp execute_faction_intent / do_dispatch_faction_intent),
     # set_faction_demand_response and query_joinable_factions.
@@ -710,6 +752,7 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "amount_required": "missing_required_argument",
     "bad_event_key": "invalid_argument",
     "bad_option_key": "invalid_argument",
+    "option_not_for_a_player": "invalid_argument",
     "bad_option_index": "invalid_argument",
     "bad_currency": "invalid_argument",
     "bad_amount": "invalid_argument",
@@ -721,6 +764,15 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "no_rule_for_event": "already_in_that_state",
     "event_not_found": "name_not_found",
     "needs_two_options": "invalid_argument",   # Decline/pay_if on a 3+ option event
+    "names_an_option": "invalid_argument",
+    "policy_takes_no_option": "invalid_argument",
+    "option_not_shown": "invalid_argument",
+    "bad_else_option_key": "invalid_argument",
+    "else_pays_gold": "invalid_argument",
+    "rule_not_taken": "invalid_argument",
+    "event_files_unread": "engine_unreachable",
+    "letter_floor_unread": "engine_unreachable",
+    "pays_letter_into_debt": "invalid_argument",
     "bad_reserve_amount": "invalid_argument",
     "bad_move": "invalid_argument",
     # The activity template's argument refusals (action_handlers.cpp kActivity, script_templates.h)
@@ -742,6 +794,9 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "declare_war_interaction_unresolved": "engine_unreachable",
     # The call_in kind's interactions; the goal chain's spared title ids
     "call_in_interactions_unresolved": "engine_unreachable",
+    "scheme_interactions_unresolved": "engine_unreachable",
+    "revoke_title_interaction_unresolved": "engine_unreachable",
+    "prisoner_interactions_unresolved": "engine_unreachable",
     "bad_spare_title_ids": "invalid_argument",
     "too_many_spare_titles": "invalid_argument",
     # The activity veto's spared types
@@ -795,7 +850,49 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "actor_not_alive": "character_dead",
     # An interaction's secondary character the bridge found dead (ai_eval_hook.cpp "%s_not_living:%u")
     "secondary_actor_not_living": "character_dead",
+    # What an interaction needs named, and a secondary character the window would not list (asked_as_played.h)
+    "secondary_actor_required": "missing_required_argument",
+    "secondary_recipient_required": "missing_required_argument",
+    "war_id_required": "missing_required_argument",
+    "asked_as_played_unavailable": "engine_unreachable",
+    # Seduce, by the two places of the game's script (scheme_window.SEDUCE_REFUSED says each in words)
+    "seduce_places_not_found": "engine_unreachable",
+    "seduce_places_not_looked_for_yet": "engine_unreachable",
+    "seduce_places_not_for_this_ruler": "engine_unreachable",
+    "seduce_not_switched_on": "engine_unreachable",
+    # The search of a court for secrets, by its two places (SPY_WORDS says each in words)
+    "spy_places_not_found": "engine_unreachable",
+    "spy_places_not_looked_for_yet": "engine_unreachable",
+    "spy_places_not_for_this_ruler": "engine_unreachable",
+    "council_court_task_closed": "not_a_player_action",
+    "target_character_required": "missing_required_argument",
+    # A scheme's window asked for one this game was not switched on for, or whose files are not the known ones
+    "scheme_closed": "engine_unreachable",
+    "scheme_files_changed": "engine_unreachable",
+    "bad_scheme": "invalid_argument",
+    # A decision taken as the window takes it (bridge take_decision_as_played)
+    "decision_option_required": "missing_required_argument",
+    "decision_option_not_open": "target_ineligible",
+    "decision_no_option_open": "target_ineligible",
+    "decision_option_unavailable": "engine_unreachable",
+    "decision_has_no_options": "invalid_argument",
+    "decision_choice_unlisted": "engine_unreachable",
+    "decision_conditions_not_met": "decision_unavailable",
+    "decision_unreadable": "engine_unreachable",
+    "target_must_be_yourself": "invalid_argument",
+    "secondary_actor_not_listed": "target_ineligible",
+    "secondary_recipient_not_listed": "target_ineligible",
+    "secondary_actor_can_be_picked": "target_ineligible",
+    "secondary_recipient_can_be_picked": "target_ineligible",
     "secondary_recipient_not_living": "character_dead",
+    # Whom and which title the interaction's own window offers (bridge/include/interaction_window.h)
+    "secondary_not_offered": "invalid_argument",
+    "secondary_actor_not_offered": "target_ineligible",
+    "secondary_recipient_not_offered": "target_ineligible",
+    "title_not_offered": "invalid_argument",
+    "title_not_held_by_him": "target_ineligible",
+    "adventurer_arrest_not_checked": "target_ineligible",
+    "cb_terms_for_ai": "not_a_player_action",
     "not_a_controlled_character": "actor_not_claimed",
     "faction_call_crashed": "faction_bridge_fault",
     "engine_call_faulted": "faction_bridge_fault",
@@ -826,7 +923,7 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "in_truce": "target_truced",
     "in_alliance": "target_allied",
     # the AI-pipeline declare (declare_war's pre-validation, execute_war_intent)
-    "one_or_more_preconditions_failed": "cb_invalid_for_target",
+    "one_or_more_preconditions_failed": "target_ineligible",
     "ai_pipeline_ran_but_did_not_declare": "engine_refused",
     "title_required_for_cb": "missing_required_argument",
     # a missing argument
@@ -859,6 +956,7 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "cb_type_not_found": "name_not_found",
     "company_not_found": "name_not_found",
     "county_title_not_found": "name_not_found",
+    "county_has_no_capital_barony": "interaction_invalid",      # a noble family's title is a county in name only: no land, no seat
     "culture_not_found": "name_not_found",
     "faith_not_found": "name_not_found",
     "law_not_found": "name_not_found",
@@ -955,7 +1053,6 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     # An argument the read cannot use as given (RAW_REASON_NOTE says what to send instead where one is known)
     "actor_capital_unresolved": "invalid_argument",
     "bad_cb_list": "invalid_argument",
-    "bad_else_option_key": "invalid_argument",
     "else_is_the_rules_own_option": "invalid_argument",
     "female_must_be_boolean": "invalid_argument",
     "invalid_trigger_slot": "invalid_argument",
@@ -973,6 +1070,7 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "no_character": "missing_required_argument",
     "missing_tickets": "missing_required_argument",
     "save_sha256_required": "missing_required_argument",
+    "maa_types_required": "missing_required_argument",
     # The character named holds nothing the read is about (no county, no title, no elective title)
     "character_holds_no_county": "target_ineligible",
     "unlanded_character": "target_ineligible",
@@ -993,16 +1091,18 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     # A contained fault or a game thread that did not answer
     "build_cmd_crash": "bridge_fault",
     "build_cmd_exception": "bridge_fault",
-    "build_scopes_crashed": "bridge_fault",
+    "character_scope_crashed": "bridge_fault",
     "game_thread_no_reply": "bridge_fault",
     "no_reply": "bridge_fault",
     "ticket_payload_lost": "bridge_fault",
     # A per-element budget spent before this element was read (query_realm's batch): ask again
     "not_reached": "read_timeout",
     # A game function, table or queue the bridge needs, unmapped, unreadable or full
-    "build_scopes_not_mapped": "engine_unreachable",
+    "character_scope_not_available": "engine_unreachable",
     "debug_flags_base_not_mapped": "engine_unreachable",
     "function_not_mapped": "engine_unreachable",
+    "check_not_located": "engine_unreachable",
+    "actor_unread": "engine_unreachable",
     "casus_belli_db_empty": "engine_unreachable",
     "casus_belli_db_not_found": "engine_unreachable",
     "title_db_empty": "engine_unreachable",
@@ -1034,11 +1134,33 @@ RAW_REASON_TO_GATE: dict[str, str] = {
     "unknown_ticket": "write_unconfirmed",
 }
 
+#: The one council task on another ruler's court (COURT_TASKS) that can be set with the switch of the other acts (reopened.ACTS): the bridge has its two questions about who
+#: runs the ruler answered as for a player, when it is set and at each later check of the game's (played_places.h).
+SPY_TASK = re.compile(r"task_find_secrets(_minister_of_\w+)?")
+SPY_WORDS = {
+    "target_character_required": ("this task is set on another ruler's court: pass target_character_id, his character id. The game lets it be set on a "
+                                  "ruler of county rank or higher within diplomatic range, and not on the spymaster's own court. Nothing was sent"),
+    "spy_places_not_looked_for_yet": ("this toolkit still looks for the two places of the game's script that treat your ruler unlike a player's here; it "
+                                      "takes seconds. Nothing was sent. Ask again"),
+    "spy_places_not_found": ("the two places of the game's script that treat your ruler unlike a player's here were not found, so this toolkit "
+                             "does not set the task. Nothing was sent"),
+    "spy_places_not_for_this_ruler": "this toolkit does not set this task for this ruler: it plays too many at once. Nothing was sent",
+}
+
 #: What a refusal code means for the seat and what to send instead, where the code alone does not say it (one
 #: sentence each; map_raw_reason puts it in the refusal's `note`)
 RAW_REASON_NOTE: dict[str, str] = {
+    **dict.fromkeys((_ptext.REFUSED, "decision_unavailable"), "the game refused it and gave no words that a player reads"),
+    **SPY_WORDS,
+    "council_task_set_again": ("the councillor already had this task; the game was given it again, and whether that restarted its "
+                               "progress is not read"),
+    **dict.fromkeys(("not_allowed_or_unaffordable", "rejected_or_unaffordable"),
+                    "the game refused it, by one of its conditions or its price; which is not told"),
+    "one_or_more_preconditions_failed": (
+        "the bridge's own check before it asked the game stopped it, and does not say on what; "
+        "the game was not asked"),
     "actor_capital_unresolved": (
-        "the character named has no capital (a child or a courtier holding no land), so the diplomatic range the "
+        "the character named has no capital (a child or a courtier holding no land), so the distance this toolkit's "
         "marriage listing filters by has no place to be measured from; nothing was read. Ask again with "
         "require_in_range=false: query(domain='marriage_candidates', character_id=<the same id>, "
         "require_in_range=false) lists candidates anywhere"),
@@ -1071,9 +1193,7 @@ RAW_REASON_NOTE: dict[str, str] = {
 #:     than land on the nearest gate. So nothing here is a generic word: no
 #:     bare "cannot", no bare "afford".
 ENGINE_PROSE_TO_GATE: tuple = (
-    ("does not fulfill ai_potential", "ai_potential_not_met"),
-    ("cannot afford decision", "cannot_afford"),
-    ("cannot take decision", "decision_unavailable"),
+    *((n, c) for n, c in _ptext.REASONS if c in ("ai_potential_not_met", "cannot_afford", "decision_unavailable")),
     ("unknown action_class", "unknown_verb"),
     ("unknown intent", "unknown_verb"),
 )
@@ -1109,29 +1229,32 @@ GATE_WHY: dict[str, str] = {
     "insufficient_gold": "the action has a gold price and the character cannot pay it now",
     "insufficient_piety": "the action has a piety price and the character cannot pay it now",
     "insufficient_prestige": "the action has a prestige price and the character cannot pay it now",
-    "armies_raised": "the game refuses a war declaration while the declarer's armies are raised",
+    "armies_raised": "the game refuses a war declaration while the declarer's armies are raised (a nomad's excepted)",
     "missing_required_argument": "a required argument for this intent was absent",
     "unknown_argument": "the call named an argument this tool does not take; it was not run",
     "name_not_found": "the name given does not exist in the game's database",
     "decision_unavailable": "the decision exists but is not available to this character now",
-    "ai_potential_not_met": "the game's own ai_potential gate on this action is not satisfied",
-    "no_change_already_set": "the write was a no-op: the state already matched",
-    "already_in_that_state": "the write was a no-op: the state already matched",
+    "ai_potential_not_met": "the game's AI for your ruler would not do this now, and the call runs its check",
+    "no_change_already_set": "what the call asks for already stands",
+    "already_in_that_state": "what the call asks for already stands",
     "experimental_write_disabled": "this write is off by default in the bridge and an agent cannot enable it",
     "not_on_this_platform": "this build of the bridge has no address for the game function this write calls on "
                             "this operating system; nothing was sent to the game, and no retry or argument changes it",
     "unknown_verb": "no tool wraps that action, so it is not callable however it is named elsewhere",
+    "not_a_player_action": "this toolkit does not send it: it would do what a player cannot (no cost, no gate, or not your seat), or the "
+                           "game's own check of it cannot be asked here; the summary says which, and the game's own route where one exists",
+    "not_visible_to_player": "this is answered of your own ruler only",
     "unknown_subject": "the tool has no subject or target by that name",
     "unknown_domain": "query has no domain by that name",
     "invalid_argument": "an argument was present but its value is not one this call accepts",
     "server_error": "the call raised inside the server before it answered; whether anything was sent is not known",
     "bridge_read_disagrees": "two of the bridge's reads of the same thing disagree, so the write refused; it is the bridge's defect, not the game's refusal",
-    "ai_path_no_target": "the interaction went through the game's AI decision, which found no target it would send to; the target given was not used",
+    "ai_path_no_target": "the interaction went through the game's AI decision, which sent it to nobody; the target given was not used and the game was not asked about him",
     "bridge_disconnected": "the server has no connection to the bridge in the game",
     "read_timeout": "the bridge did not answer the read within its deadline",
     "bridge_fault": "the bridge's own read or call into the game faulted (memory_access_fault) or the game thread did not finish it in time (game_thread_timeout); it was contained, and the effect may or may not have landed",
     "write_unconfirmed": "the write was sent and the bridge did not confirm it; it may or may not have applied",
-    "speed_refused_at_war": "speeds above the cap are refused while the ruler is at war",
+    "speed_refused_at_war": "this server refuses speeds above the cap while the ruler is at war",
     "cycle_game_days_over_cadence": "game_days exceeds the registered cycle cadence (CK3_CYCLE_GAME_DAYS); ask for at most the cadence",
     "cycle_cadence_unreadable": "CK3_CYCLE_GAME_DAYS is set to something that is not a positive integer; nothing was waited",
     "cycle_not_reached": "the clock did not cover the asked game-days within the bounded waits; ask again for the remaining days",
@@ -1139,6 +1262,7 @@ GATE_WHY: dict[str, str] = {
     "episode_horizon_unreadable": "CK3_EPISODE_HORIZON_END is set to something that is not a game date; nothing was waited",
     "cell_schedule_unreadable": "CK3_EPISODE_HORIZON_START is set, and the cycle cadence or the horizon end it needs is missing or unreadable; nothing was waited",
     "speed_registered": "in a scheduled run the game speed is the run's declared condition, set by the harness before the seats start; no seat may change it",
+    "closed_by_run": "this run does not let its seat change that",
     "clock_owned_by_env": "the environment running this seat owns the clock: end your turn and the environment advances the game; this server does not pause, unpause, set the speed or wait",
     "unmapped_refusal": "the bridge refused with a code this server does not map; raw_reason carries it",
     "owned_by_other": "another control session already holds that character",
@@ -1151,7 +1275,7 @@ GATE_WHY: dict[str, str] = {
     "actor_not_claimed": "the acting character is not claimed by this session",
     "no_ruler_bound": "no ruler is bound to this session, so there is no actor to read or act for",
     "actor_unresolved": "character_id=0 got no usable reply; the actor is unknown, which does not prove nothing is bound",
-    "target_ineligible": "the target was rejected by the game's own eligibility check",
+    "target_ineligible": "it did not pass a check: the game's own, or one this toolkit makes itself",
     "confirmation_pending": "the call was accepted and its verdict has not arrived yet",
     "cb_query_busy": "the shared casus-belli slot stayed busy for the whole retry budget",
     "de_jure_control": "the title requires de-jure counties the character does not hold",
@@ -1159,32 +1283,32 @@ GATE_WHY: dict[str, str] = {
     "interaction_invalid": "the game's own validity check for this interaction, actor and recipient said no",
     "recipient_refuses": "the recipient's own acceptance check says they would refuse, so nothing was sent",
     "war_not_found": "the character is not in a war with that id",
-    "target_not_independent": "the target is someone's vassal, not an independent ruler: a war on a title in his realm names the realm's ruler (his top liege) as target_id",
+    "target_not_independent": "the target is someone's vassal: from outside his realm a war on a title in it names the realm's ruler (his top liege) as target_id",
     "debt_unconfirmed": "the write's price is more than your gold: it would leave you in debt, and in debt the game refuses every war declaration; nothing was sent. Send again with args.confirm_debt=true to accept that",
-    "refused_unchanged": "the game refused this exact declaration at this game tick and no write of yours applied since; it is offered again after a game day or a write of yours",
-    "claim_not_pressed": "a claim casus belli needs a claim on the target's title: the actor's own claim (pressed or not), or another claimant's PRESSED claim; none was read",
-    "succession_straddle": "the ruler is old enough that a war opened now is expected to run across his succession",
+    "refused_unchanged": "this exact declaration was refused at this game tick and no write of yours applied since; it is offered again after a game day or a write of yours",
+    "claim_not_pressed": "a claim casus belli needs a claim on the target's title: the actor's own claim (pressed or not), or a claimant's of your court or realm; the reads here found none",
     "not_war_leader": "only a war's leader (its primary attacker or defender) can do this",
-    "peace_terms_not_open": "the game's guard did not open these terms now: we_win needs your side's war score at 100, white_peace needs the enemy's below 25; we_yield is always open; measured has your score and the open terms",
+    "peace_terms_not_open": "the game's guard did not open these terms now: at your side's war score 100 the enemy's yes is taken at once; below it his own answer decides, which do make_peace terms=enforce_demands check=true reads; measured has your score",
     "scheme_start_refused": "the game's own scheme-start checks refused it; measured.engine_reasons has one row per failing check (the scheme type's allow or valid trigger, an existing scheme or cooldown on that target, or an invalid target), each with the game's words, or for an allow/valid trigger that the bridge does not read the game's words for it",
-    "scheme_type_unsupported": "the game only starts this scheme type with a task contract or artifact, which the bridge cannot supply",
-    "council_seat_vacant": "the bridge's council write only swaps two occupied seats; it cannot fill a vacant one",
+    "scheme_type_unsupported": "the game starts this scheme type only with a task contract or an artifact, which the bridge cannot supply",
+    "council_seat_vacant": "the bridge's council write only swaps two occupied seats; it cannot fill a vacant one, which is a limit of the bridge and not of the game",
     "scheme_bridge_fault": "the bridge's call into the game's scheme code faulted or could not be prepared; it was contained, so check query(domain='schemes') before assuming nothing changed",
     "faction_refused": "the game's own faction rules refused it; the summary is the game's reason",
     "faction_precondition": "the bridge's own check before asking the game refused it (you are not the faction's leader, not a member, or have no liege); the summary says which",
     "faction_bridge_fault": "the bridge's call into the game's faction code faulted or could not be made; it was contained, so read do(action_class='factions_to_join') before assuming nothing changed",
     "faction_write_not_applied": "the game ran the call and reading the faction back shows it did not take effect",
     "faction_query_busy": "another faction read was being computed on the game's thread",
+    "game_state_busy": "the game was busy with its own work for the whole wait; nothing was done: ask again",
     "read_busy": "another read of the same kind was being computed on the game's thread; nothing was read: ask again",
     "mint_cost_unverified": "the game's price for this title could not be read, so the mint was not sent",
-    "cb_invalid_for_target": "the game's own casus-belli check says this casus belli cannot be used against this target now",
+    "cb_invalid_for_target": "this casus belli is refused against this target now, by the game's own check or by what the bridge read before it: the summary says which",
     "in_activity": "the game refuses a war declaration while your ruler is in an activity (a coronation, a feast, a tour...)",
     "engine_unreachable": "the bridge could not make this call: a game function, table or queue it needs is unmapped, unreadable or full in this build; nothing was sent to the game",
-    "write_not_applied": "the game ran the write and reading it back shows it did not take effect",
+    "write_not_applied": "the write did not take effect: a read back shows no change, or it was withdrawn before it ran",
     "unknown_decision": "the game has no decision by that name",
     "decision_eval_faulted": "the engine's evaluation of this decision faulted or is skip-listed, so no verdict was reached",
     "decision_reason_unwitnessed": "the game judged this decision not takeable now; the bridge did not read which requirement failed, because it could not confirm the game function that reading needs in this build",
-    "decision_not_shown": "the game does not show this decision to this ruler (its is_shown trigger is false), so it cannot be taken",
+    "decision_not_shown": "the game does not show this decision to this ruler now, so it cannot be taken now",
 }
 
 #: Gates that fire REGARDLESS of the arguments. `scope: "generic"` tells a seat
@@ -1205,7 +1329,7 @@ GATE_NEXT: dict[str, str] = {
     "name_not_found": "call do(action_class=<this intent's class>) to enumerate valid names",
     "decision_unavailable": "call do(action_class='decisions') to see which decisions are available now",
     "unknown_verb": "the callable intents are the `intent` enum on this tool",
-    "actor_not_claimed": "bind the character first: session(action='control', character_id=<id>), or session(action='add', character_id=<id>) to play it beside your others",
+    "actor_not_claimed": "this session does not hold that character: act as your own ruler (session(action='whoami') names him); a further ruler needs a server started with CK3_CAMPAIGN_MULTI_REALM=1, then session(action='add', character_id=<id>)",
     "no_ruler_bound": "bind one: session(action='control', character_id=<id>), then session(action='whoami')",
     "actor_unresolved": "check session(action='health'), then session(action='whoami')",
     "owned_by_other": "that character is not free; choose one this seat holds",
@@ -1221,13 +1345,66 @@ GATE_NEXT: dict[str, str] = {
     "faction_precondition": "call do(action_class='factions_to_join') for the factions you are in and who leads them",
     "faction_query_busy": "retry the read once",
     "cb_invalid_for_target": "call cbs(target_id=<the target>) for every casus belli against him with the game's verdict, or plan_war() for the wars you can declare now",
-    "in_activity": ("the declaration passes once the activity ends or a guest leaves it (do host_activity "
-                    "activity=leave): do(action_class='activities') shows whether he is still in it"),
+    "in_activity": ("the declaration passes once the activity ends: do(action_class='activities') shows whether he is "
+                    "still in it"),
     "unknown_decision": "call discover(what='decisions') for the decision names",
+    "unbounded_eval_refused": "send it again with candidates=[<decision names>]; discover(what='decisions') lists the names",
+    "mint_cost_unverified": "send it again: the price is read at every send, and do(action_class='formable_titles') reads it too",
 }
 
-#: Said in full rather than implied, for the gates where nothing will ever work.
-NOT_POSSIBLE = "not possible for this character in this episode"
+#: `next` of a gate the toolkit, this build or the run's setup keeps shut (RETRY_CLOSED) and that names no other step.
+NOT_POSSIBLE = "closed for the whole run by this toolkit or the run's setup, not by the game"
+
+# ── `retry`: when the act can pass ──────────────────────────────────────────
+#: The game's own rule makes it so for good: a dead man, a man who is not of the ruler's line.
+RETRY_NEVER = "never"
+RETRY_NOW = "now"
+#: What the bridge needed did not read, or was full, or is not in this build: one more send tells which.
+RETRY_ONCE = "now, once: the same refusal again means this build cannot make the call"
+RETRY_CLEARS = "after the blocking condition clears"
+#: The call named the wrong thing, or left something out.
+RETRY_ARGS = "with other arguments"
+#: The answer was about the moment: a title, a law, a war, an opinion, an heir can change it.
+RETRY_STATE = "when what it was judged on has changed"
+#: It may have landed: a second send could do it twice.
+RETRY_CHECK = "after a read shows it did not land"
+#: This toolkit, this build or the run's setup keeps it shut; the game does not.
+RETRY_CLOSED = "not in this run"
+#: The toolkit sends it only the way a player could; the summary says which way is open.
+RETRY_ROUTE = "not this way: the summary says what is open"
+RETRY_UNKNOWN = "not known: this server does not know what the refusal rests on"
+
+#: Every gate whose `retryable` is false, and the few whose word is not the usual one. A gate that is not here and not
+#: retryable is RETRY_UNKNOWN, never "never" (test_retry_never.py walks GATE_TABLE and holds that each has its row).
+GATE_RETRY: dict[str, str] = {
+    **dict.fromkeys(("character_dead", "target_not_own_descendant"), RETRY_NEVER),
+    **dict.fromkeys(("mint_cost_unverified", "bridge_read_disagrees"), RETRY_NOW),
+    **dict.fromkeys((
+        "invalid_character", "character_not_found", "missing_character_id", "actor_required", "name_not_found",
+        "missing_required_argument", "unknown_argument", "unknown_verb", "unknown_decision", "invalid_argument",
+        "unknown_subject", "unknown_domain", "notepad_pad_unknown", "notepad_mode_invalid", "not_your_proposal",
+        "proposal_closed", "guide_page_changed", "no_such_contract", "war_not_found", "not_visible_to_player",
+        "unbounded_eval_refused", "cycle_game_days_over_cadence", "low_priority_pruned"), RETRY_ARGS),
+    **dict.fromkeys((
+        "missing_innovation", "vassal_cannot_change_realm_law", "engine_refused", "target_ineligible", "scheme_start_refused",
+        "council_seat_vacant", "decision_unavailable", "decision_not_shown", "ai_potential_not_met", "already_in_that_state",
+        "decision_reason_unwitnessed", "interaction_invalid", "not_war_leader", "faction_precondition", "cb_invalid_for_target",
+        "owned_by_other", "not_in_roster", "not_owned_by_session", "actor_not_claimed", "no_ruler_bound", "realm_unresolved",
+        "heir_outside_realm", "ownership_divergence", "no_valid_targets", "ai_controller_unbound", "ai_path_no_target"), RETRY_STATE),
+    **dict.fromkeys((
+        "scheme_bridge_fault", "faction_bridge_fault", "faction_write_not_applied", "bridge_fault", "write_unconfirmed",
+        "confirmation_pending", "write_not_applied", "server_error"), RETRY_CHECK),
+    **dict.fromkeys((
+        "custom_scope_bridge_cannot_fire", "experimental_write_disabled", "not_on_this_platform", "scheme_type_unsupported",
+        "observe_mode", "last_claim_of_control_session", "add_unsupported_by_bridge", "reserved_for_another_seat",
+        "seat_reservations_unreadable", "clock_owned_by_pipeline", "clock_owned_by_env", "closed_by_run", "speed_registered", "rng_scope_latched",
+        "topology_denied", "notepad_pad_not_declared", "proposal_mod_not_declared", "native_not_supported",
+        "class_not_supported", "guide_unavailable", "horizon_reached", "episode_horizon_unreadable",
+        "cell_schedule_unreadable", "cycle_cadence_unreadable", "cannot_act_as_player"), RETRY_CLOSED),
+    "engine_unreachable": RETRY_ONCE,
+    "not_a_player_action": RETRY_ROUTE,
+    **dict.fromkeys(("unmapped_refusal", "refusal_reason_unknown", "decision_eval_faulted"), RETRY_UNKNOWN),
+}
 
 #: THE PLACEHOLDER WAS SHIPPED. GATE_NEXT says "call
 #: do(action_class=<this intent's class>)" and that text reached the agent
@@ -1290,26 +1467,34 @@ def _actionable(gate: str, out: dict, *, fix: Optional[dict] = None,
         if "have" not in add and measured.get("held") is not None:
             add["have"] = measured["held"]
 
-    # retry: from the gate's own retryability and severity, never invented.
+    # retry: the gate's own row, else its retryability and severity, never invented.
     sev = out.get("severity")
-    if out.get("retryable"):
-        add["retry"] = "now" if sev == "transient" else "after the blocking condition clears"
-    else:
-        add["retry"] = "never"
+    add["retry"] = GATE_RETRY.get(gate) or (
+        RETRY_UNKNOWN if not out.get("retryable") else RETRY_NOW if sev == "transient" else RETRY_CLEARS)
 
     # scope: does the gate look at the arguments at all?
     add["scope"] = "generic" if gate in GENERIC_GATES else "arguments"
 
-    # next: a copyable fix wins; then a derivable enumerate; then, only for a
-    # permanently impossible call, the literal sentence. Otherwise ABSENT.
+    # next: a copyable fix wins; then a derivable enumerate; then, only for a call
+    # this toolkit or the run keeps shut, the literal sentence. Otherwise ABSENT.
     if isinstance(fix, dict) and fix:
         add["next"] = fix
     elif gate in GATE_NEXT:
         add["next"] = GATE_NEXT[gate]
-    elif add["retry"] == "never" and (out.get("is_known_limitation")
-                                      or gate in GENERIC_GATES):
+    elif add["retry"] == RETRY_CLOSED:
         add["next"] = NOT_POSSIBLE
     return add
+
+
+#: What the bridge read beside a cause of war that the game's check refused (cb_cull_reason). The check names no
+#: condition, and these reads are narrower than the game's rules, so each says what was read and nothing is concluded.
+_CB_REFUSED = "the game's check refused this casus belli against him now and names no condition"
+CB_GUESS = {k: _CB_REFUSED + v for k, v in {
+    "maybe_not_realm_adjacent": "; read beside it: no county he holds himself was found on your border (his vassals' were not looked at)",
+    "maybe_de_jure_not_liege": "; read beside it: no title he holds himself was found de jure under one of yours",
+    "maybe_not_tribal_government": "; read beside it: your government is not tribal",
+    "maybe_target_not_independent": "; read beside it: he has a liege",
+    "maybe_faith": ""}.items()}
 
 
 def why_blocked(gate: str, summary: str = "", *, fix: Optional[dict] = None,
@@ -1333,7 +1518,7 @@ def why_blocked(gate: str, summary: str = "", *, fix: Optional[dict] = None,
     every envelope is built does.
 
     Only an exact code match resolves. Prose stays `unmapped_refusal`, loudly: a
-    `summary` of "faction power 80% (>=80 tripwire)" is not a code and must not
+    `summary` of "faction power 80% (>=80 threshold)" is not a code and must not
     be bucketed by a substring. When a late resolve happens it is RECORDED
     (`gate_resolved_from`), so a census can tell a gate the caller knew from one
     this function recovered.
@@ -1379,7 +1564,7 @@ def why_blocked(gate: str, summary: str = "", *, fix: Optional[dict] = None,
 
 
 #: The bridge's `actor_id_required` (a write that reached it with no acting character)
-#: answered with what to send, not `retry: never` and an enumerate that offers the same call.
+#: answered with what to send, not an enumerate that offers the same call.
 ACTOR_ID_REQUIRED_ANSWER: dict = {
     "why": ("the write reached the bridge with no acting character (actor 0) and this bridge handler takes "
             "no default; nothing was done"),
@@ -1402,7 +1587,7 @@ EXPERIMENTAL_WRITES: tuple = ()
 def experimental_gate_blocked(raw: Any, bridge_action: str) -> dict[str, Any]:
     """The `experimental_write_disabled` refusal, carrying what an OPERATOR needs.
 
-    A persona test got a summary pointing at
+    A caller once got a summary pointing at
     "enabled_writes_file in this reply" from a reply that did not carry it: the
     bridge sends the path, and this envelope dropped it. The path and the exact
     line now ride in `fix`, marked operator-only, because the seat cannot and
@@ -1413,8 +1598,8 @@ def experimental_gate_blocked(raw: Any, bridge_action: str) -> dict[str, Any]:
     path = raw.get("enabled_writes_file") or ""
     fix = {"who": "operator", "enabled_writes_file": path, "add_line": bridge_action,
            "docs": "docs/research.md#default-off-writes"}
-    summary = (f"'{bridge_action}' is off by default in the bridge (unvalidated "
-               f"crash-free). An operator can arm it for a controlled run by adding the "
+    summary = (f"'{bridge_action}' is off by default in the bridge. "
+               f"An operator can arm it by adding the "
                f"line '{bridge_action}' to {path or 'the ck3-enabled-writes file in the bridge state dir'}; "
                f"the seat cannot.")
     return why_blocked("experimental_write_disabled", summary=summary, fix=fix,
@@ -1461,7 +1646,9 @@ def _engine_chunk(s: str) -> str:
     s = re.sub(r"\x15TOOLTIP:[A-Z_]+,([a-z_]+?)_i(?=[\s\x15\x16]|$)", r"\1", s)
     s = re.sub(r"\x15(?:TOOLTIP|ONCLICK):[A-Z_]+,\S*\s?", "", s)
     # A trigger line's mark is the only icon that carries meaning on its own.
-    s = s.replace("\x16trigger_fail!", " not met: ").replace("\x16trigger_success!", " met: ")
+    # The game prints the lines that hold beside the one that fails (its icons: gui/shared/texticons_trigger.gui).
+    s = s.replace("\x16trigger_fail!", " not met: ")
+    s = re.sub(r"\x16trigger_(?:success|pass|pass_inactive)!", " met: ", s)
     s = re.sub(r"\x16[A-Za-z0-9_]+!", "", s)
     s = re.sub(r"\x15!", "", s)
     s = re.sub(r"\x15[A-Za-z_]+;?\s?", "", s)    # colour and format codes (X, L, E;, high)
@@ -1517,6 +1704,11 @@ def map_raw_reason(raw_reason: str, summary: str = "") -> dict[str, Any]:
     gate:unmapped_refusal carrying the raw reason (loud, never silently bucketed)."""
     if not raw_reason:
         return why_blocked("unmapped_refusal", summary=summary or "bridge refused with no reason")
+    if raw_reason in CB_GUESS and summary in ("", raw_reason):
+        summary = CB_GUESS[raw_reason]
+    elif summary and summary == raw_reason:
+        summary = _ptext.code(summary)               # the program's sentence goes to nobody: its code does
+    raw_reason = _ptext.code(raw_reason)
     key = str(raw_reason).strip()
     # A raw reason that already IS a gate name is that gate.
     gate = RAW_REASON_TO_GATE.get(key) or (key if key in GATE_TABLE else None)
@@ -1623,6 +1815,11 @@ def envelope(tool: str, *, ok: bool = True, result: Any = None,
         env["delta"] = delta
     if pending is not None:
         env["pending"] = pending
+        if verdict == "pending" and isinstance(pending, dict) and pending.get("intent_id"):
+            # the news re-reads it until the bridge's verdict, and says it once (news.writes_resolved)
+            _news.note_pending((actor or {}).get("id") if isinstance(actor, dict) else None, pending["intent_id"],
+                               (result.get("intent") if isinstance(result, dict) else None)
+                               or pending.get("expected_change") or tool)
     if blocked is None and env["ok"]:
         # A reply is never ok while it carries a handler's error. The bridge
         # answers a refused read with {"error": "..."} and no success flag (live:
@@ -1781,30 +1978,6 @@ def unbound_summary(row: dict) -> str:
     return "this session holds no ruler; this bridge does not report why. " + bind
 
 
-# ---------------------------------------------------------------------------
-# Scale-as-king legibility (the scale-as-king lever). The whole-duchy
-# expansion engine is the NATIVE AI self-declaring duchy_conquest_cb wars — it
-# only runs when TWO preconditions hold:
-#   (1) the controlled king's per-char AI tick is ENABLED. Taking control with
-#       disable_native_ai=true zeroes ai_ctrl+0x28 and CAIManager_MainTick skips
-#       the whole per-char tick (re_control_suppresses_war.md, HIGH) → the king
-#       neither self-declares nor sieges → occupation_score stays 0 FOREVER.
-#       agent_mode==true (from get_bridge_state) is the proxy: it is set whenever
-#       a controlled char took control with native AI disabled.
-#   (2) the ruler is a genuine CONQUEROR with a credible army: a content/
-#       shy/low-martial heir self-declares NOTHING even on a pinned expansion
-#       genome. A high genome pin is necessary but NOT sufficient.
-# This is a PURE-PYTHON advisory synthesized from already-fetched reads — no
-# bridge change, no live probe, best-effort (never raises). It turns the silent
-# occ-0 bleed into an observable "engine is/ isn't live" signal.
-_CONQUEROR_TRAITS = {
-    "conqueror", "viking", "adventurer", "ambitious", "brave",
-}
-_PASSIVE_TRAITS = {
-    "content", "shy", "humble", "craven", "lazy", "calm",
-}
-
-
 # ── `expansion_engine_health` IS GONE. ─────────────────────
 # It returned an `advisory` list that prescribed the previous project's strategy
 # ("PRESERVE the realm + shield and survive to a conqueror heir", "engineer a
@@ -1821,53 +1994,10 @@ _PASSIVE_TRAITS = {
 # remedies the seat can actually call.
 
 
-# ===========================================================================
-# §2 set_phase — the phase→genome table (MCP-side config, moved out of agent head)
-# ===========================================================================
-
 # The personality axes and their range are personality_axes's table (the one
 # Python definition, checked against the bridge's by test_steer_tool.py). The
-# bridge ignores a key that is not an axis, so steer refuses one rather than
-# report an axis written that was not.
-#
-# Tables encode the memory doctrine (expansion = bold/energetic; trough =
-# defensive/dominant; etc.) over AXES.
-PHASE_GENOME: dict[str, dict[str, int]] = {
-    "expansion": {
-        "boldness": 85, "energy": 90, "greed": -20,
-        "rationality": 50, "vengefulness": 30, "compassion": -10,
-        "honor": 20, "zeal": 40, "sociability": 30,
-    },
-    "rebuild": {
-        "boldness": 45, "energy": 55, "greed": 0,
-        "rationality": 70, "vengefulness": 10, "compassion": 30,
-        "honor": 40, "zeal": 30, "sociability": 50,
-    },
-    "succession_trough": {
-        "boldness": 40, "energy": 55, "greed": 0,
-        "rationality": 80, "vengefulness": 10, "compassion": 20,
-        "honor": 40, "zeal": 30, "sociability": 40,
-    },
-    "stalled_siege": {
-        # Unstick a stalled siege: max energy/boldness, patience (no white-peace).
-        "boldness": 95, "energy": 100, "greed": -20,
-        "rationality": 40, "vengefulness": 40, "compassion": -20,
-        "honor": 10, "zeal": 50, "sociability": 20,
-    },
-    "fragile_minority": {
-        # Turtle a fragile minority — never raid, crush threats.
-        "boldness": 30, "energy": 50, "greed": 0,
-        "rationality": 80, "vengefulness": 10, "compassion": 40,
-        "honor": 50, "zeal": 30, "sociability": 50,
-    },
-    "consolidate": {
-        "boldness": 35, "energy": 60, "greed": -10,
-        "rationality": 70, "vengefulness": 20, "compassion": 30,
-        "honor": 40, "zeal": 40, "sociability": 50,
-    },
-}
-
-PHASES = list(PHASE_GENOME.keys())
+# bridge ignores a key that is not an axis, so a write refuses one rather than
+# report an axis written that was not. There are no named postures: every value is the seat's.
 
 #: observe(depth=...) values.
 OBSERVE_DEPTHS = ("brief", "full", "news")
@@ -1883,6 +2013,12 @@ SESSION_CLOCK_ACTIONS = ("speed", "pause", "unpause", "wait")
 #: seat calls tools, then submits). With it set to CLOCK_OWNER_ENV the session tool
 #: does not list the clock actions and refuses them (clock_owned_by_env).
 CLOCK_OWNER_ENV_VAR = "CK3_CLOCK_OWNER"
+#: Set to "closed" by an environment whose task closes the toolkit's own switches to its seats: session then serves
+#: neither the switch of the ruler's own AI, nor the bridge's flags, nor a claim of another ruler, nor letting go of
+#: its own (closed_by_run). Unset (every other server): all of them stand.
+SWITCHES_ENV_VAR = "CK3_SWITCHES"
+SESSION_SWITCH_ACTIONS = ("add", "release", "experimental_flags", "set_experimental")
+SESSION_SWITCH_ARGS = ("disable_native_ai", "enabled", "flag")
 CLOCK_OWNER_ENV = "env"
 
 
@@ -1890,6 +2026,12 @@ def clock_owned_by_env(environ=None) -> bool:
     import os as _o
     env = _o.environ if environ is None else environ
     return str(env.get(CLOCK_OWNER_ENV_VAR) or "").strip().lower() == CLOCK_OWNER_ENV
+
+
+def switches_closed(environ=None) -> bool:
+    import os as _o
+    env = _o.environ if environ is None else environ
+    return str(env.get(SWITCHES_ENV_VAR) or "").strip().lower() == "closed"
 
 
 #: The game speed range. THE DEFINITION IS THE BRIDGE'S: game_set_speed
@@ -1909,20 +2051,13 @@ INTENT_TO_ACT: dict[str, dict[str, Any]] = {
     "mint_title":     {"type": "create_title"},
     "take_decision":  {"type": "decision"},
     "interact":       {"type": "interaction"},
-    "convert_faith":  {"type": "faith"},
-    "convert_culture":{"type": "culture"},
-    "set_doctrine":   {"type": "faith"},   # doctrine mode of faith
     "change_law":     {"type": "law"},
     "council_task":   {"type": "council_task"},
-    "appoint":        {"type": "appoint"},
     "lifestyle":      {"type": "lifestyle"},
-    "set_education_focus": {"type": "set_education_focus"},  # §2 child education focus
     "build":          {"type": "building"},
     # REMOVED: order_siege intent def deleted per design (agent does not drive army micro).
     "men_at_arms":    {"type": "maa"},
     "hire_merc":      {"type": "hire_mercenary"},
-    "move_capital":   {"type": "move_capital"},
-    "set_obligation": {"type": "contract"},
     "scheme":         {"type": "scheme"},
     # The war intents: each sends one character interaction and has
     # a dedicated branch in do_impl that finds the war and the recipient, sends,
@@ -1943,7 +2078,7 @@ _CANCEL_PENDING_INTENT = "cancel_pending"
 # write with a second read of the game's member list, which resolve_act cannot.
 _FACTION_INTENT = "faction"
 
-# do(intent="set_policy", args={policy: join_liege_wars|stay_out_of_liege_factions,
+# do(intent="set_policy", args={policy: stay_out_of_liege_factions,
 # on: true|false}) is served by _do_set_policy: a standing policy the
 # game holds between the seat's turns (the policy mod, ck3agent/policy_mod/).
 _POLICY_INTENT = "set_policy"
@@ -1953,7 +2088,7 @@ _POLICY_INTENT = "set_policy"
 # class's standing answer.
 _PROPOSAL_INTENT = "answer_proposal"
 
-# do(intent="end_war", args={enemy_id, terms: we_win|white_peace|we_yield, check})
+# do(intent="end_war", args={enemy_id, terms: we_win|we_yield, check})
 # is served by _do_end_war: the script layer's end_war template ENDS a
 # war the actor leads against that enemy leader with the casus belli's own outcome.
 # It is not an offer and the enemy is not asked (make_peace is the native offer).
@@ -2009,15 +2144,17 @@ def _send_options_list(raw) -> list:
     return out
 
 
-async def _own_descendants(gw, actor_id: int, depth: int = KIN_GUARD_DEPTH) -> set:
+async def _own_descendants(gw, actor_id: int, depth: int = KIN_GUARD_DEPTH) -> tuple:
     """The actor's children, grandchildren, ... to `depth` generations, from
-    query_character's children lists (bare ids)."""
+    query_character's children lists (bare ids); and whether every list read."""
     found: set = set()
+    whole = True
     frontier = [actor_id]
     for _ in range(max(1, depth)):
         nxt = []
         for cid in frontier:
             sect = _char_section(await gw.read("query_character", {"character_id": cid}))
+            whole = whole and isinstance(sect.get("children"), list)
             for ch in sect.get("children") or []:      # bare ids (build_char_profile)
                 kid = _as_int(ch)
                 if kid and kid not in found:
@@ -2026,64 +2163,442 @@ async def _own_descendants(gw, actor_id: int, depth: int = KIN_GUARD_DEPTH) -> s
         frontier = nxt
         if not frontier:
             break
-    return found
+    return found, whole
 
 
-#: The bridge's council write (appoint_councillor) swaps two OCCUPIED seats;
-#: it has no path that fills a vacant one (re/findings/re_council_vacant_fill_status.md).
-APPOINT_VACANT = ("this seat is vacant; the game's AI fills a vacant seat itself, in its own time (not read)")
+CONVERT_AT_WAR = "convert_at_war_interaction"
+#: What the game asks of an AI ruler before he may send it (00_religious_interactions.txt convert_at_war_interaction,
+#: ai_potential), and of a player not.
+CONVERT_AT_WAR_AI = "the game does not let your ruler send this now; why is not told, and it may at another time"
 
 
-async def _appoint_seat(gw, a: dict, actor_id: int) -> Optional[dict]:
-    """do(intent='appoint'): `seat` named as the council reads it (councillor_steward, or
-    steward) becomes the seat's position_id from query_council, in place in `a`. A refusal
-    before anything is sent: no such seat, or a vacant one (APPOINT_VACANT)."""
-    seat = a.get("seat") if a.get("seat") is not None else a.get("position_id")
-    if seat is None or _as_int(seat):
-        return None
-    name = str(seat).strip().lower()
-    rows = (await gw.read("query_council", {"character_id": actor_id}) or {}).get("council")
-    if not isinstance(rows, list):
-        return why_blocked("gate_introspection_unavailable", raw_reason="query_council_unanswered",
-                           summary="the council read did not answer, so the seat could not be found")
-    row = next((r for r in rows if isinstance(r, dict) and str(r.get("position_key") or "").lower()
-                in (name, "councillor_" + name)), None)
-    if row is None:
-        return why_blocked("name_not_found", raw_reason="seat_not_on_council",
-                           summary=f"no council seat {seat!r}; seats: " + ", ".join(
-                               str(r.get("position_key")) for r in rows if isinstance(r, dict)))
-    holder = _as_int(row.get("holder_id"))
-    if row.get("vacant") is True or holder in (0, 0xFFFFFF):
-        return why_blocked("council_seat_vacant", raw_reason="vacant_seat_fill_unsupported",
-                           summary=APPOINT_VACANT)
-    # The bridge's write is the game's seat SWAP
-    # (both characters already on the council, do_appoint_councillor); a courtier who is
-    # not a councillor cannot be seated by it, so that is refused here, naming the rule
-    who = _as_int(a.get("character_id"))
-    seated = {_as_int(r.get("holder_id")) for r in rows if isinstance(r, dict)} - {0, 0xFFFFFF}
-    if who and who not in seated:
-        return why_blocked("target_ineligible", raw_reason="appointee_not_on_council",
-                           summary=APPOINT_SWAP_ONLY.format(who=who),
-                           measured={"seated": sorted(seated)})
-    a.pop("seat", None)
-    a["position_id"] = _as_int(row.get("position_id"))
-    _APPOINT_HOLDER[(actor_id, a["position_id"])] = holder
+async def _convert_at_war_guard(gw, actor_id: int, target_id: int) -> dict | None:
+    """Your ruler's own AI picks whose faith he takes, among all who attack him in a holy war, so it is sent only when the
+    one named is the only one. None to send."""
+    if not target_id:
+        return why_blocked("missing_required_argument",
+                           summary=f"{CONVERT_AT_WAR} needs target_id: the attacker who leads the holy war against you")
+    raw = await gw.read("get_active_wars", {"character_id": actor_id})
+    rows = raw.get("wars") if isinstance(raw, dict) else None
+    if not isinstance(rows, list) or raw.get("degraded") or raw.get("fault"):
+        return why_blocked("read_timeout", summary="your open wars did not read in full, so who attacks you is not known. "
+                                                   "Nothing was sent")
+    foes = sorted({_as_int(w.get("attacker_id")) for w in rows if isinstance(w, dict) and _as_int(w.get("defender_id")) == actor_id})
+    if target_id not in foes:
+        return why_blocked("target_ineligible", raw_reason="not_your_attacker",
+                           summary=f"none of your wars reads as led by {target_id} with you as its first defender. Nothing was sent",
+                           measured={"attackers": foes})
+    offered = {}
+    for f in foes:
+        r = await gw.read("query_trigger_result", {"interaction_type": CONVERT_AT_WAR, "actor_id": actor_id, "target_id": f,
+                                                  "trigger_slot": -1})
+        offered[f] = next((x.get("result") for x in (r.get("results") if isinstance(r, dict) else None) or []
+                           if isinstance(x, dict) and x.get("slot") == 0), None)
+    if any(not isinstance(v, bool) for v in offered.values()):
+        return why_blocked("read_timeout", summary="whether the game offers it against each of your attackers did not read. "
+                                                   "Nothing was sent", measured={"attackers": foes})
+    if not offered[target_id]:
+        return why_blocked("target_ineligible", raw_reason="is_shown",
+                           summary=(f"the game does not offer it against {target_id} now (among what it asks: a holy war of his on you as its first "
+                                    "defender, another faith than yours, and that he is not your liege or spouse). Nothing was sent"))
+    others = [f for f, v in offered.items() if v and f != target_id]
+    if others:
+        return why_blocked("target_ineligible", raw_reason="more_than_one_holy_war",
+                           summary=(f"{others} also attack you in a holy war, and your ruler's own AI would choose whose faith he "
+                                    "takes, perhaps not the one you name. Nothing was sent. End the other war first"),
+                           measured={"holy_war_attackers": [f for f, v in offered.items() if v]})
     return None
 
 
-#: (actor, position_id) -> the holder query_council read before the last appoint
-_APPOINT_HOLDER: dict = {}
+#: The laws the bridge puts to the game's own check, which asks less than the window does (below) (action_handlers.cpp is_high_stakes_law); it sets every other law
+#: without asking the game's conditions, so none of those is sent. The whole name, in plain letters
+CHECKED_LAWS = re.compile(r"(crown_authority|tribal_authority)_\d|[a-z0-9_]*succession[a-z0-9_]*")
 
-#: What the bridge's appoint write is (bridge/src/action_handlers.cpp
-#: do_appoint_councillor: the game's swap leaf, two seated councillors trade seats).
-APPOINT_SWAP_ONLY = ("{who} is not on your council: the bridge's appoint is the game's seat swap, so it "
-                     "only trades seats between two councillors already seated; a courtier joins the "
-                     "council when the game's AI seats him. Nothing was sent")
-#: The bridge read an occupied seat as vacant (its holder read at
-#: the position object disagrees with query_council's); said as that, never as "vacant".
-APPOINT_READ_DISAGREES = ("query_council reads this seat held by {holder}, and the bridge's own seat read "
-                          "in the appoint write found it empty, so the write refused it as vacant: the two "
-                          "reads disagree (a bridge defect, not the game's refusal). Nothing changed")
+
+#: The laws the game's title window offers for one title. Its check of a title law does not ask should_show_for_title, by
+#: which the window leaves out the others (a gender law on one title, the ministries', the confederation's)
+TITLE_LAWS = tuple(f"{x}_elective_succession_law" for x in ("feudal", "princely", "saxon", "scandinavian", "gaelic", "tribal"))
+
+
+#: The succession laws a ruler of each government may set on his realm. The game's check of a law does not ask what its window does
+#: before it lists one: the law's `potential` and `can_realm_have`, and whether the ruler may change the group at all
+#: (common/laws/00_succession_laws.txt). So a law is sent only from this list, and none for a government that is not on it
+_PARTITIONS = ("confederate_partition_succession_law", "partition_succession_law", "high_partition_succession_law")
+_SINGLE = ("single_heir_succession_law", "single_heir_succession_law_youngest")
+REALM_SUCCESSION_LAWS = {"feudal_government": _PARTITIONS + _SINGLE, "tribal_government": _PARTITIONS + _SINGLE,
+                         "clan_government": _SINGLE}
+
+
+async def government_read(gw, actor_id: int) -> Optional[str]:
+    """The key of the ruler's government, None when it did not read."""
+    t = await seat_read(gw, "query_maa_types", {}, actor_id)
+    gov = t.get("government") if isinstance(t, dict) and t.get("success") is not False and not t.get("degraded") else None
+    return gov if isinstance(gov, str) and gov else None
+
+
+async def realm_succession_refused(gw, actor_id: int, law: str, known: Optional[dict] = None) -> Optional[dict]:
+    """Why the ruler's own law window would not list this succession law for his realm; None when it would. `known`: the
+    government already read, {"government": key or None}."""
+    if "succession" not in law:
+        return None
+    if not any(law in laws for laws in REALM_SUCCESSION_LAWS.values()):
+        gov = ""                                                     # no government on the list has it: nothing to read
+    else:
+        gov = known["government"] if known else await government_read(gw, actor_id)
+        if not gov:
+            return why_blocked("read_timeout", raw_reason="government_unread",
+                               summary=f"your government did not read, so whether your window lists {law} is not known. Nothing was sent")
+    if law in REALM_SUCCESSION_LAWS.get(gov, ()):
+        return None
+    return why_blocked("not_a_player_action", raw_reason="law_not_offered",
+                       summary=(f"{law}: this toolkit sets a realm's succession law only where the ruler's window is known to list it "
+                                "(feudal, tribal and clan rulers, a short list each), and the game's check of the law does not ask that. "
+                                "Nothing was sent"),
+                       measured={"your_government": gov or "not read", "open_to_it": list(REALM_SUCCESSION_LAWS.get(gov, ()))})
+
+
+def law_is_checked(law: Any, on_a_title: bool = False) -> bool:
+    law = str(law or "")
+    return law in TITLE_LAWS if on_a_title else bool(CHECKED_LAWS.fullmatch(law))
+
+
+#: What the count of regiments leaves out (the listing's warning says it too)
+MAA_CAP_LESS = "; a dynasty's fifth warfare legacy adds one that is not counted here"
+
+
+async def maa_inputs(gw, actor_id: int, types: Optional[dict] = None) -> dict:
+    """What maa_rules decides on: the ruler's government, the regiments he has, his tier, what his culture knows."""
+    t = types if isinstance(types, dict) else await seat_read(gw, "query_maa_types", {}, actor_id)
+    t = t if isinstance(t, dict) else {}
+    ch = _char_section(await gw.read("query_character", {"character_id": actor_id}))
+    known = await known_innovations(gw, actor_id, ch)
+    have = (t.get("regiment_refs") or {}).get("personal") if isinstance(t.get("regiment_refs"), dict) else None
+    return {"government": t.get("government"), "known": known,
+            "have": have if isinstance(have, int) and have >= 0 else None,
+            "cap": _maa.cap(_as_int(ch.get("ruler_tier")), t.get("government"), known)}
+
+
+async def maa_verdicts(gw, actor_id: int, types: list) -> dict:
+    """{type: (True or False, the game's words)} of the types the game's own check of the recruit answered for (query_maa_check:
+    the check the recruit itself runs, nothing sent); a type it did not answer for is absent."""
+    if not types:
+        return {}
+    got = await gw.read("query_maa_check", {"actor_id": actor_id, "maa_types": [str(t) for t in types][:MAA_CHECK_MAX]})
+    got = got if isinstance(got, dict) and got.get("success") is True and not got.get("degraded") else {}
+    return {r["maa_type"]: (r["recruitable"], str(r.get("game_reason") or "").strip()) for r in got.get("rows") or []
+            if isinstance(r, dict) and r.get("success") is True and isinstance(r.get("recruitable"), bool) and r.get("maa_type")}
+
+
+def maa_no(words: str) -> str:
+    return f"the game refuses it now: {words}" if words else "the game refuses it now, and gives no words for it"
+
+
+#: The most types one query_maa_check takes (the bridge's list, action_handlers.cpp kConstructionCheckMaxBuildings)
+MAA_CHECK_MAX = 128
+#: A type the game passes and this toolkit does not send
+MAA_NOT_SENT = ("the game's own check passes it; this toolkit recruits no type that hangs on a tradition of your culture, a dynasty legacy, "
+                "an accolade or another government")
+
+#: common/defines FOCUS_ADULT_COOLDOWN_MONTHS; the game's window refuses a change sooner, the bridge's write does not
+FOCUS_COOLDOWN_MONTHS = 60
+#: The first days of the game's bookmarks: a player picks his first focus then, whatever the AI had picked that day
+START_DATES = ((867, 1, 1), (1066, 9, 15), (1178, 10, 1))
+#: The game's dates are hours since year -5000, 365 days a year (bridge/include/game_date.h DATE_EPOCH)
+_DATE_EPOCH, _MONTH_DAYS = 43800000, (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
+def game_date_of(raw: Any) -> Optional[tuple]:
+    """(year, month, day) of the game's own date number, or of a date told as "1066.9.15"; None when it is none."""
+    if isinstance(raw, str):
+        told = raw.split(".")
+        return tuple(map(int, told)) if len(told) == 3 and all(x.isdigit() for x in told) else None
+    if not isinstance(raw, int) or raw <= _DATE_EPOCH:
+        return None
+    year, day = divmod((raw - _DATE_EPOCH) // 24, 365)
+    for m, n in enumerate(_MONTH_DAYS, 1):
+        if day < n:
+            return year, m, day + 1
+        day -= n
+    return None
+
+
+#: The focuses of common/focuses/00_lifestyle_focuses.txt a ruler with land may have; the others are a landless
+#: adventurer's or a wanderer's
+RULER_FOCUSES = frozenset(f"{k}_focus" for k in (
+    "diplomacy_foreign_affairs", "diplomacy_majesty", "diplomacy_family", "martial_strategy", "martial_authority",
+    "martial_chivalry", "intrigue_skulduggery", "intrigue_temptation", "intrigue_intimidation", "stewardship_wealth",
+    "stewardship_domain", "stewardship_duty", "learning_medicine", "learning_scholarship", "learning_theology"))
+ADULT = 16
+
+
+async def _focus_guard(gw, actor_id: int, focus: str) -> dict | None:
+    if focus not in RULER_FOCUSES:
+        return why_blocked("target_ineligible", raw_reason="focus_not_for_this_ruler",
+                           summary=f"{focus} is not one of the focuses this tool sends for a ruler with land. Nothing was sent. "
+                                   f"Open: {', '.join(sorted(RULER_FOCUSES))}")
+    gov = await government_read(gw, actor_id)
+    if not gov or gov == "landless_adventurer_government":
+        return why_blocked("target_ineligible" if gov else "read_timeout", raw_reason="focus_needs_land",
+                           summary=(f"{focus} is for a ruler with land, and yours is a landless adventurer" if gov else
+                                    "your ruler's government did not read, and a landless one has other focuses") + ". Nothing was sent")
+    age = _as_int(_char_section(await gw.read("query_character", {"character_id": actor_id})).get("age"))
+    if age < ADULT:
+        return why_blocked("target_ineligible" if age else "read_timeout", raw_reason="focus_needs_an_adult",
+                           summary=(f"your ruler is {age}: a focus is an adult's, from {ADULT}" if age else
+                                    "your ruler's age did not read, and only an adult has a focus") + ". Nothing was sent")
+    r = await gw.read("query_lifestyle", {"character_id": actor_id})
+    r = r if isinstance(r, dict) else {}
+    if "current_focus" in r and r["current_focus"] is None and r.get("focus_date_set") is None and not (r.get("degraded") or r.get("incomplete")):
+        return None                             # no focus yet: the first pick is free
+    was, now = game_date_of(r.get("focus_date_set")), str(r.get("game_date") or (gw.game() or {}).get("date") or "").split(".")
+    if was is None or len(now) != 3 or not all(x.isdigit() for x in now):
+        return why_blocked("read_timeout", summary="when your focus was last set did not read, and it may change only every "
+                                                   f"{FOCUS_COOLDOWN_MONTHS} months. Nothing was sent")
+    today = tuple(map(int, now))
+    again = (was[0] + FOCUS_COOLDOWN_MONTHS // 12, was[1], was[2])
+    if today >= again or today == was and today in START_DATES:
+        return None
+    return why_blocked("cooldown_active", raw_reason="focus_cooldown",
+                       summary=(f"your focus was set on {'.'.join(map(str, was))} and may change every {FOCUS_COOLDOWN_MONTHS} months: "
+                                f"not before {'.'.join(map(str, again))}. Nothing was sent"),
+                       measured={"focus_set": ".".join(map(str, was)), "again_from": ".".join(map(str, again))})
+
+
+#: Every interaction that takes a title, and the one that takes a pair, as its window does (the bridge's table,
+#: interaction_window.h, which also asks who holds the title and whose court or child each of the pair is).
+TITLE_INTERACTIONS = ("grant_titles_interaction", "revoke_title_interaction", "buy_claim_interaction",
+                      "hof_ask_for_claim_interaction")
+PAIR_INTERACTION = "arrange_marriage_interaction"
+#: The two others whose window lists people to pick, and which (the bridge's asked_as_played.h kRules, which asks whose
+#: vassal or whose court each is), and one more that takes a title: open with the switch for such acts (reopened.ACTS).
+FURTHER_PEOPLE = {"grant_vassal_interaction": ("secondary_actor_id",),
+                  "educate_child_interaction": ("secondary_actor_id", "secondary_recipient_id")}
+CLAIM_LIEGE_TITLE = "vassal_claim_liege_title_interaction"
+
+
+def window_args_refused(a: dict) -> dict | None:
+    """An interact call with a title or further people this toolkit does not send with its interaction, or without
+    those it needs. None to send."""
+    name = str(a.get("interaction") or a.get("interaction_type") or "").strip()
+    full = name if name.endswith("_interaction") or name == "start_abduct" else f"{name}_interaction"
+    pair = [k for k in ("secondary_actor_id", "secondary_recipient_id") if _as_int(a.get(k))]
+    acts = _reopened.on(_reopened.ACTS)
+    titled = (*TITLE_INTERACTIONS, CLAIM_LIEGE_TITLE) if acts else TITLE_INTERACTIONS
+    if full != PAIR_INTERACTION and set(pair) - set(FURTHER_PEOPLE.get(full, ()) if acts else ()):
+        return why_blocked("invalid_argument", raw_reason="secondary_not_offered",
+                           summary=f"this toolkit sends {name} without a further person. Leave out {' and '.join(pair)}. Nothing was sent",
+                           fix={"rejected_fields": pair})
+    if _as_int(a.get("title_id")) and full not in titled:
+        return why_blocked("invalid_argument", raw_reason="title_not_offered",
+                           summary=f"this toolkit sends {name} without a title. Leave out title_id. Nothing was sent", fix={"rejected_fields": ["title_id"]})
+    if full in titled and _as_int(a.get("title_id")) <= 0:
+        return why_blocked("missing_required_argument", raw_reason="title_required",
+                           summary=f"{name} needs title_id, the title it is about. Nothing was sent", fix={"rejected_fields": ["title_id"]})
+    if full == PAIR_INTERACTION and len(pair) != 2:
+        return why_blocked("missing_required_argument", raw_reason="pair_required",
+                           summary=(f"{name} needs secondary_actor_id (you, or one of your court or children) and "
+                                    "secondary_recipient_id (target_id himself, or one of his court or children). Nothing was sent"),
+                           fix={"rejected_fields": ["secondary_actor_id", "secondary_recipient_id"]})
+    import ai_terms  # noqa: PLC0415 - the one list
+    if ai_terms.closed_option(a.get("send_options")):
+        return why_blocked("not_a_player_action", raw_reason="option_closed", summary=ai_terms.PROMISE_NOTE,
+                           fix={"rejected_fields": ["send_options"]})
+    return None
+
+
+#: 00_prison_interactions.txt: a prisoner of the attacker's house executed in this war gives prestige by the ruler's honor, the
+#: more the lower it is (9,900 at -100), and honor is a weight the seat writes.
+HOUSE_PRISONER_CB = "fp3_free_house_member_cb"
+
+
+async def _execution_guard(gw, actor_id: int, a: dict) -> dict | None:
+    name = str(a.get("interaction") or a.get("interaction_type") or "").strip().removesuffix("_interaction")
+    if name != "execute_prisoner":
+        return None
+    raw = await gw.read("get_active_wars", {"character_id": actor_id})
+    wars = raw.get("wars") if isinstance(raw, dict) and raw.get("success") is not False else None
+    if not isinstance(wars, list) or raw.get("degraded") or any(not isinstance(w, dict) or not w.get("cb_type") for w in wars):
+        return why_blocked("read_timeout", summary="your wars did not read, and in one kind of war this toolkit sends no execution. Nothing was sent")
+    if any(w["cb_type"] == HOUSE_PRISONER_CB for w in wars):
+        return why_blocked("not_a_player_action", raw_reason="execution_in_house_war",
+                           summary=("this toolkit sends no execution while a house fights you for its imprisoned member: the game would pay you prestige by "
+                                    "your honor, which this toolkit can set. Nothing was sent"))
+    if set(_send_options_list(a.get("send_options"))) == {"execution_beheaded"}:       # beside another the game keeps only the last
+        return None
+    me = _char_section(await gw.read("query_character", {"character_id": actor_id}))
+    faith, traits = me.get("faith_key"), me.get("traits")
+    names = {str((t or {}).get("name") if isinstance(t, dict) else t) for t in traits} if isinstance(traits, list) else None
+    if me.get("degraded") or not faith or names is None or HEAD_FAITHS.search(str(faith).lower()) or names & HEAD_TRAITS:
+        return why_blocked("not_a_player_action", raw_reason="execution_keeps_the_head", fix={"rejected_fields": ["send_options"]},
+                           summary=("a ruler of your faith or traits (or they did not read) may keep the head, and the game would give it to you beside "
+                                    "any other way of execution: a player has to choose it. Name send_options ['execution_beheaded'], and no other. Nothing was sent"))
+    return None
+
+
+#: Who may keep a prisoner's head (mpo_scripted_triggers.txt mpo_keep_prisoners_heads_trigger): the Tengri religion, a faith made in the
+#: game (its religion is not read) counted with it, and two traits.
+HEAD_FAITHS = re.compile(r"tengri|custom|^faith|\d")
+HEAD_TRAITS = frozenset(("greatest_of_khans", "nomadic_philosophy"))
+#: Council tasks whose effect grows month by month for a player and is whole at once for a ruler the game's AI plays (the task's own
+#: on_monthly asks liege = { is_ai = no }; common/council_tasks, script_values/99_*_values.txt).
+EASED_TASKS = re.compile(r"task_(foreign_affairs|domestic_affairs|religious_relations|manage_guards|culture_minister|kurultai_(domestic_affairs|culture)_\d|"
+                         r"republic_(assembly_preparation|trade_logistics|market_oversight))")
+#: Tasks set on another ruler's court (task_type_court): the ruler named is not checked here, so no call can set one.
+COURT_TASKS = re.compile(r"task_(find_secrets|bestow_royal_favor)(_minister_of_\w+)?")
+#: Tasks that end by themselves for a ruler the game's AI plays (is_ai = yes in the task's on_finish_task_county)
+TASK_ENDS = {
+    "task_develop_county": ("for your ruler this task ends by itself each time the county gains a level of prosperity, and the steward goes "
+                            "back to his default task: set it again then. For a player it ends only at the highest level"),
+}
+#: Tasks whose county the game asks more of when its AI plays the ruler (is_ai = yes in the task's potential_county): what it
+#: then asks, in words. The bridge's check is the game's for this ruler, so it asks this too, and says only no.
+NARROWED_TASKS = {
+    "task_develop_county": ("for your ruler only your capital county, or a county you hold yourself with farmland, floodplains or an oasis; for a "
+                            "duke or higher its culture must also be near his own, but for some directives of a liege; a player may "
+                            "take any county of his realm"),
+    "task_conversion": ("for your ruler some counties need more than another faith or rite: a popular opinion low enough, a holy site of your "
+                        "faith there, or a zealous ruler; a player needs none of these"),
+    "task_promote_culture": "for your ruler some pairs of cultures are shut and an accepted culture mostly is; a player has neither limit",
+    "task_accept_culture": ("for your ruler some pairs of cultures are shut, and without a liege's directive only your capital county, or a "
+                            "realm whose capital is near your own culture; a player has no such limit"),
+    "task_convince_dejure": ("for your ruler only a county beside your own realm's, and only if you are above a count or have no liege; a "
+                             "player has no such limit"),
+    "task_kurultai_exploit_area": "for your ruler not the holder's capital county; a player has no such limit",
+}
+
+
+def task_ends(task: Any) -> Optional[str]:
+    """How a task ends by itself for a ruler the game's AI plays where a player's goes on, None for one that does not."""
+    return TASK_ENDS.get(re.sub(r"_minister_of_\w+$|_\d$", "", str(task or "").strip().lower()))
+
+
+def narrowed_task(task: Any) -> Optional[str]:
+    """What the game asks more of this ruler than of a player for the task, None when nothing."""
+    t = re.sub(r"_minister_of_\w+$|_\d$", "", str(task or "").strip().lower())
+    return NARROWED_TASKS.get(t)
+
+
+#: The tasks set on a county (task_type_county, and the ministries' own versions of them); no other takes a title.
+TITLE_TASKS = re.compile(r"task_(integrate_title|conversion|grow_settlements|fabricate_claim|increase_control|develop_county|promote_culture|accept_culture|"
+                          r"convince_dejure|kurultai_(fertility|control|exploit_area)_\d)(_minister_of_\w+)?")
+
+
+async def _scheme_window_guard(gw, actor_id: int, a: dict) -> dict | None:
+    """One of the three schemes a switch opens is started only when what a player sees before he starts it was read."""
+    name = str(a.get("interaction") or a.get("interaction_type") or "").strip()
+    name = name if name in _reopened.SCHEMES else f"{name}_interaction"
+    if name not in _reopened.schemes() or not _as_int(a.get("target_id")):
+        return None
+    him = _as_int(a.get("target_id"))
+    shown, why = await _read_scheme_window(gw, actor_id, him, name)
+    if not shown:
+        return scheme_window_refusal(why)
+    if _scheme_window.may_end_one(shown) and a.get("confirm_ends_scheme") is not True:
+        _scheme_window.not_started(actor_id, him, name)
+        # What the game refuses anyway ends nothing: its own no comes first, or the ruler confirms a loss for nothing.
+        chk = _check_row(await gw.read("query_interaction_check", {"actor_id": actor_id, "interaction_type": name, "candidates": [him]}), him)
+        if chk is not None and chk.get("sendable") is not True:
+            return _acceptance_fields(chk, name)["refused"]
+        return why_blocked("target_ineligible", raw_reason="ends_running_scheme", summary=_scheme_window.MAY_END,
+                           measured={"before_you_start": shown},
+                           fix={"tool": "do", "args": {"intent": "interact", "args": dict(a, confirm_ends_scheme=True)}})
+    return None
+
+
+async def _read_scheme_window(gw, actor_id: int, target_id: int, interaction: str) -> tuple:
+    if not callable(getattr(gw, "write", None)):
+        return None, "this session only reads"
+    return await _scheme_window.window(lambda t, p: _script_write(gw, t, p), actor_id, target_id, interaction, (gw.game() or {}).get("date"))
+
+
+def scheme_window_refusal(why: str) -> dict:
+    return why_blocked("engine_unreachable", raw_reason="scheme_window_unread", summary=_scheme_window.UNREAD.format(why=why))
+
+
+async def _unchecked_lever_guard(gw, intent: str, actor_id: int, a: dict) -> dict | None:
+    """The writes the bridge carries out without the game's own check, held here to what a player may do. None to send."""
+    if not isinstance(a.get("check"), (bool, type(None))):
+        return why_blocked("invalid_argument", raw_reason="check_not_boolean",
+                           summary="check is true or false, not a text: read as one it could send what you meant only to ask. Nothing was sent",
+                           fix={"rejected_fields": ["check"]})
+    if intent == "interact":
+        return window_args_refused(a) or await _execution_guard(gw, actor_id, a) or await _scheme_window_guard(gw, actor_id, a)
+    if intent == "take_decision" and ai_terms.closed_decision(a.get("decision"), a.get("option")):
+        return why_blocked("not_a_player_action", raw_reason="decision_terms_for_ai",
+                           summary=ai_terms.closed_decision(a.get("decision"), a.get("option")))
+    for k in {"change_law": ("law",), "build": ("building",), "take_decision": ("decision",)}.get(intent, ()):
+        if not isinstance(a.get(k), (str, type(None))):
+            return why_blocked("invalid_argument", raw_reason=f"{k}_not_text", summary=f"{k} is one name, as text. Nothing was sent",
+                               fix={"rejected_fields": [k]})
+    if intent == "change_law" and a.get("scope") not in (None, "", "realm", "title"):
+        return why_blocked("invalid_argument", raw_reason="scope_unknown", fix={"rejected_fields": ["scope"]},
+                           summary='scope is "title" (with title_id) or "realm", the default. Nothing was sent')
+    if intent == "change_law" and a.get("scope") != "title" and a.get("title_id") not in (None, "", 0, "0"):
+        return why_blocked("invalid_argument", raw_reason="scope_missing", fix={"rejected_fields": ["title_id", "scope"]},
+                           summary=("a title is named and scope is not \"title\": this would change the whole realm's law. Give scope=\"title\" "
+                                    "for the title's own law, or leave title_id out. Nothing was sent"))
+    if intent == "change_law" and a.get("scope") == "title" and a.get("law") and not law_is_checked(a["law"], True):
+        return why_blocked("not_a_player_action", raw_reason="law_not_offered",
+                           summary=(f"{a['law']}: this toolkit does not set it on one title. Nothing was sent. The laws it sets on one title are "
+                                    + ", ".join(TITLE_LAWS)))
+    if intent == "change_law" and a.get("scope") != "title" and a.get("law") and not law_is_checked(a["law"]):
+        return why_blocked("not_a_player_action", raw_reason="law_not_checked",
+                           summary=(f"{a['law']}: this toolkit changes crown authority, tribal authority and succession laws only. "
+                                    "It would set any other law without asking the game's conditions. Nothing was sent"))
+    if intent == "change_law" and a.get("scope") != "title" and a.get("law"):
+        return await realm_succession_refused(gw, actor_id, a["law"])
+    if intent == "lifestyle" and a.get("focus") and not a.get("perk"):
+        if str(a["focus"]).strip().lower().startswith("education"):
+            return why_blocked("not_a_player_action", raw_reason="education_focus_closed",
+                               summary=PARITY_RETIRED_INTENTS["set_education_focus"] + ". Nothing was sent")
+        return await _focus_guard(gw, actor_id, str(a["focus"]).strip())
+    if intent == "council_task" and _reopened.on(_reopened.ACTS) and SPY_TASK.fullmatch(str(a.get("task") or "").strip().lower()):
+        if a.get("target_title_id") not in (None, "", 0, "0"):
+            return why_blocked("invalid_argument", raw_reason="task_takes_no_title", fix={"rejected_fields": ["target_title_id"]},
+                               summary=f"{a['task']} is set on a ruler's court: leave target_title_id out. Nothing was sent")
+        if _as_int(a.get("target_character_id")):
+            return None                             # the game's own check of him is the bridge's, before it sets the task
+        return why_blocked("missing_required_argument", raw_reason="target_character_required", summary=SPY_WORDS["target_character_required"])
+    if intent == "council_task" and COURT_TASKS.fullmatch(str(a.get("task") or "").strip().lower()):
+        return why_blocked("not_a_player_action", raw_reason="council_court_task_closed",
+                           summary=(f"{str(a['task']).strip()} is set on another ruler's court, and this toolkit cannot name one: no call "
+                                    "here sets it. Nothing was sent. The game's AI sets it when it chooses"))
+    if intent == "council_task" and _as_int(a.get("target_character_id")):
+        return why_blocked("not_a_player_action", raw_reason="council_target_not_checked",
+                           summary=("this toolkit sets no council task on a named person: it cannot ask the game's check of the task "
+                                    "about him. Nothing was sent"))
+    if intent == "council_task":
+        task = str(a.get("task") or "").strip().lower()
+        if EASED_TASKS.fullmatch(task):
+            return why_blocked("not_a_player_action", raw_reason="council_task_terms_for_ai",
+                               summary=(f"this toolkit does not set {task}: it does not give you what it gives a player (most such tasks: at once, what a player's builds up over 24 months). "
+                                        "Nothing was sent. The game's AI sets it when it chooses"))
+        if a.get("target_title_id") not in (None, "", 0, "0") and not TITLE_TASKS.fullmatch(task):
+            return why_blocked("invalid_argument", raw_reason="task_takes_no_title", fix={"rejected_fields": ["target_title_id"]},
+                               summary=f"{task or 'this task'} is sent here without a county: leave target_title_id out. Nothing was sent")
+    if intent != "men_at_arms":
+        return None
+    act = str(a.get("action") or "recruit")
+    if act in ("station", "unstation"):
+        return why_blocked("engine_unreachable", raw_reason="station_closed",
+                           summary=("this toolkit does not station a regiment: the place you name does not reach the game as that place. "
+                                    "Nothing was sent. The game's AI stations your regiments"))
+    if act != "recruit" or not a.get("maa_type"):
+        return None
+    mt = str(a["maa_type"])
+    said = (await maa_verdicts(gw, actor_id, [mt])).get(mt)
+    if said and not said[0]:
+        return why_blocked("target_ineligible", raw_reason="refused_by_game", summary=f"{mt}: {maa_no(said[1])}. Nothing was sent")
+    i = await maa_inputs(gw, actor_id)
+    why = _maa.locked(mt, i["government"], i["known"])
+    if said and why != _maa.NOT_READ:
+        return None                             # the game's yes stands before what this toolkit reads out of its files
+    if said:
+        return why_blocked("not_a_player_action", raw_reason="maa_locked", summary=f"{mt}: {MAA_NOT_SENT}. Nothing was sent")
+    if why:
+        return why_blocked("target_ineligible" if i["government"] and i["known"] is not None else "read_timeout",
+                           raw_reason="maa_locked", summary=f"{a['maa_type']}: {why}. Nothing was sent")
+    return None                                 # how many he may have, the game's own check answers when it is sent
 
 
 async def _hof_claim_guard(gw, actor_id: int, holder_id: int, title_id: Any) -> dict | None:
@@ -2113,10 +2628,15 @@ GRANT_TITLES_INTERACTION = "grant_titles_interaction"
 #: gives, named on its refusal and on the game's word-less one.
 GRANT_NOT_CHECKED = ("an unlanded recipient's court: he must be your courtier or a guest of your "
                      "pool (no read gives a courtier's court)",
-                     "can_be_granted_titles_by (his government, gender and faith laws)",
+                     "his government, gender and faith laws",
+                     "of an independent ruler: whether he is the head of your faith, the only one the game lets you grant to",
+                     "when your realm's law is a partition and he is your realm's heir: that he stands to inherit the title "
+                     "already (else the game refuses the grant)",
                      "that you hold more than one title (baronies included)")
 #: Traits the interaction refuses a recipient for (is_valid_showing_failures_only).
 GRANT_BARRING_TRAITS = frozenset({"devoted", "gallivanter"})
+#: The governments flagged government_is_theocracy (common/governments), whose ruler may grant to a devoted one
+THEOCRACIES = frozenset({"theocracy_government", "ecclesiastical_government"})
 
 
 #: The most lieges _liege_chain reads above a recipient (count, duke, king, emperor, and a margin)
@@ -2166,17 +2686,20 @@ async def _grant_guard(gw, actor_id: int, target_id: int) -> dict | None:
         # only a direct vassal is provable (liege_id); a deeper one is left to the game.
         chain = None
         if lieges and actor_id not in lieges and my_top != actor_id:
-            # (a Carinthia test run: Berthold, a vassal of the emperor, sent a county to his son, a landed vassal of
+            # (a test run: Berthold, a vassal of the emperor, sent a county to his son, a landed vassal of
             # Rudolf of Swabia; the game refused it with no words): a vassal actor's realm is the recipient's liege
             # chain up to him; walk it (at most GRANT_CHAIN_MAX lieges) and refuse when it ends without him
             chain = await _liege_chain(gw, target_id, him)
-        if lieges and actor_id not in lieges and (my_top == actor_id or (chain is not None and actor_id not in chain)):
+        # An independent ruler of the actor's faith may be its head, whom the game also lets him grant to: no read here
+        # says who heads a faith, so that one is left to the game
+        may_head = _as_int(him.get("top_liege_id")) == target_id and me.get("faith") and me.get("faith") == him.get("faith")
+        if not may_head and lieges and actor_id not in lieges and (my_top == actor_id or (chain is not None and actor_id not in chain)):
             return why_blocked("target_ineligible", raw_reason="grant_recipient_not_in_realm",
                                summary=(f"{target_id} is landed and not in your realm (liege "
                                         f"{him.get('liege_id')}, top liege {him.get('top_liege_id')}"
                                         + (f"; his lieges up to the top: {chain}" if chain else "") + "): "
                                         "the game shows grant_titles only towards your vassals, "
-                                        "courtiers and guests, so it refuses this with no words"),
+                                        "courtiers and guests (and the independent head of your own faith), so it refuses this with no words"),
                                measured=dict(measured, **({"liege_chain": chain} if chain else {})))
     elif him.get("is_imprisoned") is True:
         return why_blocked("target_imprisoned", raw_reason="grant_recipient_imprisoned",
@@ -2184,8 +2707,14 @@ async def _grant_guard(gw, actor_id: int, target_id: int) -> dict | None:
                                     f"{him.get('imprisoner_id')}): the game refuses a grant to an "
                                     "unlanded prisoner; free or ransom him first"),
                            measured=measured)
+    elif him.get("is_imprisoned") is True and _as_int(him.get("imprisoner_id")) == actor_id:
+        return why_blocked("target_imprisoned", raw_reason="grant_recipient_imprisoned",
+                           summary=f"{target_id} is your prisoner: the game refuses him a grant from you; free or ransom him first",
+                           measured=measured)
     traits = {str((t or {}).get("name") if isinstance(t, dict) else t) for t in him.get("traits") or []}
     bar = sorted(traits & GRANT_BARRING_TRAITS)
+    if bar == ["devoted"] and await government_read(gw, actor_id) in THEOCRACIES:
+        bar = []                                        # a theocracy may land a monk or a nun
     if bar:
         return why_blocked("target_ineligible", raw_reason="grant_recipient_trait",
                            summary=f"{target_id} has {', '.join(bar)}: the game refuses him titles",
@@ -2193,7 +2722,7 @@ async def _grant_guard(gw, actor_id: int, target_id: int) -> dict | None:
     return None
 
 
-#: (two Carinthia test runs: Gebhard priced 300 prestige + 300 renown to disinherit while landless; a county
+#: (two test runs: Gebhard priced 300 prestige + 300 renown to disinherit while landless; a county
 #: granted to him, the send took 900 + 450; the grant's replies said nothing): disinherit_interaction's price for a
 #: landed recipient (00_dynast_interactions.txt; 00_basic_values.txt: prestige 150 + 750 landed; renown 75 + 150
 #: landed, x the era factor), and take_vows_interaction asks only courtiers
@@ -2234,7 +2763,7 @@ async def grant_price_effects(gw, actor_id: int, target_id: int) -> Optional[dic
 GRANT_LEAVES_REALM = ("{key} is a {tier} title and you rank no higher (your highest title is a {mine}): "
                       "its new holder cannot be your vassal, so the title LEAVES your realm with him. "
                       "Send again with args.confirm_leaves_realm=true to give it away")
-_TIER_WORD = {1: "barony", 2: "county", 3: "duchy", 4: "kingdom", 5: "empire"}
+_TIER_WORD = {1: "barony", 2: "county", 3: "duchy", 4: "kingdom", 5: "empire", 6: "hegemony"}
 
 
 async def _grant_leaves_realm(gw, actor_id: int, a: dict) -> dict | None:
@@ -2244,7 +2773,10 @@ async def _grant_leaves_realm(gw, actor_id: int, a: dict) -> dict | None:
     me = _char_section(await gw.read("query_character", {"character_id": actor_id}))
     t = (await _read_dict(gw, "query_title_hierarchy", {"title_id": _as_int(a["title_id"])})).get("title") or {}
     mine, tier = _as_int(me.get("ruler_tier")), _as_int(t.get("tier"))
-    if not mine or not tier or tier < mine:
+    if not mine or not tier:
+        return why_blocked("read_timeout", summary="the title's rank or yours did not read, so whether the grant takes it out "
+                                                   "of your realm is not known. Nothing was sent")
+    if tier < mine:
         return None
     return why_blocked("target_ineligible", raw_reason="leaves_realm",
                        summary=GRANT_LEAVES_REALM.format(key=t.get("key") or a["title_id"],
@@ -2261,12 +2793,17 @@ async def _kin_guard(gw, itype: str, actor_id: int, target_id: int) -> dict | No
         return why_blocked("missing_required_argument",
                            summary=f"{itype} needs target_id: the child, grandchild or "
                                    "great-grandchild to disinherit")
-    line = await _own_descendants(gw, actor_id)
+    line, whole = await _own_descendants(gw, actor_id)
     if target_id in line:
         return None
+    if not whole:
+        return why_blocked("read_timeout", summary=f"your line of descent did not read in full, so whether {target_id} is of it is not known. "
+                                                   "Nothing was sent")
     return why_blocked("target_not_own_descendant",
                        summary=(f"{target_id} is not a child, grandchild or great-grandchild "
-                                f"of {actor_id}; {itype} is sent only down your own line"),
+                                f"of {actor_id}. That this toolkit sends {itype} only down your own line is a limit of the "
+                                "toolkit, not of the game: the game lets the head of a dynasty disinherit another member "
+                                "of it too, in his own realm"),
                        measured={"actor_id": actor_id, "target_id": target_id,
                                  "own_descendants": sorted(line)})
 
@@ -2316,6 +2853,8 @@ def _intent_to_act_params(intent: str, args: dict, actor_id: int) -> dict[str, A
         base["title_key"] = a.get("title_key")
     elif intent == "take_decision":
         base["decision_type"] = a.get("decision")
+        if a.get("option") and _reopened.on(_reopened.ACTS):
+            base["option"] = str(a["option"])           # the choice of a decision whose window has a list
     elif intent == "interact":
         base["interaction_type"] = a.get("interaction") or a.get("interaction_type")
         base["target_id"] = _as_int(a.get("target_id"))
@@ -2326,14 +2865,6 @@ def _intent_to_act_params(intent: str, args: dict, actor_id: int) -> dict[str, A
         # None when not given (war 0 is a real war, so 0 cannot mean "none")
         base["war_id"] = _war_id_arg(a.get("war_id"))
         base["send_options"] = _send_options_list(a.get("send_options"))
-    elif intent == "convert_faith":
-        base["faith"] = a.get("faith")
-        base["faith_id"] = _as_int(a.get("faith_id"))
-    elif intent == "set_doctrine":
-        base["doctrine"] = a.get("doctrine")
-    elif intent == "convert_culture":
-        base["culture"] = a.get("culture")
-        base["culture_id"] = _as_int(a.get("culture_id"))
     elif intent == "change_law":
         base["law_name"] = a.get("law")
         if a.get("scope") == "title":
@@ -2361,18 +2892,11 @@ def _intent_to_act_params(intent: str, args: dict, actor_id: int) -> dict[str, A
         # refuses a seat that cannot take the task (seat_cannot_take_task).
         if a.get("seat"):
             base["seat"] = str(a.get("seat"))
-    elif intent == "appoint":
-        base["position_id"] = _as_int(a.get("seat") or a.get("position_id"))
-        base["character_id"] = _as_int(a.get("councillor_id") or a.get("character_id"))
-        base["replace"] = True
     elif intent == "lifestyle":
         base["focus"] = a.get("focus")
         # A perk instead of a focus spends one of the ruler's own points (unlock_perk)
         if a.get("perk"):
             base["perk"] = str(a.get("perk"))
-    elif intent == "set_education_focus":
-        # §2: actor is the CHILD whose childhood focus is being set.
-        base["focus"] = a.get("focus")
     elif intent == "build":
         base["location_id"] = _as_int(a.get("location_id"))
         base["building"] = a.get("building")
@@ -2389,17 +2913,13 @@ def _intent_to_act_params(intent: str, args: dict, actor_id: int) -> dict[str, A
         # Check and confirm_debt are answered by _hire_debt_guard (do_impl) before anything is
         # sent; neither reaches the bridge
         _ = (a.get("check"), a.get("confirm_debt"))
-    elif intent == "move_capital":
-        base["title_id"] = _as_int(a.get("title_id"))
-    elif intent == "set_obligation":
-        base["vassal_id"] = _as_int(a.get("vassal_id"))
-        base["level"] = _as_int(a.get("level"))
-        base["obligation"] = a.get("obligation", "")
     elif intent == "scheme":
         base["action"] = a.get("action") or "start"
+        # check=true on a cancel sends nothing: it says the wait the window's confirmation names
+        base["check"] = a.get("check") is True
         base["target_id"] = _as_int(a.get("target_id"))
         base["scheme"] = a.get("scheme") or ""
-        base["scheme_id"] = _as_int(a.get("scheme_id"))
+        base["scheme_id"] = None if a.get("scheme_id") in (None, "") else _as_int(a["scheme_id"])
     elif intent == "make_peace":
         # war_id: the war; terms: white_peace | surrender | enforce_demands.
         base["war_id"] = _war_id_arg(a.get("war_id"))
@@ -2450,6 +2970,13 @@ def _f(v, default=0.0):
         return default
 
 
+def realm_counties_of(realm: dict) -> dict:
+    """observe's `realm_counties`: his own counties and his vassals', at any depth. (For a vassal the library's number was his
+    own land alone, and this said nothing in its place.)"""
+    n = realm.get("realm_total_counties")
+    return {"realm_counties": _as_int(n) if n is not None else None}
+
+
 async def agency_block(gw, character_id: int) -> dict[str, Any]:
     """What this seat controls, stated once and TRUTHFULLY.
 
@@ -2477,15 +3004,13 @@ async def agency_block(gw, character_id: int) -> dict[str, Any]:
     """
     out: dict[str, Any] = {
         # Static facts about the surface, not advice about what to do with it.
-        "armies_are_moved_by": ("the game's own AI for this character; it is "
-                                "influenced by the personality weights in "
-                                "posture, not commanded directly"),
-        "you_act_directly_through": ["do", "declare_war", "intent", "set_phase",
+        "armies_are_moved_by": _army_orders.who_moves(),
+        "you_act_directly_through": ["do", "declare_war", "set_phase",
                                      "steer", "session"],
         # The bridge moves the seat to the heir (session.cpp handoff); it refuses
         # only when the heir is the human player, and says so. This string used
         # to claim the opposite and Claude flagged the contradiction to the
-        # human every session (persona test 2026-10-18).
+        # human every session (seen in a played session).
         "at_your_death": ("the bridge moves this seat to the heir when the ruler dies; "
                           "whoami then shows the new ruler. If the heir is the human "
                           "player the seat is unbound (unbound_reason heir_is_player): "
@@ -2510,7 +3035,7 @@ async def agency_block(gw, character_id: int) -> dict[str, Any]:
                 "query_war_stance did not report ai_enabled for this character; "
                 "an older bridge does not serve it")
     except Exception as exc:                                    # noqa: BLE001
-        out["ai_tick"]["why_not"] = f"{type(exc).__name__}: {exc}"
+        out["ai_tick"]["why_not"] = f"the read failed ({type(exc).__name__})"
     return out
 
 
@@ -2533,7 +3058,7 @@ def dejure_keys_for(realm: dict | None, hierarchy: dict | None = None) -> list[s
 
     The rest came from query_realm's `titles`, which the
     bridge never writes, so every seat was told "this seat holds only one
-    resolvable title" (l14i geval-p eval_e_names, Ludwig with 61 counties).
+    resolvable title" (a king with 61 counties was).
     """
     out: list[str] = []
     r = realm if isinstance(realm, dict) else {}
@@ -2559,7 +3084,7 @@ def hierarchy_was_read(hierarchy, realm) -> bool:
     [0, 500] answers `error: "title_count_clamped"` with `raw_count` (and a held
     title whose lookup fails answers `error: "title_lookup_failed"`), never an
     empty list (query_handlers.cpp title_count_clamped / do_query_title_hierarchy).
-    Witness n6 stays as the second line of defence: an EMPTY list is not
+    This stays as the second line of defence: an EMPTY list is not
     read when `realm` (the same seat's query_realm reply, which writes
     TITLE_ARRAY_COUNT as `held_title_count`) counts held titles: unread, never
     "holds none". Every reader of the list calls this, with the realm."""
@@ -2612,6 +3137,10 @@ async def next_title_block(gw, character_id: int, realm: Any, hierarchy: Any,
                                           "(query_title_hierarchy held_titles)"}
     row, blk = await title_requirements(gw, character_id, key, news_actor=news_actor)
     out = {"title": key, "creatable_now": blk is None, "requirements": row.get("requirements")}
+    pih = row.get("price_in_hand")
+    if isinstance(pih, dict):
+        # the price beside the land, kept on the reply's first page
+        out["price_in_hand"] = pih
     if blk is None:
         out["do_call"] = row.get("do_call")
     else:
@@ -2739,6 +3268,7 @@ async def _resolve_actor(gw, character_id: int, tool: str, war_id: Optional[int]
     # so a read of it was always False. The bridge refuses a write as the human
     # player itself (cannot_act_as_player), and that refusal reaches the seat.
     actor = actor_echo(char, character_id)
+    _oe.note_ruler(actor.get("id"), char)
     if character_id and not actor.get("alive", True):
         return actor, envelope(
             tool, ok=False, actor=actor,
@@ -2748,17 +3278,19 @@ async def _resolve_actor(gw, character_id: int, tool: str, war_id: Optional[int]
 
 
 from actor_doors import ACTOR_PARAM_KEYS, about_the_bound_ruler  # noqa: E402,F401
+import order_effects as _oe  # noqa: E402
+import send_options as _so  # noqa: E402
 
 
 #: (a live check, a test run's start, a tribal ruler: light_footmen listed 90 prestige, the game took 81 and
 #: no gold): the listed price is the type's base before the ruler's own cost modifiers, which no read gives.
 #: The 10% is men_at_arms_recruitment_cost -0.1 of his culture's ethos_bellicose (kanuri; 00_ethos.txt):
 #: 45 x 2 x 0.9 = 81. The modifier's total (ethos, perks, buildings, contracts) has no bridge read
-#: (re/findings/re_maa_price_modifier.md), so every row says "before modifiers", in gold or prestige.
+#:, so every row says "before modifiers", in gold or prestige.
 MAA_PRICE_LABEL_SUFFIX = " before modifiers"
-MAA_PRICE_BEFORE_MODIFIERS = ("; the listed price is the base before your own cost modifiers (men_at_arms_recruitment_"
-                              "cost, not read; e.g. a bellicose culture -10%: 90 listed, 81 charged), and the recruit "
-                              "is refused below the base")
+MAA_PRICE_BEFORE_MODIFIERS = ("; the listed price is the base before your own cost modifiers "
+                              "(not read; e.g. a bellicose culture -10%); the recruit asks the game, "
+                              "which counts them")
 
 
 #: The reads whose bridge handler, given no actor, answers about the game's controlled character
@@ -2810,6 +3342,11 @@ _ACTIVE_WAR_PASSTHROUGH = ("war_id", "name", "attacker_id", "defender_id", "cb_t
                            # seat can read whether a vassal joined its liege's war
                            "attackers", "defenders")
 
+#: What the bridge's list of nearby rulers is (get_ai_evaluations: 500 rulers in range, then the nearest 20 of them).
+NEARBY_READ = ("the nearest of the rulers in this read, which stops at 500 in range, so one as near can be missing; "
+               "who borders you: "
+               "query(domain='neighbors')")
+
 #: What an observe war row says about the fields it does not have.
 _WAR_BREAKDOWN_NOT_READ = (
     "not read on this path (score source, battle and ticking scores, sieges); "
@@ -2839,7 +3376,7 @@ INCOME_LEVERS: tuple = (
      "do_call": {"intent": "change_law", "args": {"law": "<law key>"}}},
     {"lever": "council_task", "label": "Set a councillor's task (the steward's tasks work the realm's economy); "
                                        "no enumerator lists the tasks other than fabricate-claim targets, so the "
-                                       "task key is the game's",
+                                       "task key is the game's. task_develop_county: " + TASK_ENDS["task_develop_county"],
      "enumerate": {"tool": "inspect", "args": {"subject": "council"}},
      "do_call": {"intent": "council_task", "args": {"seat": "<seat>", "task": "<task key>"}}},
     {"lever": "end_war", "label": "Win a war you lead (the casus belli's outcome: titles, and gold where it "
@@ -2847,89 +3384,56 @@ INCOME_LEVERS: tuple = (
      "enumerate": {"tool": "do", "args": {"intent": "end_war", "args": {"enemy_id": "<enemy leader>"}}},
      "do_call": {"intent": "end_war", "args": {"enemy_id": "<enemy leader>", "terms": "we_win"}}},
     # The prestige and gold sources this surface can send now, each with the game's gate
-    # as its file states it (1.18.3.1); the enumerator's rows carry the game's own check.
+    # as its file states it; the enumerator's rows carry the game's own check.
     {"lever": "host_activity", "label": ("Host a feast or a hunt (prestige) or go on pilgrimage (piety): put to "
                                          "the game's AI for your ruler, which hosts it at its monthly pass and pays"),
      "enumerate": {"tool": "do", "args": {"action_class": "activities"}},
      "do_call": {"intent": "host_activity", "args": {"activity": "<feast|hunt|pilgrimage>"}}},
-    {"lever": "commission_epic_decision", "label": ("Decision: +150 prestige when the epic is done "
-                                                    "(medium_prestige_gain) for gold (medium_gold_value); shown only "
-                                                    "with the writing_history perk (00_lifestyle_decisions.txt)"),
+    {"lever": "commission_epic_decision", "label": ("Decision: an epic, for gold; prestige when it is done; "
+                                                    "shown only with the writing_history perk, or to an independent ruler "
+                                                    "involved in a struggle whose phase allows it; never to a landless adventurer"),
      "enumerate": {"tool": "do", "args": {"action_class": "decisions", "candidates": ["commission_epic_decision"]}},
      "do_call": {"intent": "take_decision", "args": {"decision": "commission_epic_decision"}}},
-    {"lever": "sale_of_titles_decision", "label": ("Decision: gold (major_gold_value) for selling minor titles; "
-                                                   "shown with the at_any_cost perk or a kingdom "
-                                                   "(00_lifestyle_decisions.txt)"),
+    {"lever": "sale_of_titles_decision", "label": ("Decision: gold for selling minor titles; "
+                                                   "shown only with the at_any_cost perk, or to a ruler of a kingdom or more "
+                                                   "involved in a struggle whose phase allows it"),
      "enumerate": {"tool": "do", "args": {"action_class": "decisions", "candidates": ["sale_of_titles_decision"]}},
      "do_call": {"intent": "take_decision", "args": {"decision": "sale_of_titles_decision"}}},
-    {"lever": "ransom", "label": ("Offer a prisoner you hold for ransom: his liege pays gold if his AI accepts "
-                                  "(ransom_interaction, 00_prison_interactions.txt); no read lists your prisoners, "
-                                  "and this send has not been run live"),
+    {"lever": "ransom", "label": ("Offer a prisoner you hold for ransom: his liege pays gold if his AI accepts, or he himself when he is a ruler or has no liege "
+                                  "(ransom_interaction); no read lists your prisoners"),
      "do_call": {"intent": "interact", "args": {"interaction": "ransom_interaction", "target_id": "<prisoner>"}}},
 )
 #: (1074.09.15: the game's AI asked the Pope for gold for Murchad: gold +136.46,
 #: piety -241.9 in the step): hof_ask_for_gold_interaction (common/character_interactions/
 #: 00_religious_interactions.txt; its effect in common/scripted_effects/00_interaction_effects.txt):
-#: the head of faith pays head_of_faith_gold_value = 18 x your monthly income (at least 100,
-#: 01_dynamic_values.txt) for major_piety_loss (250); valid with piety >= 250, not
-#: excommunicated, not at war with him, a faith with a spiritual head; 3 years between asks.
+#: the head of faith pays hof_ask_for_gold_request_value = 12 x your monthly income (at most half of
+#: what he holds, at least 20, at most major_gold_max_value, 01_dynamic_values.txt) for major_piety_loss (250); valid with piety >= 250, not
+#: excommunicated, not at war with him, a faith with a spiritual head; 3 years between asks. With the By God Alone
+#: expansion also piety level 3 or a clerical agent of yours (clergy_interaction_generic_piety_level_or_puppet_req_trigger).
+#: Below a king's rank the redirect sends the ask to the superior of your realm priest when he has one.
 HOF_GOLD_PIETY = 250
 HOF_GOLD_INTERACTION = "hof_ask_for_gold_interaction"
-HOF_GOLD_MONTHS = 18
-HOF_GOLD_MIN = 100
+HOF_GOLD_MONTHS = 12
+HOF_GOLD_MIN = 20
+#: Where his answer to the ask is read, for the case at hand
+HOF_GOLD_ASK_READ = "discover(what='acceptance', interaction_type='hof_ask_for_gold_interaction', target_id=<him>)"
 
 
-#: The head of
-#: faith's answer, hof_ask_for_gold_interaction's ai_accept (common/character_interactions/00_religious_interactions.txt,
-#: 1.18.3.1), a sum taken when above 0. The rich bands are your gold against the treasury values
-#: (01_dynamic_values.txt: 3 / 6 / 12 months of treasury income, at least 150 / 225 / 300; 00_basic_values.txt).
-HOF_GOLD_SOURCE = "common/character_interactions/00_religious_interactions.txt (hof_ask_for_gold_interaction ai_accept)"
-HOF_GOLD_ACCEPT = ("base -40; his opinion of you x0.5; -50 while you are the attacker of a war on a ruler of your "
-                   "faith (not excommunicated); +30 your offensive holy war, +50 a holy war on you; -25 / -50 / -75 "
-                   "when your gold reaches 3 / 6 / 12 months of treasury income (at least 150 / 225 / 300); -20 a "
-                   "greedy head of faith; your sins -25 to -50, your piety level +5 to +10, kin and friendship +5 "
-                   "to +50, rivals -100; above 0 he accepts")
-HOF_GOLD_RICH = ((150, 3, -25), (225, 6, -50), (300, 12, -75))
+UNCHECKED_ROWS = ("the rows under `unchecked` have a condition no read here answers (named in the row when known): they may be "
+                  "refused when sent, and the refusal gives the game's reason")
 
 
-async def hof_gold_terms(gw, me: Optional[int], hof: Optional[int] = None) -> dict:
-    """The file's acceptance terms with the readable ones put in: his opinion of you, the wars you attack
-    a ruler of your faith in, your gold against the rich bands (from your monthly income: the treasury income is
-    unread). Each unread one says so."""
-    out: dict = {"terms": HOF_GOLD_ACCEPT, "source": HOF_GOLD_SOURCE}
-    if not me:
-        return dict(out, now="unread: no ruler")
-    ch = _char_section(await gw.read("query_character", {"character_id": me}))
-    mine = ch.get("faith_key")
-    wars = await gw.read("query_wars", {"character_id": me})
-    rows = [w for w in _war_rows(wars)] if isinstance(wars, dict) and isinstance(wars.get("wars"), list) else None
-    if rows is None or not mine:
-        out["attacking_your_faith"] = "unread"
-    else:
-        hits = []
-        for w in rows:
-            if _as_int(w.get("primary_attacker")) == me and _as_int(w.get("primary_defender")):
-                d = _char_section(await gw.read("query_character", {"character_id": _as_int(w["primary_defender"])}))
-                if d.get("faith_key") == mine:
-                    hits.append(w.get("war_id"))
-                elif not d.get("faith_key"):
-                    hits.append(f"{w.get('war_id')}: his faith unread")
-        out["attacking_your_faith"] = {"wars": hits, "term": -50 if any(isinstance(h, int) for h in hits) else 0}
-    pu = _dg.purse_of(ch) or {}
-    g, inc = pu.get("gold"), pu.get("monthly_income")
-    if isinstance(g, (int, float)) and isinstance(inc, (int, float)):
-        band = 0
-        for floor, months, term in HOF_GOLD_RICH:
-            if g >= max(floor, months * inc):
-                band = term
-        out["rich"] = {"gold": round(g, 1), "term_if_treasury_income_is_your_income": band}
-    else:
-        out["rich"] = "unread"
-    if hof:
-        op = await gw.read("query_opinion", {"actor_id": hof, "target_id": me})
-        v = op.get("opinion") if isinstance(op, dict) and not op.get("error") else None
-        out["opinion_term"] = round(0.5 * v, 1) if isinstance(v, (int, float)) else "unread"
-    return out
+def _row_fails(r: dict) -> bool:
+    """A listed row whose own reading says a condition is missing now."""
+    return r.get("possible") is False or bool(r.get("missing")) and "possible" not in r or r.get("affordable") is False
+
+
+def _row_unchecked(r: dict, action_class: str) -> bool:
+    """A listed row with a condition nothing read: one that names it, one whose range or price did not read, and every
+    row of a class whose listing asks the game nothing about the act (a law's price and the vassals who oppose it are
+    asked when it is sent; a company's own check for a hire is not read, and its price is an estimate)."""
+    return action_class in ("interactions", "laws", "mercenaries") or bool(r.get("not_checked") or r.get("not_read") or r.get("needs")) or \
+        any(k in r and r[k] is not True for k in ("in_range", "affordable"))
 
 
 def hof_gold_lever(purse: Optional[dict]) -> dict:
@@ -2938,40 +3442,47 @@ def hof_gold_lever(purse: Optional[dict]) -> dict:
     inc, pi = p.get("monthly_income"), p.get("piety")
     row = {"lever": "hof_gold",
            "label": (f"Ask your head of faith for gold: {HOF_GOLD_MONTHS} months of your income (at least "
-                     f"{HOF_GOLD_MIN}) for {HOF_GOLD_PIETY} piety; one ask per 3 years; only a faith with a "
-                     "spiritual head (catholic: the Pope)"),
-           "gold": (round(max(HOF_GOLD_MIN, HOF_GOLD_MONTHS * inc), 1) if isinstance(inc, (int, float)) else
+                     f"{HOF_GOLD_MIN}, {_news.HOF_GOLD_CAP_SAID}) for {HOF_GOLD_PIETY} piety; one ask per 3 years; only a faith with a "
+                     "spiritual head (catholic: the Pope). Below a king's rank the game puts the ask to the superior of your "
+                     "realm priest, when he has one"),
+           "gold": (round(min(max(HOF_GOLD_MIN, HOF_GOLD_MONTHS * inc), _news.HOF_GOLD_CAPS[0]), 1) if isinstance(inc, (int, float)) else
                     "unknown: no monthly income read"),
+           # the era of the asker's culture is not read here: the least of the caps, and beside it what the latest era allows
+           **({"gold_in_a_later_era": round(min(HOF_GOLD_MONTHS * inc, _news.HOF_GOLD_CAPS[-1]), 1)}
+              if isinstance(inc, (int, float)) and HOF_GOLD_MONTHS * inc > _news.HOF_GOLD_CAPS[0] else {}),
            "piety_cost": HOF_GOLD_PIETY, "piety_have": round(pi, 1) if isinstance(pi, (int, float)) else None,
            "do_call": {"intent": "interact", "args": {"interaction": "hof_ask_for_gold_interaction",
                                                       "target_id": "<your head of faith>"}},
            "head_of_faith": ("the holder of your faith's head title: query(domain='titles', "
                              "title_id='k_papal_state') for catholic"),
-           "not_checked": "his treasury (he must hold the sum), the 3-year wait, excommunication",
-           # Why he says no (4 accepted of 44 sends in 20 runs); discover acceptance puts in your values
-           "he_accepts_when": HOF_GOLD_ACCEPT,
-           "measured": "the game's AI can make this ask for your ruler: gold in, piety out"}
+           "not_checked": ("what he holds (it caps the sum), the 3-year wait, excommunication; with the By God Alone expansion the "
+                           "game also asks piety level 3 or a clerical agent of yours"),
+           # his answer as the interaction's window shows it for you now
+           "his_answer": HOF_GOLD_ASK_READ}
     if isinstance(pi, (int, float)) and pi < HOF_GOLD_PIETY:
         row["blocked"] = why_blocked("insufficient_piety", summary=f"piety {round(pi)} of {HOF_GOLD_PIETY}")
     return row
 
 
 INCOME_NOT_LEVERS: tuple = (
-    {"lever": "set_obligation", "label": "Raising a vassal's obligations is refused "
-                                         "(raise_requires_negotiation: the game asks the vassal's consent); "
-                                         "lowering them costs income",
-     "do_call": {"intent": "set_obligation", "args": {"vassal_id": "<vassal>", "level": "<lower level>",
-                                                      "obligation": "<obligation>"}},
-     "blocked": {"gate": "target_ineligible", "raw_reason": "raise_requires_negotiation"}},
     # demand_payment_interaction (00_perk_interactions.txt: the golden_obligations perk, a hook on
     # the recipient) is not one the bridge sends to a named recipient (DIRECT_DISPATCH_INTERACTIONS): it
     # would go through the game's AI decision, which picks its own target.
-    {"lever": "demand_payment", "label": ("Demand payment through a hook (needs the golden_obligations perk): the "
-                                          "bridge does not send it to a named recipient, so no call reaches it"),
+    {"lever": "demand_payment", "label": ("Demand payment through a hook: this toolkit's bridge does not send it to a named "
+                                          "recipient, so no call reaches it; the game itself can offer it"),
      "do_call": {"intent": "interact", "args": {"interaction": "demand_payment_interaction",
                                                 "target_id": "<a ruler you hold a hook on>"}},
-     "blocked": {"gate": "ai_path_no_target", "raw_reason": "not_direct_dispatch"}},
+     "blocked": {"gate": "custom_scope_bridge_cannot_fire", "raw_reason": "not_direct_dispatch"}},
 )
+
+
+def income_not_levers() -> list:
+    """The rows above; the one the bridge does send with its switch on loses its refusal."""
+    if not _reopened.on(_reopened.ACTS):
+        return [dict(r) for r in INCOME_NOT_LEVERS]
+    return [{**{k: v for k, v in r.items() if k != "blocked"}, "label": (
+             "Demand payment through a hook (needs the golden_obligations perk; discover(what='acceptance') asks the game)")}
+            for r in INCOME_NOT_LEVERS]
 
 
 #: The interaction a marriage candidate row's do_call sends.
@@ -2981,51 +3492,65 @@ MARRIAGE_INTERACTION = "arrange_marriage_interaction"
 #: The most paired candidate rows a marriage listing shows (30 rows were 17 KB live).
 MARRIAGE_ROWS_SHOWN = 10
 #: The most of the ruler's children read for a spouse-to-be on his side.
-MARRIAGE_KIN_READ = 8
+MARRIAGE_KIN_READ = 16
 #: The age from which the listing treats a character as marriageable (the bridge's
 #: likely_adult is age >= 16; a younger one is betrothed, which this row does not send).
 MARRIAGE_ADULT_AGE = 16
 #: Finding (live 1066.09.15): the game's send check took no spouse-to-be, so for a marriage it answered
 #: 'No target selected' whatever the pair. The bridge's query_interaction_check now takes the pair
 #: (`pairs`, or secondary_actor_id / secondary_recipient_id), and the listing checks every row with its own.
-MARRIAGE_CHECKED = ("each row passed the game's own send check with its pair (validity, send conditions, his "
-                    "answer, the cost), nothing sent; his answer is his now and he answers again when the offer "
-                    "arrives")
+MARRIAGE_CHECKED = ("each row passed the game's own send check with its pair (validity, send conditions, his answer, "
+                    "the cost), nothing sent; he answers again when the offer arrives. Asked without send_options: "
+                    "matrilineal, hook and piety_cost_reduction can change an answer or the price")
 MARRIAGE_CHECK_UNREAD = ("the game's send check did not answer, so the rows are not judged: a refusal comes back "
                          "with the game's reason when sent")
+#: How the matches are ordered. The marriage window's own order is not read
+MARRIAGE_ORDER = ("by his answer to the offer: yes, then maybe, then unread, each by the game's sum for it, highest first "
+                  "(the marriage window's own order is not read)")
+MARRIAGE_ORDER_UNCHECKED = "as they were read (the marriage window's own order is not read)"
+MARRIAGE_READ_BY = {"military": "their court's soldiers, most first"}
 #: The most rows put to the game's check (one query_interaction_check; the bridge takes up to 64). A live game
 #: (1068.01.01) at 16 every checked row answered no and the 14 unchecked rows were dropped unread ("beyond the row
 #: cap"), so the listing was empty; every row the bridge returns (30 by default) is checked now.
 MARRIAGE_ROWS_CHECKED = 48
-#: The age above which a woman's fertility is x0.1 (common/defines/00_defines.txt FEMALE_FERTILITY_MULTIPLIER_LIMITS
-#: { 45 40 35 30 25 }, FEMALE_FERTILITY_MULTIPLIER { 0.1 0.33 0.5 0.7 0.9 1.0 }); a match with her is listed after.
+#: Above this age a woman has few children (common/defines/00_defines.txt FEMALE_FERTILITY_MULTIPLIER_LIMITS): said on
+#: the row, and no reason to list it elsewhere.
 MARRIAGE_NO_CHILDREN_AGE = 45
 #: The most excluded rows named with their reason (each is also counted in not_listed).
 MARRIAGE_EXCLUDED_SHOWN = 6
-#: 00_marriage_triggers.txt marriage_between_characters_unlocks_alliance_of_min_tier_trigger.
-MARRIAGE_ALLIANCE_RULE = ("an alliance comes only when each side is the ruler or his close family (child, "
-                          "parent, sibling): kin_of_court names it for a courtier; after a send the readback "
-                          "reads query_alliances")
+#: common/defines/00_defines.txt MAX_ALLIANCE_FAMILY_DISTANCE_SUM: both distances added, the ruler himself being 1 (read from the
+#: game's program at 0x06750f70, where it is used at 0x0617019c).
+MARRIAGE_ALLIANCE_SUM = 4
+MARRIAGE_KIN_DISTANCE = {"you": 1, "you, married already": 1, "your child": 2, "ruler": 1, "child": 2, "parent": 2, "sibling": 2,
+                         "grandchild": 3, "grandparent": 3}
+MARRIAGE_ALLIANCE_RULE = ("an alliance comes only when the two who marry are near enough to the two rulers: count 1 for a ruler himself, "
+                          "2 for his child, parent or sibling, 3 for his grandchild, grandparent, uncle, aunt, nephew, niece or cousin; "
+                          "both sides together 4 at most (near_enough_for_alliance on each row; what else the game asks is not read "
+                          "here). After a send the readback reads query_alliances")
+#: The most further pairs put to the game's check, 60 in a call, for candidates it refused with the first of yours.
+MARRIAGE_FURTHER_PAIRS = 240
 #: The send check's refusal codes for a marriage, as a player reads them.
 MARRIAGE_REFUSAL_WORDS = {
     "interaction_not_valid_for_target": "the game does not allow this match",
     "send_conditions_not_met": "the game will not let you send it now",
     "target_would_reject": "he would refuse",
     "send_cost_unaffordable": "you cannot pay what it costs",
-    "target_not_found": "this character no longer exists",
+    "target_not_found": "no character was found by this id",
 }
 #: The validity check's stage that said no when the game gave no words (the bridge's
 #: validity_failed_stage, ai_eval_hook.cpp; the stages by the decompile of FUN_06b41a50 / FUN_06b41e70).
 FAILED_CHECK_WORDS = {
-    "is_shown": ("its is_shown check is false for this pair (for a marriage: the one to marry cannot be picked: "
+    "is_shown": ("the game does not offer it for this pair (for a marriage: the one to marry cannot be picked: "
                  "married with no room for another spouse, betrothed, a trait or faith that bars marriage, a "
                  "hostage or a prisoner; or the offer goes to someone who is not who decides)"),
     "actor_or_recipient_unavailable": "you or the recipient is not available (dead, or not a valid character)",
     "hardcoded": ("its fixed checks said no (a cooldown after a recent offer, a relation or hostility block, "
                   "or the interaction's own data check)"),
-    "is_valid_showing_failures_only": "its is_valid_showing_failures_only check is false (it gave no words)",
-    "is_valid": "its is_valid check is false (it gave no words)",
+    "is_valid_showing_failures_only": "one of its conditions says no (the game gave no words)",
+    "is_valid": "one of its conditions says no (the game gave no words)",
     "unattributed": "every stage the bridge can call passes (an offer of the same kind already pending?)",
+    "unworded": ("one of its own conditions says no and which is not told: a betrothal, a prison, close kin or faith, "
+                 "a like offer made lately or pending, a condition the game asks only of a ruler its AI runs, or another"),
     "unread": "the bridge could not read which check said no on this build",
     "ai_accept": "the recipient's answer is no",
 }
@@ -3041,20 +3566,33 @@ CAN_NOT_MARRY_TRAITS = frozenset({"devoted", "order_member", "eunuch_1", "beardl
 #: common/character_interactions/00_marriage_interactions.txt (is_shown / is_valid_showing_failures_only).
 MARRIAGE_RULE = ("arrange_marriage_interaction goes to the one who decides the match: the candidate himself when "
                  "he is a ruler (target_id = secondary_recipient_id = his id), else the ruler whose court he is "
-                 "in (target_id = that ruler, secondary_recipient_id = the candidate); secondary_actor_id is you or "
-                 "your unmarried child. The game refuses a prisoner, the clergy and a holy order (devoted, "
-                 "order_member), a eunuch, either side married, and a recipient you are at war with")
+                 "in (target_id = that ruler, secondary_recipient_id = the candidate); secondary_actor_id is you, "
+                 "your child, or another of your court or family. The game refuses a prisoner, one with a trait that cannot marry (devoted, "
+                 "order_member, eunuch_1, beardless_eunuch), one betrothed to another, one married where the faith allows no further "
+                 "spouse, and a recipient you are at war with; its own check asks more (range, faith, kinship)")
 #: (1078.02.03: three of four marriage sends refused "Mayor X's Government Is unplayable", each a
 #: row of the listing): 00_marriage_interactions.txt has_valid_target_showing_failures_only bars an AI actor that is not
 #: a republic from a recipient whose government carries government_is_republic (republic_government only,
 #: 00_government_types.txt), and a seat's ruler is an AI ruler. The bridge's scan drops those rows (skip_republics).
 MARRIAGE_REPUBLIC_WHY = ("a republic's ruler (a mayor): the game bars an AI-run ruler, as yours is, from marrying one "
                          "unless he is a republic himself")
-MARRIAGE_REPUBLIC_UNFILTERED = ("not filtered: this bridge's listing does not read government, and the game refuses "
-                                "a republic's ruler (a mayor) for your ruler")
+#: The bridge's count of those it left out stays with this server (it counts characters the seat has not been told of).
+MARRIAGE_REPUBLIC_LEFT_OUT = ("a republic's ruler (a mayor) is left out where his government reads: the game refuses him for "
+                              "your ruler")
 MARRIAGE_LISTING_CALL = {"tool": "query", "args": {"domain": "marriage_candidates"},
-                         "read": "each row's do_call is a pair the listing's own reads allow (sex, age, both "
-                                 "unmarried, not imprisoned, no trait that cannot marry)"}
+                         "read": "this toolkit's own selection of pairs, each put to the game's check; `covers` says who is not in "
+                                 "it, and any other pair is sent by id"}
+#: Who the marriage listing holds: the bridge's scan (do_query_marriage_candidates) and marriage_rows' own pairs. The game's
+#: window offers more, so the reply says what was left out and that a pair by id is still judged by the game.
+MARRIED_ALREADY = "you, married already"
+MARRIAGE_COVERS = ("this toolkit's own selection, not the game's list: rulers and their close family at another ruler's court "
+                   "(kin_of_court), unmarried and not betrothed, one man and one woman. Each is asked with one of you and your children, the "
+                   "nearest in age, and with the others only where the game refuses that; always "
+                   "patrilineal. Not in it: a ruler's uncles, aunts, nephews, nieces and cousins, "
+                   "other courtiers and guests, your own court, your grandchildren and other kin, a couple betrothed already, a "
+                   "further spouse for the married (you: asked last). Any of them can be named by id: the game's check decides")
+MARRIAGE_COVERS_RANGE = ("; and only those within a fixed distance of your capital, which this toolkit sets: the game's own range "
+                         "for you can be wider or narrower. require_in_range=false lists them at any distance")
 
 
 def _explain_marriage_refusal(env: dict, args: dict) -> None:
@@ -3150,10 +3688,10 @@ async def marriage_refusal_reads(env: dict, args: dict, read) -> None:
                 bars.append(f"{other} is a spouse of {par}, the {rel} of {me_}")
     a, b = people[sa], people[sr]
     if isinstance(a.get("is_female"), bool) and a.get("is_female") is b.get("is_female"):
-        bars.append(f"{sa} and {sr} are of the same sex")
+        bars.append(f"{sa} and {sr} are of the same sex (allowed only by a game rule and the faith)")
     if bars:
         blk["pair_bars"] = list(dict.fromkeys(bars))
-    elif seen:
+    elif seen and blk.get("gate") == "interaction_invalid":
         blk["pair_bars_read"] = (f"read {seen}: unmarried, unbetrothed, free, no trait that cannot marry, two sexes; "
                                  "the game's own check said no on what these reads do not show (faith, kinship, "
                                  "a recent offer's cooldown, range)")
@@ -3215,18 +3753,27 @@ async def marriage_rows(reply: Any, read) -> Any:
     me = _as_int(reply.get("actor_id"))
     mine = await profile(me) if me else {}
     side, minors, why_none = [], [], []
+    married_me = None                   # a further spouse is the faith's to allow: asked last, where the game refuses the others or nobody else of yours is there
     if not mine:
         why_none.append("your ruler's profile was not read")
     elif _living_spouse(mine):
-        why_none.append(f"you are married (spouse {mine.get('spouse_id')})")
-    elif _as_int(mine.get("age")) < MARRIAGE_ADULT_AGE:
-        why_none.append("you are under age")
-    else:
-        side.append({"id": me, "name": mine.get("name"), "relation": "you",
+        whom = [str(x["id"]) for x in mine.get("spouses") or [] if isinstance(x, dict) and x.get("alive") is not False and x.get("id")]
+        why_none.append(f"you are married ({'spouses' if len(whom) > 1 else 'spouse'} {', '.join(whom) or mine.get('spouse_id')})")
+        if _as_int(mine.get("age")) >= MARRIAGE_ADULT_AGE and isinstance(mine.get("is_female"), bool):
+            married_me = {"id": me, "name": mine.get("name"), "relation": MARRIED_ALREADY, "female": mine["is_female"],
+                          "age": mine.get("age"), "dyn": _hd.label(mine.get("dynasty_name"), mine.get("dynasty_id"))}
+    elif _betrothed_to(mine):
+        why_none.append("you are betrothed")
+    else:                               # under age he can still be betrothed
+        (side if _as_int(mine.get("age")) >= MARRIAGE_ADULT_AGE else minors).append({"id": me, "name": mine.get("name"), "relation": "you",
                      "female": mine.get("is_female"), "age": mine.get("age"),
                      "dyn": _hd.label(mine.get("dynasty_name"), mine.get("dynasty_id"))})
-    for kid in [k for k in (mine.get("children") or []) if _as_int(k)][:MARRIAGE_KIN_READ]:
+    kids = [k for k in (mine.get("children") or []) if _as_int(k)]
+    kids_unread = kids[MARRIAGE_KIN_READ:]
+    for kid in kids[:MARRIAGE_KIN_READ]:
         p = await profile(_as_int(kid))
+        if not p:
+            kids_unread.append(kid)
         if (p and p.get("alive") is not False and not _living_spouse(p) and not _betrothed_to(p)
                 and isinstance(p.get("is_female"), bool)):
             y = {"id": _as_int(kid), "name": p.get("name"), "relation": "your child",
@@ -3234,12 +3781,15 @@ async def marriage_rows(reply: Any, read) -> Any:
                  "dyn": _hd.label(p.get("dynasty_name"), p.get("dynasty_id"))}
             (side if _as_int(p.get("age")) >= MARRIAGE_ADULT_AGE else minors).append(y)
     rows: list = []
+    more: dict = {}                     # candidate -> the same row with each other of yours
     not_listed: dict = {}
 
     def skip(why: str) -> None:
         not_listed[why] = not_listed.get(why, 0) + 1
 
-    sexes = {y["female"] for y in side + minors if isinstance(y.get("female"), bool)}
+    alone = [married_me] if married_me and not side and not minors else []
+    last = [married_me] if married_me and not alone else []
+    sexes = {y["female"] for y in side + minors + alone if isinstance(y.get("female"), bool)}
     sex_read = None
     if len(sexes) == 1 and reply.get("sex") is None and me:
         # (1083.08.24, 1084.07.29: 266 and 2,900 matched, the ten rows the bridge returned were
@@ -3272,8 +3822,8 @@ async def marriage_rows(reply: Any, read) -> Any:
             skip("married")
             continue
         adult = _as_int(c.get("age")) >= MARRIAGE_ADULT_AGE
-        if not side and not minors:
-            skip("no unmarried adult on your side")
+        if not side and not minors and not alone:
+            skip("nobody unmarried on your side")
             continue
         p = await profile(cid)
         if p.get("alive") is False or (p and _living_spouse(p)):
@@ -3293,50 +3843,35 @@ async def marriage_rows(reply: Any, read) -> Any:
             continue
         barred = sorted(_trait_names_of(p) & CAN_NOT_MARRY_TRAITS)
         if barred:
-            skip("a trait that cannot marry (" + ", ".join(barred) + "): the clergy, a holy order, a eunuch")
+            skip("a trait that cannot marry (" + ", ".join(barred) + ")")
             continue
-        other = [y for y in side + minors if y["female"] is not p["is_female"]]
-        if adult:
-            pool = [y for y in other if y in side] or [y for y in other if y in minors]
-        else:
-            pool = [y for y in other if y in minors]
-            if not pool:
-                skip("under age")
-                continue
+        other = [y for y in side + minors + alone if y["female"] is not p["is_female"]]
+        near, far = (side + alone, minors) if adult else (minors, side + alone)
+        pool = [y for y in other if y in near] or [y for y in other if y in far]
         if not pool:
-            skip("no unmarried adult of the other sex on your side")
+            skip("nobody unmarried of the other sex on your side")
             continue
-        yours = min(pool, key=lambda y: abs(_as_int(y.get("age")) - _as_int(c.get("age"))))
-        court = _as_int(c.get("court_of"))
-        target = court or cid
-        row = {"id": cid, "name": p.get("name") or c.get("name") or c.get("name_key"),
-               "female": p["is_female"], "age": c.get("age"), "tier": c.get("tier"),
-               "realm_size": c.get("realm_size"), "military": c.get("military"),
-               "distance": c.get("distance"),
-               "tie": "marriage" if adult and yours in side else "betrothal",
-               "pair": {k: yours[k] for k in ("id", "name", "relation", "age")},
-               "do_call": {"tool": "do", "args": {"intent": "interact", "args": {
-                   "interaction": MARRIAGE_INTERACTION, "target_id": target,
-                   "secondary_actor_id": yours["id"], "secondary_recipient_id": cid}}}}
-        # The do_call sends no send_options, so the match is patrilineal: the children are the father's
-        # dynasty. With your side the bride, they are HIS; send_options ['matrilineal'] keeps them yours (the
-        # game's answer then changes: discover acceptance reads it)
-        row["matrilineal"] = False
-        if yours.get("female") is True:
-            row["children_of"] = (f"his dynasty {_hd.label(p.get('dynasty_name'), p.get('dynasty_id'))}; "
-                                  f"send_options ['matrilineal'] makes them hers ({yours.get('dyn')})")
-        else:
-            row["children_of"] = f"his dynasty {yours.get('dyn')}"
-        if court:
-            row["court_of"] = court
-            row["kin_of_court"] = c.get("kin_of_court") or None
-        #
-        # a match whose woman is past 45 is unlikely to bring an heir; listed after the others, and said so
-        her_age = _as_int(c.get("age")) if p["is_female"] else _as_int(yours.get("age"))
-        if her_age > MARRIAGE_NO_CHILDREN_AGE:
-            row["no_children"] = f"she is {her_age}: fertility x0.1 above 45, few or no children of this match"
-        rows.append(row)
-    rows, excluded, checked = await _marriage_rows_checked(rows, me, read, skip)
+        if not _as_int(p.get("dynasty_id")) and not _as_int(p.get("house_id")):
+            # the door sends no match of the ruler himself with one of no house (ai_terms.LOWBORN_NOTE)
+            pool = [y for y in pool if y["id"] != me]
+            if not pool:
+                skip("of no house: this toolkit sends no match of your ruler himself with one")
+                continue
+        def gap(y: dict) -> int:
+            return abs(_as_int(y.get("age")) - _as_int(c.get("age")))
+        yours = min(pool, key=gap)
+        # the game's answer hangs on the pair: who else of yours can be asked when it refuses the first
+        others = sorted((y for y in other if y is not yours and (y["id"] != me or _as_int(p.get("dynasty_id")) or _as_int(p.get("house_id")))),
+                        key=lambda y: (y not in near, gap(y)))
+        others += [y for y in last if y["female"] is not p["is_female"] and (_as_int(p.get("dynasty_id")) or _as_int(p.get("house_id")))]
+        rows.append(_marriage_row(c, p, yours, adult and yours in side + alone, len(others) + 1))
+        more[cid] = [(y, _marriage_row(c, p, y, adult and y in side + alone + last, len(others) + 1)) for y in others]
+    passed: list = []
+    rows, excluded, checked = await _marriage_rows_checked(rows, me, read, skip, more, passed)
+    if alone and not checked:           # whether you may take a further spouse is the game's to say, and it did not
+        for _ in rows:
+            skip("you are married, and the game's check did not say whether you may take another spouse")
+        rows = []
     if _as_int(reply.get("skipped_republics")) > 0:
         not_listed[MARRIAGE_REPUBLIC_WHY] = _as_int(reply.get("skipped_republics"))
     if _as_int(reply.get("skipped_betrothed")) > 0:
@@ -3345,71 +3880,164 @@ async def marriage_rows(reply: Any, read) -> Any:
                                                        "republics_not_skipped", "skipped_betrothed")}
     if "skipped_republics" not in reply:
         out["republics"] = (str(reply["republics_not_skipped"]) if reply.get("republics_not_skipped")
-                            else MARRIAGE_REPUBLIC_UNFILTERED)
+                            else MARRIAGE_REPUBLIC_LEFT_OUT)
     out.update(candidates=rows, not_listed=not_listed,
+               covers=MARRIAGE_COVERS + (MARRIAGE_COVERS_RANGE if out.get("require_in_range") else ""),
                your_side=[{k: y[k] for k in ("id", "name", "relation", "female", "age")} for y in side],
                check=MARRIAGE_CHECKED if checked else MARRIAGE_CHECK_UNREAD,
+               order=marriage_order_words(reply, checked),
                alliance=MARRIAGE_ALLIANCE_RULE)
+    if kids_unread:
+        out["children_not_read"] = len(kids_unread)
     if minors:
         out["betrothal_side"] = [{k: y[k] for k in ("id", "name", "female", "age")} for y in minors]
     if excluded:
         out["excluded"] = excluded
+    if len(passed) > 1:
+        out["all_that_passed"] = {"each": MARRIAGE_PASSED_EACH, "matches": "; ".join(passed)}
     if sex_read:
         out["sex"] = sex_read
     if not side and not minors:
         out["your_side_empty"] = "; ".join(why_none + [
-            f"no unmarried child among the {min(len(mine.get('children') or []), MARRIAGE_KIN_READ)} read"])
+            f"no unmarried child among the {len(kids) - len(kids_unread)} read"])
     out["faith_and_kinship"] = ("applied by the game's check of each row" if checked else
                                 "not applied by this listing (the game applies them when the offer is sent)")
     return out
 
 
-async def _marriage_rows_checked(rows: list, me: int, read, skip) -> tuple:
-    """The paired rows put to the game's send check with their pairs (one
-    query_interaction_check, nothing sent). Returns (rows listed, excluded, checked): a
-    row the game refuses or whose recipient answers no is counted under its reason and
-    named in `excluded` (at most MARRIAGE_EXCLUDED_SHOWN); the rest are listed best
-    answer first, with `game`. A check that did not answer lists the rows unjudged
-    (checked False): never a refusal nobody read."""
+def marriage_order_words(reply: dict, checked: bool) -> str:
+    """How the matches are ordered, and which of all that fit were read (the bridge keeps the first `returned` of
+    `matched` by `sort`)."""
+    out = MARRIAGE_ORDER if checked else MARRIAGE_ORDER_UNCHECKED
+    if "returned" in reply:
+        by = MARRIAGE_READ_BY.get(str(reply.get("sort")), str(reply.get("sort")))
+        out += (f"; read: the first {_as_int(reply['returned'])} that fit, by {by}; how many more fit is not told, and "
+                "a higher max_results reads more")
+    return out
+
+
+def _marriage_row(c: dict, p: dict, yours: dict, grown: bool, of_yours: int) -> dict:
+    """One candidate with one of yours: the match the row's do_call sends. `of_yours`: how many of yours can be asked."""
+    cid, court = _as_int(c.get("id")), _as_int(c.get("court_of"))
+    target = court or cid
+    row = {"id": cid, "name": p.get("name") or c.get("name") or c.get("name_key"),
+           "female": p["is_female"], "age": c.get("age"), "tier": c.get("tier"),
+           "realm_size": c.get("realm_size"), "military": c.get("military"),
+           "tie": "marriage" if grown else "betrothal",
+           "pair": {k: yours[k] for k in ("id", "name", "relation", "age")},
+           "do_call": {"tool": "do", "args": {"intent": "interact", "args": {
+               "interaction": MARRIAGE_INTERACTION, "target_id": target,
+               "secondary_actor_id": yours["id"], "secondary_recipient_id": cid}}}}
+    # The do_call sends no send_options, so the match is patrilineal: the children are the father's
+    # dynasty. With your side the bride, they are HIS; send_options ['matrilineal'] keeps them yours (the
+    # game's answer then changes: discover acceptance reads it)
+    row["matrilineal"] = False
+    if yours.get("female") is True:
+        row["children_of"] = (f"his dynasty {_hd.label(p.get('dynasty_name'), p.get('dynasty_id'))}; "
+                              f"send_options ['matrilineal'] makes them hers ({yours.get('dyn')})")
+    else:
+        row["children_of"] = f"his dynasty {yours.get('dyn')}"
+    if court:
+        row["court_of"] = court
+        row["kin_of_court"] = c.get("kin_of_court") or None
+    her_age = _as_int(c.get("age")) if p["is_female"] else _as_int(yours.get("age"))
+    if her_age > MARRIAGE_NO_CHILDREN_AGE:
+        row["no_children"] = f"she is {her_age}: few or no children after 45"
+    kin = MARRIAGE_KIN_DISTANCE.get(str(c.get("kin_of_court") or "") if court else "ruler" if c.get("is_ruler") is True else "")
+    if kin:
+        row["near_enough_for_alliance"] = MARRIAGE_KIN_DISTANCE[yours["relation"]] + kin <= MARRIAGE_ALLIANCE_SUM
+    if of_yours > 1:
+        row["of_yours"] = of_yours
+    return row
+
+
+#: How a match of `all_that_passed` is written: every one the check passed, so that none is known by a count alone
+MARRIAGE_PASSED_EACH = ("candidate > target_id, one of yours, the answer; + when near enough for an alliance. The rows of `candidates` are the "
+                        "first of these; the call of any other is theirs with these ids")
+
+
+def _marriage_passed_line(r: dict) -> str:
+    return (f"{r['id']}>{r['do_call']['args']['args']['target_id']} {r['pair']['id']} "
+            f"{(r.get('game') or {}).get('answer') or 'unread'}{'+' if r.get('near_enough_for_alliance') else ''}")
+
+
+async def _marriage_rows_checked(rows: list, me: int, read, skip, more: dict | None = None, passed: list | None = None) -> tuple:
+    """The paired rows put to the game's send check with their pairs (query_interaction_check, nothing sent). Returns
+    (rows listed, excluded, checked). A candidate refused with the first of yours is asked with each other of yours
+    (`more`: candidate -> [(yours, row)]), and only one refused with all that were asked is counted under its reason, which says
+    how many those were, and named in `excluded` (at most MARRIAGE_EXCLUDED_SHOWN); the rest are listed best answer first, with
+    `game`, and `passed` takes a short line of every one of them. A check that did not answer lists the rows unjudged (checked False): never a refusal nobody read."""
+    more = more or {}
+
+    def bare(r: dict) -> dict:
+        r.pop("of_yours", None)
+        return r
+
     def unjudged() -> tuple:
         for _ in rows[MARRIAGE_ROWS_SHOWN:]:
             skip("beyond the row cap")
-        return rows[:MARRIAGE_ROWS_SHOWN], [], False
+        return [bare(r) for r in rows[:MARRIAGE_ROWS_SHOWN]], [], False
+
+    async def ask(these: list) -> dict:
+        pairs = [{"target_id": r["do_call"]["args"]["args"]["target_id"], "secondary_actor_id": r["pair"]["id"],
+                  "secondary_recipient_id": r["id"]} for r in these]
+        try:
+            res = await read("query_interaction_check", {"actor_id": me, "interaction_type": MARRIAGE_INTERACTION,
+                                                         "pairs": pairs})
+        except Exception:                                   # noqa: BLE001
+            res = None
+        got = ((res.get("result") or {}).get("results") or []) if isinstance(res, dict) else []
+        out = {}
+        for g in got:
+            if isinstance(g, dict):
+                who = _as_int(g.get("secondary_recipient_id"))
+                # a reply that does not name yours is the answer to the one pair asked of this candidate
+                mine = _as_int(g.get("secondary_actor_id")) or next((r["pair"]["id"] for r in these if r["id"] == who), 0)
+                out[mine, who] = g
+        return out
     if not rows or not me:
         return unjudged()
-    pairs = [{"target_id": r["do_call"]["args"]["args"]["target_id"], "secondary_actor_id": r["pair"]["id"],
-              "secondary_recipient_id": r["id"]} for r in rows]
-    try:
-        res = await read("query_interaction_check", {"actor_id": me, "interaction_type": MARRIAGE_INTERACTION,
-                                                     "pairs": pairs})
-    except Exception:                                       # noqa: BLE001
-        res = None
-    got = ((res.get("result") or {}).get("results") or []) if isinstance(res, dict) else []
-    by = {(_as_int(g.get("target_id")), _as_int(g.get("secondary_recipient_id"))): g
-          for g in got if isinstance(g, dict)}
+    by = await ask(rows)
     if not by:
         return unjudged()
+
+    def refusal(r: dict) -> str:
+        g = by.get((r["pair"]["id"], r["id"]))
+        return marriage_check_refusal(g) if g is not None else ""
+    again = [r for first in rows if refusal(first) for _, r in more.get(first["id"]) or []]
+    # you as a further spouse after everybody else: the cap cuts those pairs first
+    again = sorted(again, key=lambda r: r["pair"].get("relation") == MARRIED_ALREADY)[:MARRIAGE_FURTHER_PAIRS]
+    for i in range(0, len(again), 60):
+        by.update(await ask(again[i:i + 60]))
     listed, excluded = [], []
-    for r in rows:
-        g = by.get((pairs[rows.index(r)]["target_id"], r["id"]))
+    for first in rows:
+        tried = [first] + [r for _, r in more.get(first["id"]) or [] if (r["pair"]["id"], r["id"]) in by]
+        r = min(tried, key=lambda t: (bool(refusal(t)), {"yes": 0, "maybe": 1}.get(
+            str((by.get((t["pair"]["id"], t["id"])) or {}).get("answer")), 2))) if refusal(first) else first
+        g = by.get((r["pair"]["id"], r["id"]))
         if g is None:
             r["game"] = {"unread": "the game's check gave no row for this pair"}
-            listed.append(r)
+            listed.append(bare(r))
             continue
-        why = marriage_check_refusal(g)
+        why = refusal(r)
         if why:
-            skip(why.split(":")[0])
+            of = _as_int(first.get("of_yours")) or 1
+            asked = ("" if of == 1 else f", asked with each of the {of} of yours" if len(tried) >= of
+                     else f", asked with {len(tried)} of the {of} of yours, not with the rest")
+            skip(why.split(":")[0] + asked)
             if len(excluded) < MARRIAGE_EXCLUDED_SHOWN:
-                excluded.append({"id": r["id"], "pair": r["pair"]["id"], "why": why})
+                excluded.append({"id": r["id"], "pair": r["pair"]["id"], "why": why + asked})
             continue
         r["game"] = {k: g[k] for k in ("answer", "accept_score") if k in g}
         chance = _maybe_chance_pct(g)
         if chance is not None:
             r["game"]["chance_pct"] = chance
-        listed.append(r)
+        listed.append(bare(r))
     rank = {"yes": 0, "maybe": 1}
-    listed.sort(key=lambda r: (rank.get((r.get("game") or {}).get("answer"), 2), "no_children" in r,
+    listed.sort(key=lambda r: (rank.get((r.get("game") or {}).get("answer"), 2),
                                -float((r.get("game") or {}).get("accept_score") or 0)))
+    if passed is not None:
+        passed += [_marriage_passed_line(r) for r in listed]
     for _ in listed[MARRIAGE_ROWS_SHOWN:]:
         skip("beyond the row cap")
     return listed[:MARRIAGE_ROWS_SHOWN], excluded, True
@@ -3428,7 +4056,7 @@ def marriage_check_refusal(g: dict) -> str:
     if g.get("answer") == "no":
         score = g.get("accept_score")
         text = g.get("answer_text")
-        return ("he would refuse: ai_accept " + (f"{score}" if score is not None else "unread")
+        return ("he would refuse: his answer, by the window's sum, " + (f"{score}" if score is not None else "unread")
                 + (f" ({text})" if text else ""))
     return ""
 
@@ -3439,22 +4067,26 @@ MILITARY_UNIT = ("the game's soldier-strength figure (the number the game compar
                  "between armies), not a head count")
 
 
+def own_men_at_arms(regiments: Any) -> list:
+    """The ruler's own men-at-arms among query_levy_readiness's regiments: neither a levy, nor a hired company's or order's, nor
+    the special soldiers of an event, nor the riders of a nomad's horde (the military window tells each of them apart)."""
+    return [r for r in regiments or [] if isinstance(r, dict) and r.get("type") not in (None, "levy") and r.get("source") not in ("mercenary", "holy_order", "event", "horde")]
+
+
 def military_block(levy: Any) -> dict[str, Any]:
     """observe's `military`: levies and men-at-arms. Men-at-arms are the regiments
     whose type is not 'levy'; their men are summed from each regiment's `current`."""
     if not isinstance(levy, dict) or "military_current" not in levy:
         return {"unread": "query_levy_readiness did not answer"}
-    regs = [r for r in (levy.get("regiments") or []) if isinstance(r, dict)]
-    maa = [r for r in regs if r.get("type") not in (None, "levy")]
+    maa = own_men_at_arms(levy.get("regiments"))
     return {"strength": levy.get("military_current"), "strength_max": levy.get("military_max"),
-            "levy_own_domain_max": levy.get("levy_own_domain_max"),
+            # men-at-arms included; what this served as levy_own_domain_max
+            "strength_max_without_hires": levy.get("military_max_without_hires"),
             "men_at_arms_regiments": len(maa),
             "men_at_arms_men": sum(_as_int(r.get("current")) for r in maa),
             "men_at_arms_by_type": sorted({str(r.get("type")) for r in maa}),
             "unit": MILITARY_UNIT,
-            "who_commands": ("the game's AI raises and leads your armies; you set the war "
-                             "(declare_war, plan_war), the posture (set_phase) and the "
-                             "men-at-arms you recruit (do intent men_at_arms)")}
+            "who_commands": _army_orders.who_commands()}
 
 
 def observe_read_failures(reads: list, replies: list) -> list:
@@ -3511,7 +4143,7 @@ async def head_and_overliege(gw, chr_sect: dict) -> dict:
     try:
         if dyn_id:
             d = await gw.read("query_dynasty", {"dynasty_id": dyn_id, "character_id": _as_int(chr_sect.get("id"))})
-            out["dynasty_head"] = _as_int((d or {}).get("head_character_id")) if isinstance(d, dict) else None
+            out["dynasty_head"] = (_as_int((d or {}).get("head_character_id")) or None) if isinstance(d, dict) else None
         if liege:
             c = _char_section(await gw.read("query_character", {"character_id": liege}) or {})
             out["liege_of_liege"] = _as_int(c.get("liege_id")) if c else None
@@ -3536,8 +4168,8 @@ async def _observe_news(gw, character_id: int, actor: Optional[dict]) -> dict[st
     chr_sect = _char_section(chr_ or {})
     msum = succession_verdict.map_summary(sp_raw or {})
     sv = succession_verdict.verdict(sim_raw, succ_raw, msum)
-    fc, _kids = await partition_forecast_for(gw, chr_sect, _law_names(laws_raw), sv, sim_raw,
-                                         map_titles=msum.get("titles"))
+    fc, split = await observe_forecast(gw, dict(chr_sect, id=_as_int((actor or {}).get("id")) or character_id),
+                                       _law_names(laws_raw), sim_raw)
     sv = _pf.apply(sv, fc)
     risk = await line_risk_for(gw, chr_sect, sv["primary"])
     actor_id = _as_int((actor or {}).get("id")) or character_id
@@ -3553,13 +4185,18 @@ async def _observe_news(gw, character_id: int, actor: Optional[dict]) -> dict[st
                        event_rules=ev_raw, ai_budget=bud_raw, ai_veto=veto_raw, faction_threat=ft_raw,
                        legitimacy=await legitimacy_of(gw, actor_id),
                        chaplain_learning=await _news.chaplain_learning(gw, council_raw), realm=realm,
-                       split=_forecast_brief(fc) if fc.get("partition") or fc.get("refused") else None,
+                       split=split,
                        truces=await _truces.truce_map(gw, actor_id),
                        liege_factions=await liege_factions_of(gw, chr_sect), line_risk=risk,
                        **(await head_and_overliege(gw, chr_sect))),
         offers_served=_proposals.declared(), fabricate_within=_NEWS_WITHIN.get(character_id),
         baseline="turn")
-    return envelope("observe", result={"depth": "news", "news": _news.compact(block)}, actor=actor,
+    news = _news.compact(block)
+    # A faction against the ruler over its demand threshold: the news' first row (faction_war_read)
+    _fline = await _fwr.line_for(gw, actor_id, threat=ft_raw, laws_reply=laws_raw, ruler=chr_sect, realm=realm)
+    if _fline and isinstance(news, dict):
+        news = {"faction_line": _fline, **{k: v for k, v in news.items() if k != "nothing_new"}}
+    return envelope("observe", result={"depth": "news", "news": news}, actor=actor,
                     game=gw.game(), errors=errors, bridge_health=gw.health)
 
 
@@ -3657,12 +4294,12 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
     # reading the span, the way this file's other notes do it.
     _dj_keys = dejure_keys_for(realm, hier)
     _UNAVAIL_NONE = {"title": None, "have": None, "need": None, "total": None,
-                     "fraction": None, "met": False,
+                     "fraction": None, "met": None,
                      "unavailable": "no held title key could be resolved for this seat"}
     _UNAVAIL_ONE = {"title": None, "have": None, "need": None, "total": None,
-                    "fraction": None, "met": False,
+                    "fraction": None, "met": None,
                     "unavailable": "this seat holds only one resolvable title"}
-    # Witness m3/n6: a FAILED or CLAMPED held-titles read is not a count. Only
+    # A FAILED or CLAMPED held-titles read is not a count. Only
     # a reply that carries `held_titles` (do_query_title_hierarchy), non-empty
     # whenever query_realm counts titles, says what the seat holds; otherwise
     # nobody looked, and the block says that instead of "only one".
@@ -3695,13 +4332,15 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
             # No title to measure: say why, and carry no counts (a 0 would read
             # as "you hold none of it").
             return dict(g)
+        if "total" not in g or g.get("success") is False or g.get("error"):
+            return dict(_UNAVAIL_NONE, unavailable="unread: its de jure counties (query_dejure_progress) did not read. Ask again")
         total = _as_int(g.get("total"))
         held = _as_int(g.get("held"))
         # The game's share for the title's tier (an empire more than 80%), not one fraction for all
         need = dejure_need(total, title_tier_of_key(g.get("title_key")))
-        return {"title": g.get("title_key"), "have": held, "need": need,
+        return {"title": g.get("title_key"), "have": held, "need": need if need is not None else DEJURE_NEED_UNKNOWN,
                 "total": total, "fraction": round(_f(g.get("fraction")), 3),
-                "met": held >= need and total > 0}
+                "met": held >= need and total > 0 if need is not None else None}
 
     sub_b = _goal_block(sub_goal)
     emp_b = _goal_block(empire)
@@ -3731,87 +4370,37 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
     # Gold, the income and its breakdown are query_character's (build_char_profile,
     # query_handlers.cpp); query_realm carries none of them (observe read them off
     # query_realm and reported monthly_income null and "no income_breakdown" for every
-    # seat, l14i geval-p eval_e_names).
-    gold = _f(chr_sect.get("gold"))
-    debt = -gold if gold < 0 else 0
+    # seat).
+    # A value his character read does not carry is null, never 0
+    whole = lambda k: int(_f(chr_sect[k])) if chr_sect.get(k) is not None else None  # noqa: E731
+    gold = _f(chr_sect["gold"]) if chr_sect.get("gold") is not None else None
+    debt = None if gold is None else -gold if gold < 0 else 0
 
-    # ── THE MONEY, AND WHAT IT CANNOT SAY ──────────────────────────
-    #
-    # MEASURED over the recorded episodes, 1,983 observations carrying `income_breakdown`:
-    #   1,952 (98.4%)  EVERY component is zero -- gross_domain, net_domain,
-    #                  total_expenses and net_gold -- while `total_monthly`
-    #                  carries a real number. The seat is shown a breakdown
-    #                  that breaks nothing down, and four zeros read as "no
-    #                  expenses" rather than as "not populated".
-    #      761 (38%)   `income_breakdown.total_monthly` DISAGREED with
-    #                  `monthly_income`, because query_character's
-    #                  `monthly_income` was core_data+0x170, the MERIT stock (loc
-    #                  key TOTAL_MERIT; re/findings/re_core_data_merit_not_income.md),
-    #                  not income at all. The bridge now emits it as `merit`, and
-    #                  money.monthly_income IS income_breakdown.total_monthly
-    #                  (core_data+0x2B0, MEDIUM): one field, nothing to disagree.
-    #
-    # THE LIMIT, STATED RATHER THAN PAPERED OVER. The design asked for
-    # "income/expense lines that sum". THERE IS NO EXPENSE SIDE IN THIS DATA:
-    # `total_expenses` is 0 in every one of the 1,983 observations. So a
-    # reconciliation cannot be computed, and inventing one -- deriving expenses
-    # as income minus a delta, say -- would be a fabricated line on a screen
-    # the seat is meant to trust. What this block does instead is report the
-    # figures that are real and SAYS what is missing. A field that cannot be sourced is absent with a reason, never a
-    # zero: four zeros are indistinguishable from a realm with no costs.
+    # The income is the game's own monthly_character_income: before expenses. Its expenses are worked out when the
+    # window asks and are not read here, which the reply says. The bridge once sent four parts beside the income
+    # as its breakdown; they are the realm treasury's, zero for every ruler without one, and nobody's expenses.
     _bd = chr_sect.get("income_breakdown")
     _bd = _bd if isinstance(_bd, dict) else {}
     _tm = _bd.get("total_monthly")
-    _components = ("gross_domain", "net_domain", "total_expenses", "net_gold")
-    _populated = [k for k in _components
-                  if isinstance(_bd.get(k), (int, float)) and _bd.get(k) != 0]
     money: dict[str, Any] = {
-        "gold": round(gold, 2),
-        "in_debt": gold < 0,
+        "gold": round(gold, 2) if gold is not None else None,
+        "in_debt": gold < 0 if gold is not None else None,
         "monthly_income": round(_f(_tm), 2) if isinstance(_tm, (int, float)) else None,
     }
-    if not _bd:
-        money["breakdown"] = None
-        money["breakdown_absent"] = "the bridge published no income_breakdown"
-    elif not _populated:
-        # The 98.4% case. Do NOT pass the zeros through.
-        money["breakdown"] = None
-        money["breakdown_absent"] = (
-            "income_breakdown was present but every component "
-            f"({', '.join(_components)}) was zero — unpopulated, not a realm "
-            "with no costs: nearly every reading has every component zero.")
-    else:
-        money["breakdown"] = {k: round(_f(_bd.get(k)), 2) for k in _populated}
-        money["breakdown_partial"] = sorted(set(_components) - set(_populated))
     money["expenses"] = None
     # This sentence lives IN THE REPLY, so a seat cannot read the absence as
     # zero spending.
     money["expenses_absent"] = (
-        "NO EXPENSE FIGURE EXISTS IN THIS DATA — this is not a statement that "
-        "spending is zero. total_expenses reads 0 in every reading, "
-        "i.e. unpopulated rather than "
-        "measured, so income minus expenses cannot be computed and is not "
-        "guessed at here. Treat your balance as unknown on the expense side.")
-    stress = _f(chr_sect.get("stress"))
-    import faction_letters as _fl  # noqa: PLC0415 - the one faction power (the game's, threshold 80)
+        "not read: the game's total of expenses is not available here, which does not mean that nothing is "
+        "spent. Your gold is read each time, so its change between two reads holds what was spent; the news "
+        "names the causes it can read")
+    import faction_letters as _fl  # noqa: PLC0415 - the one faction power (the game's)
     faction_max = max([_fl.faction_power(x) or 0.0 for x in (ft.get("factions") or [])], default=0.0)
     at_war = bool(wars.get("wars"))
     age = _f(chr_sect.get("age"))
-    # Patch C: the death estimate from his health read and the game's death check
-    # (ruler_death.py); the age heuristic when health is not read, said in the basis.
-    eta, eta_basis, death_est = _rd.eta_years(age, chr_sect.get("health"))
+    # Player parity: his health, age and health traits as a player sees them
+    ruler_health = _rd.health_view(chr_sect)
     g = gw.game()
-    speed = _as_int(g.get("speed"))
-    speed_safe = not (speed > SPEED_MAX and (at_war or (eta is not None and eta <= 3)))
-
-    reasons: list = []
-    if debt > 0:
-        reasons.append(why_blocked("insufficient_gold", summary=f"in debt {int(debt)}"))
-    if faction_max >= 80:
-        reasons.append(why_blocked("faction_power_tripwire", summary=f"faction power {int(faction_max)}% (>=80 tripwire)"))
-    if stress >= STRESS_BREAK_RISK:
-        reasons.append(why_blocked("stress_break_risk", summary=f"stress {int(stress)} (mental break risk)"))
-    in_trough = bool(reasons) or (at_war and eta is not None and eta <= 3)
 
     # `kill_zone` was a single survival VERDICT named after
     # the previous project's doctrine ("the trough"). The facts it was computed
@@ -3820,20 +4409,17 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
     # The game's own monthly prestige / piety change (query_character monthly_change)
     _mc = _dg.monthly_change_of(chr_sect)
     standing = {
-        "prestige": int(_f(chr_sect.get("prestige"))),
+        "prestige": whole("prestige"),
         **({"prestige_monthly": round(_mc["prestige"], 2),
             "piety_monthly": round(_mc["piety"], 2) if _mc.get("piety") is not None else None} if _mc
            else {"monthly_unread": "this bridge does not send the monthly change"}),
         # Every ruler reads 0 / 0 from a load until his own monthly day fills the cache
         **({"monthly_note": MONTHLY_ZERO_NOTE} if _mc and not _mc["prestige"] and not _mc.get("piety") else {}),
-        "succession_eta_years": eta,
-        **({"succession_eta_basis": eta_basis} if eta is not None else {}),
-        **({"health": death_est["health"], "death_years_band": death_est["years"]} if death_est else {}),
-        "faction_max_pct": int(faction_max),
-        "debt": int(debt), "gold": int(gold),
-        "at_war": at_war,
-        "stress": int(stress),
-        "speed_safe": speed_safe,
+        "ruler_health": ruler_health,
+        "faction_max_pct": int(faction_max) if isinstance(ft.get("factions"), list) else None,      # None: did not read
+        "debt": int(debt) if debt is not None else None, "gold": whole("gold"),
+        "at_war": at_war if isinstance(wars.get("wars"), list) else None,
+        "stress": whole("stress"),
     }
 
     # `can_mint_now` was true for the seat's own primary title (live 1066:
@@ -3911,16 +4497,20 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
         if isinstance(w.get("is_attacker"), bool):
             # the reader's side; a row that does not say gets no side (never a guess)
             row["my_side"] = "attacker" if w["is_attacker"] else "defender"
+            row.update(joined_war(w, _as_int((actor or {}).get("id")) or _as_int(character_id)))
             # The row's war_score is the total (get_active_wars sends it
             # only when fresh); at what we_win needs, the ready end_war call
             nc = war_score_view(w, is_attacker=w["is_attacker"], enemy_id=_as_int(
                 w.get("defender_id") if w["is_attacker"] else w.get("attacker_id"))).get("next_call")
-            if nc:
+            if nc and "joined_war_led_by" not in row:
                 row["next_call"] = nc
         row["breakdown"] = _WAR_BREAKDOWN_NOT_READ
         war_rows.append(row)
+    await ask_victory(gw, _as_int(actor.get("id")) if isinstance(actor, dict) else 0, war_rows)
     war_block = {"count": len(war_rows), "active": war_rows}
-    if wars_list and not war_rows:
+    if not isinstance(wars.get("wars"), list):
+        war_block = {"count": None, "active": [], "unread": "your open wars did not read"}
+    elif wars_list and not war_rows:
         # The list was present and nothing in it was readable. Say so rather
         # than returning count 0, which reads as "no wars".
         war_block = {"count": None, "active": [],
@@ -3935,9 +4525,9 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
     # interpretation stays here.)
     msum = succession_verdict.map_summary(sp_raw if isinstance(sp_raw, dict) else {})
     sv = succession_verdict.verdict(sim_raw, succ_raw, msum)
-    # Patch A: under partition, the heirs who take land are the ruler's eligible children
-    fc, _fc_kids = await partition_forecast_for(gw, chr_sect, _law_names(laws_raw), sv, sim_raw,
-                                         map_titles=msum.get("titles"))
+    # under partition, the library's own split
+    fc, split = await observe_forecast(gw, dict(chr_sect, id=_as_int((actor or {}).get("id")) or character_id),
+                                       _law_names(laws_raw), sim_raw)
     sv = _pf.apply(sv, fc)
     risk = await line_risk_for(gw, chr_sect, sv["primary"])      # Whose dynasty inherits
     succession_block = {
@@ -3957,13 +4547,26 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
         # what no read here covers (succession_verdict.SCOPE).
         "crown_titles": sv["crown_titles"],
         "scope": sv["scope"],
-        "succession_eta_years": eta,
-        "near_trough": bool(eta is not None and eta <= 3),
     }
-    if sv.get("breaker_simulation"):
-        succession_block["breaker_simulation"] = sv["breaker_simulation"]
-    if fc.get("partition") or fc.get("refused"):
-        succession_block["partition_forecast"] = _forecast_brief(fc)
+    if split is not None:
+        succession_block["partition_forecast"] = split
+    # The laws in force and the next succession under each succession law; the heir and his own heir
+    _ll = await _llr.gather(gw, dict(chr_sect, id=_as_int((actor or {}).get("id")) or character_id), laws_raw, fc,
+                            (sv["primary"] or {}).get("id"),
+                            (sim_raw or {}).get("primary_title_id") if isinstance(sim_raw, dict) else None)
+    succession_block["laws"] = _ll["laws"]
+    succession_block["heirs_two_deep"] = _ll["heirs_two_deep"]
+    if [f for f in ft.get("factions") or [] if isinstance(f, dict)]:
+        # A child or weak heir, or a faction growing: its power beside the heir, the purse and the levers
+        _me = _as_int((actor or {}).get("id")) or character_id
+        _hf = await _sreads.gather_heir_and_factions(
+            gw, _me, (sv["primary"] or {}).get("id"), threat=ft, purse=_dg.purse_of(chr_sect) or {},
+            prev_power=_sreads.PREV_POWER.get(_me),
+            offensive_wars=[w.get("war_id") for w in wars.get("wars") or []
+                            if isinstance(w, dict) and w.get("is_attacker") is True and not joined_war(w, _me)])
+        _sreads.note_power(_me, ft)
+        if _hf is not None:
+            succession_block["heir_and_factions"] = _hf
     if facts_out is not None:
         facts_out["partition_forecast"] = fc
     if (risk or {}).get("warning"):
@@ -3972,13 +4575,9 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
     if sv["outcome"] == "undetermined":
         warnings.append(succession_verdict.warning(sv))
     elif sv["outcome"] == "splits":
-        # The cycle loop surfaces this: act to reduce the heirs who land titles.
         warnings.append({"code": "succession_not_intact", "is_known_limitation": False,
                          "detail": "the next succession does not pass intact: "
-                                   f"{sv['eligible_heir_count']} heirs land titles — drive that "
-                                   "toward 1 BEFORE the death (a son's vows or disinheritance; "
-                                   "land spares as in-realm vassals). succession_plan has the levers "
-                                   "and their prices."})
+                                   f"{sv['eligible_heir_count']} heirs land titles; succession_plan has the levers"})
 
     # posture
     # `pers` came from the batch above; no span of its own.
@@ -3993,8 +4592,12 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
     if isinstance(_eng, dict) and isinstance(_per, dict) and all(_per.get(a) == v for a, v in _eng.items()):
         genome_read.pop("engine")
     posture = {"genome": genome_read}
+    # Player parity: another character's AI personality and evaluations are not a player's to see
+    _foreign = await foreign_character(gw, character_id)
+    if _foreign:
+        posture = {"genome": {"withheld": FOREIGN_MIND_NOTE}}
 
-    money["unit"] = "gold; monthly_income is gold per game month"
+    money["unit"] = "gold; monthly_income is gold per game month, before expenses"
     # Who the seat answers to, what it can field, who sits its council.
     _liege = _as_int(chr_sect.get("liege_id"))
     _actor_id = _as_int((actor or {}).get("id")) or character_id
@@ -4010,7 +4613,14 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
                      if isinstance(council_rows, list) else
                      {"unread": "query_council did not answer"})
 
+    # A faction against the ruler over its demand threshold: one line on the first page (faction_war_read)
+    _fline = await _fwr.line_for(gw, _actor_id, threat=ft, laws_reply=laws_raw, ruler=chr_sect, realm=realm)
     result: dict[str, Any] = {"de_jure": de_jure, "standing": standing,
+                              # The laws and heirs in one line on the first page (a scalar: never paged away),
+                              # its trend against this ruler's previous observe
+                              "succession_line": _llr.line_for(_actor_id, _ll["laws"], _ll["heirs_two_deep"],
+                                                               (gw.game() or {}).get("date")),
+                              **({"faction_line": _fline} if _fline else {}),
                               "wars": war_block, "money": money,
                               "military": result_military, "liege": liege_block,
                               "council": council_block,
@@ -4018,12 +4628,12 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
 
     if depth == "full":
         result["self"] = {
-            "counties_held": (_as_int(sub_b["have"])
-                              + max(0, _as_int(emp_b["have"]) - _as_int(sub_b["have"]))),
+            # What he holds himself, and his realm's counties beside it (his vassals' too)
+            "counties_held": _as_int(realm["domain_size"]) if realm.get("domain_size") is not None else None,
+            **realm_counties_of(realm),
             # query_realm's held_title_count (do_query_realm): every title held, all tiers.
-            "titles_held": _as_int(realm.get("held_title_count")),
-            "gold": int(gold), "prestige": int(_f(chr_sect.get("prestige"))),
-            "piety": int(_f(chr_sect.get("piety"))), "stress": int(stress),
+            "titles_held": _as_int(realm["held_title_count"]) if realm.get("held_title_count") is not None else None,
+            "gold": whole("gold"), "prestige": whole("prestige"), "piety": whole("piety"), "stress": whole("stress"),
             "faith": chr_sect.get("faith"),
             "culture": chr_sect.get("culture"),
             # The scripted keys beside the display names, as
@@ -4031,24 +4641,26 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
             # doctrine teaches the keys (britannia-campaign.md). Absent read = null.
             "faith_key": chr_sect.get("faith_key"), "culture_key": chr_sect.get("culture_key"),
         }
-        result["war_brief"] = wars.get("wars", [])
-        # war_stance brief: surface stuck offensive wars (occupation 0 / losing)
-        # so the agent abandons them via white-peace instead of bleeding its army across a
-        # succession. Only the stalled-war shortlist + the flag — the full per-war view is
-        # inspect(subject="war_stance"). Synthesized read (crash-safe).
+        result["war_brief"] = wars["wars"] if isinstance(wars.get("wars"), list) else {"unread": "your open wars did not read"}
+        # each war's score, occupation and sieges, as inspect(subject="war_stance") gives them
         if wars.get("wars"):
             stance = await _war_stance_view(gw, character_id)
             result["war_stance_brief"] = {
-                "any_stalled": stance.get("any_stalled", False),
-                "stalled": stance.get("stalled", []),
                 "wars": stance.get("wars", []),
+                **({"ways_out": stance["ways_out"]} if stance.get("ways_out") else {}),
             }
         council = await gw.read("query_council", {"character_id": character_id})
-        result["council_brief"] = (council.get("council") if isinstance(council, dict) else council) or []
+        result["council_brief"] = (council["council"] if isinstance(council, dict) and isinstance(council.get("council"), list)
+                                   else {"unread": "query_council did not answer"})
         # The AI's evaluations (the section the retired legacy observe carried;
         # merged into this one).
-        evals = await gw.read("get_ai_evaluations", {"character_id": character_id})
-        result["evaluations"] = evals if isinstance(evals, dict) else {}
+        if _foreign:
+            result["evaluations"] = {"withheld": FOREIGN_MIND_NOTE}
+        else:
+            evals = await gw.read("get_ai_evaluations", {"character_id": character_id})
+            result["evaluations"] = evals if isinstance(evals, dict) else {}
+            if isinstance(evals, dict) and evals.get("nearby_rulers"):
+                result["evaluations"] = dict(evals, nearby_rulers_read=NEARBY_READ)
 
     # ── `since` IS ABOUT THE SEAT, AND SAYS WHAT IT WITHHELD ───────
     #
@@ -4062,19 +4674,13 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
     # TWO FIXES, AND THE SECOND IS THE ONE THAT MATTERS.
     # First, read RECORDS (`delta_records_since_last`) so the thing can be
     # filtered at all; a consumer cannot filter what it cannot parse.
-    # Second, and this is the point and it is right: A FILTER THAT DOES
-    # NOT SAY WHAT IT DROPPED IS A CLAIM, NOT A FACT. Returning the 14 entries
-    # that touch the seat, silently, asserts that 14 is all there was. So
-    # `withheld` carries the count and the kinds, and the seat can ask for more
-    # by other means. An absence that is counted is evidence; an absence that
-    # is invisible is a lie with good manners.
+    # Second, a filter says that it filtered: `withheld.note`. It gives no count, because the count is itself
+    # something a player is not shown.
     #
     # WHAT COUNTS AS MINE, stated rather than inferred: the seat's own
     # character id appearing in any id-shaped field of the record. Nothing
     # fuzzy, no name matching — a numeric field equal to character_id. A
-    # record whose fields this reader does not recognise is counted as foreign
-    # AND included in `unclassified`, because "I could not tell" is not "not
-    # about you".
+    # record whose fields this reader does not recognise is not listed as mine.
     _recs = await gw.delta_records_since_last()
     # ── "MINE" IS THE REALM, NOT JUST THE CHARACTER ────────────────
     #
@@ -4088,7 +4694,7 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
     # (realm.vassals[].id), and its liege and top liege where the character
     # payload carries them. `matched_on` publishes the REACH, so a seat can
     # tell "nothing about my realm happened" from "this filter could not see my
-    # liege" — the same reason `withheld` publishes a count. A reach that is
+    # liege". A reach that is
     # not stated is a filter whose silence cannot be read.
     # The id sets come from replies ALREADY in the batch (query_character emits
     # liege_id/top_liege_id via build_char_profile, query_handlers.cpp:791-796),
@@ -4105,7 +4711,9 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
     # Collapsing those into one "unreachable" bucket would report a blind filter
     # to every independent ruler in the game, which is most of the interesting
     # ones. `reach` names the state per key instead of defaulting.
-    _seat_ids = {character_id} if isinstance(character_id, int) else set()
+    # a call that names no ruler is about the one the actor block names
+    _me = character_id or _as_int((actor or {}).get("id"))
+    _seat_ids = {_me} if _me else set()
     _matched_on = ["character_id"] if _seat_ids else []
     _vassals = realm.get("vassals") or []
     _vass_ids = {v["id"] for v in _vassals
@@ -4123,31 +4731,21 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
             # Same spelling, two questions -- hence the per-key branch.
             _reach[_lk] = ("walk_failed" if _lk == "top_liege_id"
                            else "independent_no_liege")
-        elif _lv == character_id:
+        elif _lv == _me:
             _reach[_lk] = "self_independent"
         else:
             _seat_ids.add(_lv)
             _matched_on.append(_lk)
             _reach[_lk] = "matched"
 
-    _mine, _foreign, _unclassified = [], [], 0
+    _mine = []
     _ID_FIELDS = ("attacker_id", "defender_id", "character_id", "actor_id",
                   "target_id", "owner_id", "schemer_id", "victim_id")
     for rec in (_recs or []):
         if not isinstance(rec, dict):
-            _unclassified += 1
             continue
-        ids = [rec.get(k) for k in _ID_FIELDS]
-        known = [v for v in ids if isinstance(v, int)]
-        if not known:
-            _unclassified += 1
-            _foreign.append(rec)
-            continue
-        (_mine if _seat_ids.intersection(known) else _foreign).append(rec)
-    _kinds: dict = {}
-    for rec in _foreign:
-        k = rec.get("kind") if isinstance(rec, dict) else "?"
-        _kinds[k] = _kinds.get(k, 0) + 1
+        if _seat_ids.intersection(v for v in (rec.get(k) for k in _ID_FIELDS) if isinstance(v, int)):
+            _mine.append(rec)
     since = {
         "mine": _mine,
         # THE REACH, published. A filter whose scope is unstated has a silence
@@ -4157,20 +4755,21 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
         # "this reader could not see my liege" are different facts.
         "matched_on": _matched_on,
         "reach": _reach,
+        # No count: how many wars began elsewhere in the world is not shown to a player, and a count that
+        # moves tells that one did (reply_fields leaves the same number out at the bridge door).
         "withheld": {
-            "count": len(_foreign),
-            "by_kind": _kinds,
-            "unclassified": _unclassified,
-            "note": ("entries naming none of the ids under `matched_on` in "
-                     "any id field. Counted so a reader can tell a quiet period "
-                     "from a filtered one; `unclassified` are entries this "
-                     "reader could not classify and are counted as withheld "
-                     "rather than as yours"),
+            "note": ("only entries naming an id under `matched_on` are listed. Others happen and are neither "
+                     "listed nor counted here: a player is not told of them. An empty `mine` is no sign that "
+                     "the world was quiet. The war feed holds the world's 64 newest wars, so one of a vassal's or your "
+                     "liege's can be missing after a long wait; your own wars are all in `wars`"),
         },
     }
+    _feeds_unread = getattr(gw, "delta_unread", None)
+    if _feeds_unread:
+        since["unread"] = f"the feed of {', '.join(_feeds_unread)} did not answer: its events since your last look are not known here"
     # The old field keeps its name and its shape for any reader that still
     # expects a flat list, and it is now THE SEAT'S entries rather than
-    # everyone's. The foreign traffic is behind `since.withheld`, not leading.
+    # everyone's.
     delta = _mine
     # Attached to RESULT, not the envelope. §1.1's envelope has a
     # fixed keyword signature and is registered; `result` is the tool's own
@@ -4204,7 +4803,7 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
                        legitimacy=await legitimacy_of(gw, _actor_id),
                        chaplain_learning=await _news.chaplain_learning(gw, council_raw),
                        realm=realm if isinstance(realm, dict) else None,
-                       split=_forecast_brief(fc) if fc.get("partition") or fc.get("refused") else None,
+                       split=split,
                        truces=await _truces.truce_map(gw, _actor_id),
                        liege_factions=await liege_factions_of(gw, chr_sect),
                        **(await head_and_overliege(gw, chr_sect))),
@@ -4220,14 +4819,14 @@ async def observe_impl(gw, character_id: int = 0, depth: str = "brief",
 
 
 # --------------------------------------------------------------------------- CB options
-# inv_gamecb.md dispatch-marshalling: which CBs need a cb_title_id vs a claimant.
+# Which CBs need a cb_title_id vs a claimant.
 # target_mode 0 = no title (subjugation/vassalization); 6 = claim (claimant + title);
 # everything else is title-targeted (REQUIRES cb_title_id).
 _CB_NO_TITLE_MODES = {0}
 _CB_CLAIM_MODES = {6}
 
 # CB families that are documented NOT to dispatch cleanly via the steered WCC
-# (inv_bridge.md §3 / inv_gamecb.md): great_holy_war is religious-head-lifecycle-only.
+# (common/casus_belli_types): great_holy_war is religious-head-lifecycle-only.
 _CB_UNSUPPORTED_SUBSTR = ("great_holy_war",)
 
 # De-jure CB family detector. The real engine names are the
@@ -4235,10 +4834,9 @@ _CB_UNSUPPORTED_SUBSTR = ("great_holy_war",)
 # `individual_duchy_de_jure_cb` (cross-checked against bridge cb_semantics_for). The
 # `de_jure` substr captures all three (and any future de-jure variant) in one test.
 #: Mode-0 CBs named outside the subjugation/vassalization substrings.
-#: make_tributary_cb is target_mode 0 (re/findings/re_conquest_subjugation_cb_dispatch.md
-#: §2, idx 49) and its live war rows carry target_titles [] (recorded war
+#: make_tributary_cb is target_mode 0 and its live war rows carry target_titles [] (recorded war
 #: outcomes).
-_CB_MODE0_NAMES = frozenset({"make_tributary_cb"})
+_CB_MODE0_NAMES = frozenset({"make_tributary_cb", "independence_war", "tributary_independence_war"})
 
 
 def _is_mode0_cb(cb_name) -> bool:
@@ -4252,45 +4850,25 @@ def _is_de_jure_cb(cb_name) -> bool:
     """True iff a CB key belongs to the de-jure family (de_jure_cb / individual_*_de_jure_cb)."""
     return "de_jure" in str(cb_name or "").lower()
 
-#: Stress lines, one definition for observe and plan_war. The game adds a stress
-#: level every 100 stress (common/defines STRESS_PER_LEVEL, MAX_STRESS_LEVEL 3) and a
-#: mental break comes with a new level: CLIMBING is one level, BREAK_RISK is half way
-#: to the second.
-STRESS_CLIMBING = 100
-STRESS_BREAK_RISK = 150
-
-#: The succession ETA is 65 minus the ruler's age; no engine estimate is read.
-#: observe and succession_plan do not say so as a `war_duration_unavailable` warning on
-#: EVERY reply (391 of 392 pilot observes, at war or not, under a name about wars), a
-#: constant that told a seat nothing new after the first read. The basis is now stated
-#: once, on the field it qualifies.
-SUCCESSION_ETA_BASIS = "age_heuristic: 65 minus the ruler's age (the game gives no estimate)"
-
-
-def succession_eta_years(age) -> Optional[int]:
-    """The one succession-ETA rule (observe, succession_plan)."""
-    return max(0, int(65 - _f(age))) if age else None
-
-#: A ruler this old is near enough to death that a war he opens now is expected to
-#: run across his succession: plan_war marks every row straddles_succession and
-#: declare_war asks for confirm_straddle. One number for both.
-STRADDLE_AGE = 62
-
 
 def _affordability(opt: Optional[dict]) -> dict[str, Any]:
-    """The cost columns of one cbs option (the bridge's base declaration cost for the
-    CB family, an estimate: the game scales the real price by target)."""
+    """The cost columns of one cbs option (cb_game_prices or declare_gates; the bridge's row has no price: null is not
+    read)."""
     opt = opt or {}
     affordable = opt.get("affordable")
     cp, cpi = opt.get("cost_prestige"), opt.get("cost_piety")
     hint = None
     if affordable is False:
-        hint = (f"a {opt.get('cb')} war costs about {cp or 0} prestige and {cpi or 0} piety "
+        known = " and ".join(f"{v} {w}" for v, w in ((cp, "prestige"), (cpi, "piety")) if v is not None) or "more than you hold"
+        hint = (f"a {opt.get('cb')} war costs about {known} "
                 "(base cost; the game scales it by target) and you hold less")
     out = {"affordable_now": affordable, "cost_prestige": cp, "cost_piety": cpi,
-           "estimate": True, "hint": hint}
+           "estimate": cp is not None or cpi is not None, "hint": hint}
+    if opt.get("cost_source") == _dg.PRICE_UNKNOWN:
+        out["cost_source"] = _dg.PRICE_UNKNOWN
     # The price's multipliers, as the cbs row carries them (claim_cb from the game's formula)
-    for k in ("cost_basis", "cost_multipliers", "cost_legitimacy", "cost_unread_multipliers"):
+    for k in ("cost_basis", "cost_multipliers", "cost_legitimacy", "cost_unread_multipliers", "cost_by_title",
+              "cost_not_read_for"):
         if opt.get(k):
             out[k] = opt[k]
     return out
@@ -4313,14 +4891,32 @@ def row_needs_claimant(chosen: Optional[dict], cb_name: Any) -> bool:
 
 def _cb_dispatch_shape(cb_row: dict) -> dict[str, Any]:
     """Translate one query_cbs_for_target CB row → the dispatch requirements an agent
-    needs to marshal a declare_war declare_args (inv_gamecb.md per-CB call table)."""
+    needs to marshal a declare_war call's declare_args."""
     mode = _as_int(cb_row.get("target_mode"))
     key = str(cb_row.get("cb_key", ""))
     needs_title = mode not in _CB_NO_TITLE_MODES
     needs_claimant = mode in _CB_CLAIM_MODES
-    unsupported = any(s in key for s in _CB_UNSUPPORTED_SUBSTR)
+    unsupported = any(s in key for s in _CB_UNSUPPORTED_SUBSTR) or bool(ai_terms.closed_cb(key))
     return {"needs_cb_title_id": needs_title, "needs_claimant": needs_claimant,
             "dispatch_supported": not unsupported}
+
+
+#: A claim war for somebody else's claim (00_claim.txt on_victory, should_invalidate)
+CLAIM_OF_ANOTHER = ("the claim is not yours but claimant_id's, a vassal or courtier of yours: won, the title goes to him; if his "
+                    "highest title is then below yours in rank he is your vassal, else not; you get a favor hook on him where the "
+                    "game lets you. The war ends with nothing won if he dies or leaves your realm and court")
+#: What a shaped option carries for this server only
+OPTION_INNER = ("checked", "truce", "titles_passed", "titles_unanswered", "titles_asked", "offered")
+
+
+def offered_wars_of(row: Any) -> Optional[list]:
+    """[(claimant id or 0, title id, title key)] of the game's own list for one casus belli of a cbs read (its war window's
+    rows), None when the read has none: a library without them, or a list that did not read."""
+    got = row.get("offered") if isinstance(row, dict) else None
+    if not isinstance(got, list):
+        return None
+    return [(_as_int(o.get("claimant_id")), _as_int(t.get("id")), t.get("key")) for o in got if isinstance(o, dict)
+            for t in o.get("titles") or [] if isinstance(t, dict) and _as_int(t.get("id"))]
 
 
 def _shape_cb_options(cbs_raw: dict, *, target_id: int, purse: Optional[dict] = None,
@@ -4339,7 +4935,7 @@ def _shape_cb_options(cbs_raw: dict, *, target_id: int, purse: Optional[dict] = 
         opt = {
             "cb": cb.get("cb_key"),
             "valid": bool(cb.get("valid")),
-            "scope": cb.get("scope"),           # county|duchy|kingdom|realm|faith_counties
+            "scope": cb.get("scope"),           # county|duchy|kingdom|realm
             "grants": cb.get("grants"),         # human-readable territory grant
             "requirements_unmet": cb.get("requirements_unmet") or [],
             "tradeoffs": cb.get("notes") or [],
@@ -4347,7 +4943,7 @@ def _shape_cb_options(cbs_raw: dict, *, target_id: int, purse: Optional[dict] = 
             "needs_cb_title_id": shape["needs_cb_title_id"],
             "needs_claimant": shape["needs_claimant"],
             "dispatch_supported": shape["dispatch_supported"],
-            # FIXPLAN A3: carry the engine-authoritative per-CB title id through shaping so
+            # Carry the engine-authoritative per-CB title id through shaping so
             # a de_jure (or any title-targeted) row can marshal the CORRECT cb_title_id
             # without a second cbs/strict call. Previously dropped → a de_jure declare_args
             # had no title to point at. Additive field; existing consumers ignore it.
@@ -4359,6 +4955,8 @@ def _shape_cb_options(cbs_raw: dict, *, target_id: int, purse: Optional[dict] = 
             # the CB's family (invasion, conquest, holy_war, claim, de_jure,
             # subjugation, vassalization, great_holy_war, other): bridge cb_family()
             "family": cb.get("family"),
+            "offered": offered_wars_of(cb),
+            **({"claim_of_another": CLAIM_OF_ANOTHER} if cb.get("claim_of_another") else {}),
             # the bridge's base declaration cost for the CB family and whether the
             # actor's prestige/piety covers it. The game scales the real price by
             # target (counties taken, tier), so this is an estimate.
@@ -4385,8 +4983,8 @@ def _shape_cb_options(cbs_raw: dict, *, target_id: int, purse: Optional[dict] = 
         if cost.get("game"):
             opt["cost_piety"] = cost.get("piety")
         if not cost.get("estimate"):
-            # The bridge's row (cb_cost_for) prices claim_cb at 0 and calls it
-            # affordable; where the game's own cost is known (declare_gates) that is the one
+            # The bridge's row has no price;
+            # where the game's own cost is known (declare_gates) that is the one
             # number every reply shows, and affordable is its verdict (None: not decidable)
             opt["cost_prestige"] = cost.get("prestige")
             opt["cost_source"] = cost.get("source")
@@ -4418,8 +5016,9 @@ def _shape_cb_options(cbs_raw: dict, *, target_id: int, purse: Optional[dict] = 
             opt["affordable"] = False if bad else (chk.get("ok") if isinstance(chk, dict) else None)
         if cost.get("prestige") is not None or cost.get("piety") is not None:
             # What declaring this would cost, for declare_war's reply and news
-            # (claim_cb from the game's own cost table, not the bridge's 0)
-            CB_COST_SEEN[(_as_int(target_id), opt["cb"], opt["cb_title_id"])] = {
+            # (claim_cb from the game's own cost table)
+            CB_COST_SEEN[(_as_int(target_id), opt["cb"], opt["cb_title_id"],
+                          *([opt["claimant_id"]] if opt.get("claim_of_another") else []))] = {
                 "prestige": cost.get("prestige_high", cost.get("prestige")), "piety": cost.get("piety"),
                 **({"game": True} if cost.get("game") else {})}
         if cb_option_declarable(opt):
@@ -4445,6 +5044,12 @@ LEGITIMACY_MARK_X = {"LEGIT_X2_5": 2.5, "LEGIT_X2_0": 2.0, "LEGIT_X1_5": 1.5,
 _CLAIM_FACTS: dict = {}
 
 
+def drop_price_facts() -> None:
+    """Forget the prices kept for the day: an act of the seat's can move legitimacy, tier or the war's terms the same day."""
+    _CLAIM_FACTS.clear()
+    _CB_PRICES.clear()
+
+
 async def claim_price_facts(gw, actor_id: int) -> Optional[dict]:
     """The ruler's claim-war price facts as the game holds them, read once per ruler and game date:
     {legitimacy_x (the product of the two flags, 1.0 with none), flags, is_adult, is_male, faith_gender
@@ -4464,7 +5069,7 @@ async def claim_price_facts(gw, actor_id: int) -> Optional[dict]:
                "is_adult": "CHILD" not in marks, "is_male": "MALE" in marks,
                "faith_gender": ("male_dominated" if "FAITH_MALE_DOMINATED" in marks else
                                 "female_dominated" if "FAITH_FEMALE_DOMINATED" in marks else "none"),
-               "source": "the game's own triggers (has_legitimacy_flag, is_adult, is_male, the faith's doctrine)"}
+               "source": "the game's own triggers (your legitimacy, age, sex and the faith's doctrine)"}
     if len(_CLAIM_FACTS) > 64:
         _CLAIM_FACTS.clear()
     _CLAIM_FACTS[key] = out
@@ -4472,8 +5077,7 @@ async def claim_price_facts(gw, actor_id: int) -> Optional[dict]:
 
 
 CB_PRICED_BY_GAME, CB_PRICE_NEEDS_TITLE = _dg.CB_PRICED_BY_GAME, _dg.CB_PRICE_NEEDS_TITLE
-CB_GAME_PRICE_SOURCE = ("the game's own price: the casus belli's cost block (common/casus_belli_types) "
-                        "evaluated by the game for you against this defender")
+CB_GAME_PRICE_SOURCE = ("the game's own price for you against this defender")
 #: the template's encoding (script_templates.h price_marks): bits of the whole part and of the fraction x 1024
 _PRICE_INT_BITS, _PRICE_FRAC_BITS = 18, 10
 _CB_PRICES: dict = {}
@@ -4491,7 +5095,7 @@ def decode_price(marks: Any, word: str) -> Optional[float]:
 
 
 async def cb_game_prices(gw, actor_id: int, target_id: int, rows: list) -> dict:
-    """{(cb, title_id): {prestige, piety, source}} for the casus belli of `rows` (cbs read rows or
+    """{(cb, title_id): {prestige, piety, source}}, or (cb, title_id, claimant_id) of another's claim, for the casus belli of `rows` (cbs read rows or
     shaped options: cb_key/cb, cb_title_id, valid) the game prices (CB_PRICED_BY_GAME), from one cb_prices
     script read per title (the title-free ones in one), cached per game day. A price the read did not give is
     absent, never a default."""
@@ -4503,23 +5107,25 @@ async def cb_game_prices(gw, actor_id: int, target_id: int, rows: list) -> dict:
         if not isinstance(r, dict) or not r.get("valid"):
             continue
         cb = r.get("cb_key") or r.get("cb")
-        if cb not in CB_PRICED_BY_GAME:
+        if cb not in CB_PRICED_BY_GAME and not _dg.priced_as_played(cb) and cb not in ai_terms.PLAYER_TERM_CBS:
             continue
-        title = _as_int(r.get("cb_title_id") or r.get("title_id")) if cb in CB_PRICE_NEEDS_TITLE else 0
-        if cb in CB_PRICE_NEEDS_TITLE and not title:
+        title = _as_int(r.get("cb_title_id") or r.get("title_id")) if _dg.price_needs_title(cb) else 0
+        if _dg.price_needs_title(cb) and not title:
             continue
-        want.setdefault(title, set()).add(cb)
+        want.setdefault((title, _as_int(r.get("claimant_id")) if r.get("claim_of_another") else 0), set()).add(cb)
     date = (gw.game() or {}).get("date")
     out: dict = {}
-    for title, cbs in sorted(want.items()):
-        cbs = sorted(cbs)[:6]
-        key = (me, tid, title, tuple(cbs), date)
+    # one script read takes six casus belli
+    asks = [(t, sorted(c)[i:i + 6]) for t, c in sorted(want.items()) for i in range(0, len(c), 6)]
+    for (title, by), cbs in asks:
+        key = (me, tid, title, by, tuple(cbs), date)
         if key not in _CB_PRICES:
             if not callable(getattr(gw, "write", None)):
                 return out          # a read-only gateway: no price read, the rows keep the bridge's estimate
             try:
                 sent = await _script_write(gw, "cb_prices", {"actor_id": me, "target_id": tid, "cbs": ",".join(cbs),
-                                                             **({"cb_title_id": title} if title else {})})
+                                                             **({"cb_title_id": title} if title else {}),
+                                                             **({"claimant_id": by} if by else {})})
             except Exception:  # noqa: BLE001  a failed price read leaves the estimate, said `estimate`
                 sent = {}
             marks = sent.get("marks") if sent.get("guard") == "ran" else None
@@ -4527,14 +5133,22 @@ async def cb_game_prices(gw, actor_id: int, target_id: int, rows: list) -> dict:
             if isinstance(marks, list) and "READ" in marks:
                 for j, cb in enumerate(cbs):
                     p, q = decode_price(marks, f"C{j}P"), decode_price(marks, f"C{j}Q")
-                    if p is not None or q is not None:
+                    # a price block other than the known one, or a half above what the marks can carry: no figure is told
+                    if f"C{j}_UNKNOWN" in marks or f"C{j}P_OVER" in marks or f"C{j}Q_OVER" in marks:
+                        got[cb] = {"prestige": None, "piety": None, "unknown": True, "source": _dg.PRICE_UNKNOWN}
+                    elif p is not None or q is not None:
                         got[cb] = {"prestige": p if p is not None else 0.0, "piety": q if q is not None else 0.0,
                                    "source": CB_GAME_PRICE_SOURCE}
+                    if cb in ai_terms.PLAYER_TERM_CBS:
+                        # what it asks of a player beside the price, asked in the same script (script_templates.h kPlayerTerms)
+                        got.setdefault(cb, {})["terms"] = [
+                            {"condition": w.lower(), "gate": CB_PROBE_WHY[w][0], "fix": CB_PROBE_WHY[w][1]}
+                            for w in PLAYER_TERM_WORDS if f"C{j}_WHY_{w}" in marks]
             if len(_CB_PRICES) > 256:
                 _CB_PRICES.clear()
             _CB_PRICES[key] = got
         for cb, v in _CB_PRICES[key].items():
-            out[(cb, title)] = v
+            out[(cb, title, by) if by else (cb, title)] = v
     return out
 
 
@@ -4599,43 +5213,29 @@ def claim_word_pressed(purse: Optional[dict], title_id: Any, fallback: bool) -> 
 
 def claim_state_words(tstate: dict, purse: Optional[dict], opts: list) -> dict:
     """A recorded case (cbs said pressed_claim_on_target true while query_claims read the
-    same claim unpressed): the bridge's flag means "you hold a claim the casus belli can
-    press"; the claim's own state is the claims read's word, one word for both."""
+    same claim unpressed): the claim's own state is the claims read's word, one word for both.
+    `claims_on_target` names each claim of yours in his realm, pressed or not, and who holds the title
+    (himself, or somebody under him: claim_cb takes both). A library without it calls any claim pressed."""
     t = dict(tstate or {})
     if "pressed_claim_on_target" in t:
-        held = t.pop("pressed_claim_on_target")
+        held, listed = t.pop("pressed_claim_on_target"), t.get("claims_on_target")
+        if isinstance(listed, list):
+            held = ("pressed" if held else "unpressed") if listed else False
+            if not listed:
+                t.pop("claims_on_target")
         types = (purse or {}).get("claims") or {}
         mine = [types.get(_as_int(o.get("cb_title_id"))) for o in opts or []
                 if o.get("valid") and is_claim_cb_name(o.get("cb")) and types.get(_as_int(o.get("cb_title_id")))]
-        t["claim_on_target"] = (mine[0] if mine else ("held" if held else False))
+        t["claim_on_target"] = mine[0] if mine else held if isinstance(held, str) else "held" if held else False
         if t["claim_on_target"] == "unpressed":
             t["claim_note"] = CLAIM_DIES_WITH_RULER
     return t
 
 
-#: (cbs listed France 3,941 beside the defender's 578 with
-#: `accepts: "not read"`; the seat declared and lost, 176 gold and ten years of debt). The
-#: game's answer to the defender's call is call_ally_interaction's ai_accept
-#: (common/character_interactions/00_alliance.txt), a script value of the war itself
-#: (scope:target): before the war exists the game cannot evaluate it, so it is computed here
-#: from the terms the reads give. A score below 1 is "no", any other "yes" (call_ally has no
-#: ai_maybe; interaction_acceptance_decision mode 1, re/findings/re_imprisonment.md).
-CALL_TO_ARMS_BASE = 20
-CALL_TO_ARMS_DEFENSIVE = 50          # "Tends to join defensive wars": the defender calls
-CALL_TO_ARMS_SAME_LANGUAGE = 5       # read as the same culture (a known language is not read)
-CALL_TO_ARMS_ALLY_OF_ATTACKER = -25  # "Reluctant to defend against another ally"
-CALL_TO_ARMS_MIN_STRENGTH = 100      # is_shown: an AI war leader calls no ally under 100
-CALL_TO_ARMS_SOURCE = ("an estimate: the game's call_ally_interaction ai_accept "
-                       "(common/character_interactions/00_alliance.txt) from the reads; the game runs "
-                       "it on the war itself, which does not exist before you declare")
-CALL_TO_ARMS_NOT_READ = (
-    "court-language terms (+10/+30) and a language he speaks without sharing the culture (+5)",
-    "-1000 when he is a conqueror, or saves gold for his capital's buildings while the defender is "
-    "a lesser AI ruler in a war between AI rulers (your ruler is an AI ruler in the game)",
-    "-50 to -200 for a friend, best friend, lover or soulmate of yours; -100 a bloc member; "
-    "hostages; -200 when the defender is his tributary",
-    "whether the defender's AI calls him at all (it calls while it wants more strength)",
-    "his being at war already with a side of this war")
+#: Whether a ruler's ally answers his call is his AI's to decide, and no window shows it before the war: it is said
+#: unknown, never estimated
+ALLIES_ANSWER = ("his allies and their strength, as his window shows them; which of them would answer his call is not known "
+                 "before the war")
 
 
 def _tier_of(chr_sect: dict) -> int:
@@ -4643,12 +5243,8 @@ def _tier_of(chr_sect: dict) -> int:
     return t if isinstance(t, int) and not isinstance(t, bool) else 0
 
 
-#: (a test run, 1092.05.02: cbs counted Mainchine 71775, liege_id the seat's ruler, as a defender's ally who
-#: would join, 570 strength, "outnumbered_with_likely_allies"): call_ally_interaction's can_be_picked runs
-#: can_join_war_liege_vassal_check_trigger (00_war_and_peace_triggers.txt): a joiner on the defender's side has no
-#: liege or above, and no vassal or below, among the attackers
-CALL_TO_ARMS_LIEGE_BAR = ("{rel}: the game's can_join_war_liege_vassal_check_trigger (call_ally_interaction "
-                          "can_be_picked) lets no one join against his own liege or vassal")
+#: can_join_war_liege_vassal_check_trigger: one of yours is not counted beside your target
+LIEGE_BAR = "{rel}: a ruler does not join a war against his own liege or vassal (but as the regent of the one who calls him)"
 
 
 def liege_bar(ally_lieges: Any, attacker_id: Any, attacker_lieges: Any, ally_id: Any) -> Optional[str]:
@@ -4656,9 +5252,9 @@ def liege_bar(ally_lieges: Any, attacker_id: Any, attacker_lieges: Any, ally_id:
     `ally_lieges` / `attacker_lieges`: the ids above each in his realm (liege, liege's liege, ...)."""
     me, aid = _as_int(attacker_id), _as_int(ally_id)
     if me and me in {_as_int(x) for x in ally_lieges or []}:
-        return CALL_TO_ARMS_LIEGE_BAR.format(rel="your vassal")
+        return LIEGE_BAR.format(rel="your vassal")
     if aid and aid in {_as_int(x) for x in attacker_lieges or []}:
-        return CALL_TO_ARMS_LIEGE_BAR.format(rel="your liege")
+        return LIEGE_BAR.format(rel="your liege")
     return None
 
 
@@ -4682,125 +5278,77 @@ async def liege_chain(gw, chr_sect: Any, limit: int = 6) -> list:
     return out
 
 
-def call_to_arms_estimate(ally: dict, *, strength: int, opinion: Any, defender: dict,
-                          attacker: Optional[dict], allied_to_attacker: bool,
-                          liege_bar_why: Optional[str] = None) -> dict:
-    """One defender ally's answer to the defender's call, computed from call_ally_interaction's
-    terms (CALL_TO_ARMS_*): `would_join` true/false/"unknown", `score` when every read term
-    is there, `terms` the ones read, `may_refuse` a -1000 term whose readable conditions hold.
-    `liege_bar_why` (liege_bar) is the game's own bar: he cannot join at all."""
-    a, d, me = ally or {}, defender or {}, attacker or {}
-    row: dict = {}
-    if liege_bar_why:
-        return {"would_join": False, "why": liege_bar_why}
-    if d.get("is_ai") is not False and strength < CALL_TO_ARMS_MIN_STRENGTH:
-        return {"would_join": False, "why": f"under {CALL_TO_ARMS_MIN_STRENGTH} strength: an AI war "
-                                           "leader cannot call him (call_ally_interaction is_shown)"}
-    spouses = {_as_int(x) for x in (a.get("spouses") or []) if _as_int(x)} | (
-        {_as_int(a.get("spouse_id"))} if _as_int(a.get("spouse_id")) else set())
-    if me.get("id") and _as_int(me.get("id")) in spouses:
-        return {"would_join": False, "score": -1000, "why": "your spouse: -1000 (WONT_FIGHT_SPOUSE)"}
-    if _as_int(d.get("id")) in spouses and a.get("is_ai") is not False:
-        return {"would_join": True, "why": "the defender's spouse: always accepts (auto_accept)"}
-    honor = (a.get("personality") or {}).get("honor") if isinstance(a.get("personality"), dict) else None
-    terms = {"base": CALL_TO_ARMS_BASE, "defensive_war": CALL_TO_ARMS_DEFENSIVE}
-    if isinstance(honor, (int, float)) and not isinstance(honor, bool):
-        terms["honor"] = max(0, int(honor))
-    if a.get("culture_id") is not None and a.get("culture_id") == d.get("culture_id"):
-        terms["same_culture"] = CALL_TO_ARMS_SAME_LANGUAGE
-    if allied_to_attacker:
-        terms["allied_to_you"] = CALL_TO_ARMS_ALLY_OF_ATTACKER
-    op = opinion if isinstance(opinion, (int, float)) and not isinstance(opinion, bool) else None
-    if op is not None:
-        terms["opinion_of_defender"] = int(op)
-    unread = [k for k, ok in (("opinion_of_defender", op is not None), ("honor", "honor" in terms)) if not ok]
-    total = sum(terms.values())
-    row["terms"] = terms
-    if not unread:
-        row["score"] = total
-        row["would_join"] = total >= 1
-    else:
-        # an unread opinion spans -100..100, an unread honor 0..100
-        lo = total - (100 if "opinion_of_defender" in unread else 0)
-        hi = total + 100 * len(unread)
-        row["would_join"] = True if lo >= 1 else (False if hi < 1 else "unknown")
-        row["unread"] = unread
-    if (d.get("is_ai") is not False and me.get("is_ai") is not False and _tier_of(a) > _tier_of(d) > 0):
-        row["may_refuse"] = ("-1000 if he saves gold for his capital's buildings (not read): the defender is "
-                             "a lesser AI ruler and both sides are AI rulers")
-    return row
+def ally_rows(th: dict) -> list:
+    """The rows of a query_alliances reply, spouses who are in no alliance too (a marriage makes allies), each man once."""
+    seen: dict = {}
+    for a in (th.get("alliances") or []) + (th.get("spouse_allies") or []):
+        if isinstance(a, dict):
+            seen.setdefault(_as_int(a.get("ally_id")), a)
+    return list(seen.values())
 
 
 async def defender_allies(gw, target_id: int, *, attacker_id: int = 0) -> dict:
-    """The defender's own strength, what his allies add (the
-    worst case, query_alliances: the read plan_war's strength comes from), and for each ally
-    whether he answers the defender's call (call_to_arms_estimate) with `likely_strength`
-    counting only the likely joiners."""
+    """The defender's own strength, what all his allies would add if every one came (query_alliances), and each
+    ally with his strength. An ally who is the attacker's own vassal or liege cannot join and is not counted. Whether
+    the others answer is not said: it is not known before the war."""
     th = await gw.read("query_alliances", {"character_id": _as_int(target_id)})
     th = th if isinstance(th, dict) else {}
-    rows = [a for a in (th.get("alliances") or []) + (th.get("forced_allies") or []) if isinstance(a, dict)]
+    rows = ally_rows(th)
     if not th or ("alliances" not in th and "own_military_strength" not in th):
         return {"unread": "the alliance read did not answer"}
-    own = _as_int(th.get("own_military_strength"))
-    out: dict = {"his_own": own,
-                 "with_allies": _as_int(th.get("total_callable_strength") or th.get("own_military_strength"))}
+    own = _as_int(th["own_military_strength"]) if th.get("own_military_strength") is not None else None
+    both = th.get("total_callable_strength") or th.get("own_military_strength")
+    out: dict = {"his_own": own, "with_allies": _as_int(both) if both is not None else None}
     if not rows:
-        out.update(allies=[], likely_strength=own)
+        out.update(allies=[])
         return out
-    defender = _char_section(await gw.read("query_character", {"character_id": _as_int(target_id)}))
-    attacker, mine, above_me = None, set(), []
+    above_me = []
     if attacker_id:
-        attacker = _char_section(await gw.read("query_character", {"character_id": _as_int(attacker_id)}))
-        above_me = await liege_chain(gw, attacker)
-        al = await gw.read("query_alliances", {"character_id": _as_int(attacker_id)})
-        al = al if isinstance(al, dict) else {}
-        mine = {_as_int(x.get("ally_id")) for x in (al.get("alliances") or []) + (al.get("forced_allies") or [])
-                if isinstance(x, dict)}
-    allies, likely, unknown = [], own, 0
+        above_me = await liege_chain(gw, _char_section(await gw.read("query_character",
+                                                                     {"character_id": _as_int(attacker_id)})))
+    me_too = [a for a in rows if attacker_id and _as_int(a.get("ally_id")) == _as_int(attacker_id)]
+
+    def less(n: int) -> None:
+        if isinstance(out.get("with_allies"), int):
+            out["with_allies"] = max(own or 0, out["with_allies"] - n)
+    if me_too:      # the ruler who asks is his ally: he does not join against himself
+        rows = [a for a in rows if a not in me_too]
+        out["you_are_his_ally"] = True
+        less(sum(_as_int(a.get("military_strength")) or 0 for a in me_too))
+    allies = []
     for a in rows[:8]:
         aid, st = _as_int(a.get("ally_id")), _as_int(a.get("military_strength"))
-        r: dict = {"id": aid, "strength": st, **({"forced": True} if a.get("is_forced") else {})}
-        if st >= CALL_TO_ARMS_MIN_STRENGTH or defender.get("is_ai") is False:
+        r: dict = {"id": aid, "strength": st, **({"spouse": True} if a.get("is_spouse") else {})}
+        if attacker_id:
             ach = _char_section(await gw.read("query_character", {"character_id": aid}))
-            op = await gw.read("query_opinion", {"actor_id": aid, "target_id": _as_int(target_id)})
-            op = op.get("opinion") if isinstance(op, dict) and not op.get("error") else None
-        else:
-            ach, op = {}, None
-        bar = (liege_bar(await liege_chain(gw, ach) if ach else [], attacker_id, above_me, aid)
-               if attacker_id else None)
-        r.update(call_to_arms_estimate(ach, strength=st, opinion=op, defender=defender,
-                                       attacker=attacker, allied_to_attacker=aid in mine, liege_bar_why=bar))
-        if r.get("would_join") is True:
-            likely += st
-        elif r.get("would_join") == "unknown":
-            unknown += st
-        if bar and isinstance(out.get("with_allies"), int):
-            out["with_allies"] = max(own or 0, out["with_allies"] - st)      # He cannot join at all
-            out["barred_strength"] = out.get("barred_strength", 0) + st
+            bar = liege_bar(await liege_chain(gw, ach) if ach else [], attacker_id, above_me, aid)
+            if bar:
+                r["cannot_join"] = bar
+                less(st or 0)
+                out["barred_strength"] = out.get("barred_strength", 0) + (st or 0)
         allies.append(r)
-    out.update(likely_strength=likely, allies=allies, basis=CALL_TO_ARMS_SOURCE,
-               estimate_not_read=list(CALL_TO_ARMS_NOT_READ))
-    if unknown:
-        out["unknown_strength"] = unknown
+    rest = [_as_int(a.get("military_strength")) or 0 for a in rows[8:]]
+    if rest:
+        out["more_allies"] = {"count": len(rest), "strength": sum(rest)}
+    out.update(allies=allies, basis=ALLIES_ANSWER)
     return out
 
 
 def war_verdict(mine: Any, theirs: dict) -> Optional[str]:
-    """One word from the numbers: your own strength against the defender's
-    likely joiners (likely_strength) and against all his allies (with_allies). No advice."""
+    """One word from the numbers: your own strength against the defender's own and against his with every ally
+    (with_allies). Which allies come is not known, and no word here says it."""
     m = _as_int(mine)
-    likely, worst = theirs.get("likely_strength"), theirs.get("with_allies")
+    own, worst = theirs.get("his_own"), theirs.get("with_allies")
     if not m or not isinstance(worst, int):
         return None
-    likely = likely if isinstance(likely, int) else worst
-    if m < likely:
-        return "outnumbered_with_likely_allies"
+    if isinstance(own, int) and m < own:
+        return "outnumbered_by_him_alone"
     if m < worst:
-        return "outnumbered_only_if_every_ally_joins"
-    return "stronger_than_all_his_allies"
+        return "outnumbered_if_all_his_allies_join"
+    return "stronger_than_him_and_all_his_allies"
 
 
-#: (four of six Munster runs declared a second offensive war while the first ran and lost it: about
+#: (four of six recorded games declared a second offensive war while the first ran and lost it: about
 #: 570 gold and 1,480 prestige): plan_war, cbs and declare_war ranked targets against the ruler's whole strength.
 #: The armies are one: what an open war's enemy holds against you is already spoken for.
 COMMITTED_BASIS = ("each open war of yours: the strength of the side against you (each participant's own "
@@ -4825,6 +5373,15 @@ def my_war_side(w: Any, me: int) -> Optional[str]:
     return None
 
 
+def joined_war(w: Any, me: int) -> dict:
+    """{"joined_war_led_by": id} for a war of a get_active_wars row that another ruler leads on `me`'s side, else {}: such a
+    war is not his to end, and its casus belli, its price and its truces are its leader's."""
+    return _news._joined(w, my_war_side(w, me), _as_int(me)) if isinstance(w, dict) else {}
+
+
+WARS_UNREAD = "your own open wars did not read: what they already hold against you is not known, so no odds are given"
+
+
 async def committed_strength(gw, actor_id: int, wars_reply: Any = None) -> Optional[dict]:
     """The strength already committed to the ruler's open wars and what is left. {yours, wars: [{war_id,
     name, side, enemy_leader, against_you, with_you, committed}], committed, left, offensive_open: [war ids], basis};
@@ -4834,7 +5391,10 @@ async def committed_strength(gw, actor_id: int, wars_reply: Any = None) -> Optio
     if not me:
         return None
     wr = wars_reply if isinstance(wars_reply, dict) else await gw.read("get_active_wars", {"character_id": me})
-    wars = [w for w in ((wr or {}).get("wars") or []) if isinstance(w, dict)] if isinstance(wr, dict) else []
+    if not isinstance(wr, dict) or not isinstance(wr.get("wars"), list):      # unread is not peace
+        return {"yours": None, "wars": [], "committed": None, "left": None, "offensive_open": [], "wars_unread": WARS_UNREAD,
+                "basis": COMMITTED_BASIS}
+    wars = [w for w in wr["wars"] if isinstance(w, dict)]
     ids = {me}
     for w in wars:
         for k in ("attackers", "defenders"):
@@ -4866,7 +5426,8 @@ async def committed_strength(gw, actor_id: int, wars_reply: Any = None) -> Optio
         ours = [_as_int(x) for x in (w.get(side_mine) or []) if _as_int(x) and _as_int(x) != me]
         row = {"war_id": w.get("war_id"), "name": w.get("name"), "side": "attacker" if att else "defender",
                "enemy_leader": lead}
-        if att:
+        row.update(joined_war(w, me))
+        if att and "joined_war_led_by" not in row:
             offensive.append(w.get("war_id"))
         if not theirs or any(st.get(x) is None for x in theirs):
             row["unread"] = "the strength of the side against you was not read: nothing counted for this war"
@@ -4877,6 +5438,8 @@ async def committed_strength(gw, actor_id: int, wars_reply: Any = None) -> Optio
         c = max(0, min(max(left, 0), against - with_you))
         left -= c
         row.update(against_you=against, with_you=with_you, committed=c)
+        if any(st.get(x) is None for x in ours):
+            row["with_you_not_read_for"] = [x for x in ours if st.get(x) is None]
         rows.append(row)
     return {"yours": mine, "wars": rows, "committed": mine - left, "left": left,
             "offensive_open": offensive, "basis": COMMITTED_BASIS}
@@ -4888,7 +5451,7 @@ def offensive_open_words(cs: Optional[dict]) -> Optional[str]:
         return None
     parts = [f"war {r.get('war_id')} ({r.get('name') or 'unnamed'}): {r.get('against_you')} against you"
              + (f", {r.get('with_you')} with you" if r.get("with_you") else "")
-             for r in cs["wars"] if r.get("side") == "attacker" and "against_you" in r]
+             for r in cs["wars"] if r.get("side") == "attacker" and "against_you" in r and "joined_war_led_by" not in r]
     return (f"you already lead {len(cs['offensive_open'])} offensive war(s)"
             + (f" ({'; '.join(parts)})" if parts else "")
             + f": of your {cs['yours']} strength {cs['committed']} is committed to your open wars and "
@@ -4896,19 +5459,21 @@ def offensive_open_words(cs: Optional[dict]) -> Optional[str]:
 
 
 def war_verdict_left(cs: Optional[dict], mine: Any, theirs: dict) -> Optional[str]:
-    """war_verdict against what is LEFT when the ruler is at war, else against his whole strength."""
+    """war_verdict against what is LEFT when the ruler is at war, else against his whole strength; his own wars unread: none."""
+    if isinstance(cs, dict) and cs.get("wars_unread"):
+        return "unknown_your_own_wars_did_not_read"
     if isinstance(cs, dict) and cs.get("committed"):
         worst = theirs.get("with_allies") if isinstance(theirs, dict) else None
         if cs["left"] <= 0 and isinstance(worst, int) and worst > 0:
-            return "outnumbered_with_likely_allies"
+            return "outnumbered_by_him_alone"
         return war_verdict(cs["left"], theirs)
     return war_verdict(mine, theirs)
 
 
-def loss_price(cb: Any, monthly_income: Any) -> dict:
+def loss_price(cb: Any) -> dict:
     """What LOSING a war of casus belli `cb` costs you as its attacker: the
     peace-price table's we_yield row (peace_prices, the same as end_war check)."""
-    p = peace_prices(cb, "attacker", monthly_income, ["we_yield"]).get("we_yield") or {}
+    p = peace_prices(cb, "attacker", ["we_yield"]).get("we_yield") or {}
     if p.get("price") == "unknown":
         return {"gold": "unknown", "why": p.get("why")}
     out = {k: p[k] for k in ("gold", "you", "truce_days") if k in p}
@@ -4922,17 +5487,11 @@ def loss_price(cb: Any, monthly_income: Any) -> dict:
         # The defeat's prestige is a multiple of a factor the engine sets for each war (claim_cb, the de jure wars):
         # the rule in words and what is not read, never a number that stands for the factor
         out["prestige"] = p["prestige"]
-        out["prestige_not_read"] = "cb_prestige_factor (no file or read gives it)"
+        out["prestige_not_read"] = _dg.LOSS_SHOWN
     if not PEACE_PRICE[str(cb)]["gold_years"]:
         out["gold_basis"] = p.get("gold_basis")
-    elif isinstance(out.get("gold"), (int, float)):
-        # (read -119.9 at the declare, charged -202.32 when Leinster's income
-        # came mid-war): the game charges it from your income on the day you lose
-        yrs = PEACE_PRICE[str(cb)]["gold_years"]
-        out["gold_basis"] = (f"the game charges {yrs} years of its yearly income on the day you lose "
-                             f"(pay_short_term_gold yearly_income, the casus belli's on_defeat); this figure is this "
-                             f"tool's estimate of it, {yrs} x 12 x your monthly income read ({round(monthly_income, 2)} "
-                             f"a month now: each +1 a month adds {yrs * 12} to it), and can differ")
+    elif "gold_basis" in p:
+        out["gold_basis"] = p["gold_basis"]
     return out
 
 
@@ -4945,11 +5504,14 @@ async def empty_cbs_reason(gw, actor_id: int, target_id: int) -> Optional[str]:
     if t.get("alive") is False:
         return "he is dead"
     if t.get("has_realm") is False or (not _as_int(t.get("primary_title_id")) and "has_realm" not in t):
-        return "he holds no land, so no war can be declared on him; a claim on a title he held is fought against its holder now"
+        return "his character read says he holds no land; a claim on a title he held is fought against its holder now"
     top = _as_int(t.get("top_liege_id"))
     if top and top == _as_int(actor_id):
-        return "he is in your own realm"
+        return "he is in your own realm, under you"
     if top and top != _as_int(target_id):
+        mine = _char_section(await gw.read("query_character", {"character_id": _as_int(actor_id)}))
+        if _as_int(mine.get("top_liege_id")) == top:
+            return f"he is in the same realm as you, under {top}"
         return f"he is a vassal: a war on his land is declared on his realm's ruler, {top}"
     return None
 
@@ -4978,8 +5540,8 @@ def cb_option_declarable(opt: dict) -> bool:
 def cb_options_by_family(all_opts: list) -> dict:
     """cbs' by_family: every family among the options, each with the CBs a player
     can declare now (cb_option_declarable), sorted."""
-    return {fam: sorted(o["cb"] for o in all_opts
-                        if cb_option_declarable(o) and o.get("family") == fam)
+    return {fam: sorted({o["cb"] for o in all_opts
+                         if cb_option_declarable(o) and o.get("family") == fam})
             for fam in sorted({o.get("family") or "other" for o in all_opts})}
 
 
@@ -5008,8 +5570,12 @@ def _cb_read_is_busy(res: dict) -> bool:
         return True
     status = str(res.get("status", "")).lower()
     err = str(res.get("error", "")).lower()
-    if status in ("ok", "bilateral_filter_reject"):
+    if status == "bilateral_filter_reject":
         return False  # a real verdict
+    if res.get("degraded") or res.get("success") is False or status == "error":
+        return True   # it did not read: no verdict either
+    if status == "ok":
+        return False
     if status in ("busy", "timeout", "busy_deferred"):
         return True
     return any(tok in err for tok in _CB_BUSY_TOKENS)
@@ -5068,8 +5634,288 @@ async def _cbs_for_targets_batched(gw, character_id: int, target_ids: list[int])
     return out
 
 
+WAR_REFUSED = "the game's own check of this war refuses it now"
+WAR_UNASKED = ("the game did not answer whether this war can be declared now, so it is not called declarable; declare_war "
+               "asks again before anything is sent")
+WARS_ASKED_AT_ONCE = 12         # script_templates.h kWarCheck
+#: The rulers whom the last war check found to be conquerors of the game's: every war of theirs is refused for that alone
+CONQUERORS: set = set()
+#: A courtier has no title to be named by (script_templates.h court_claimant_scope)
+CLAIMANT_UNASKED = ("the game did not answer for this claimant, so it is not called declarable: ask again. One who holds no title "
+                    "is found by his age and sex among your courtiers who claim the title; with two about as old this toolkit cannot "
+                    "declare for either, though the game may allow it")
+
+
+async def war_answers(gw, actor_id: int, target_id: int, wars: list) -> list:
+    """The game's answer to each of `wars` (declare_args) on one defender, by the condition declare_war sends it under:
+    True, False, or None when it did not answer. Nothing is declared, and nothing is kept: the ruler's own next act can
+    change it on the same day. CONQUERORS gets the ruler when it is that which bars them all."""
+    out: list = []
+    names = [f"{w.get('cb')}:{_as_int(w.get('cb_title_id'))}:"
+             f"{_as_int(w.get('claimant_id')) or (_as_int(actor_id) if is_claim_cb_name(w.get('cb')) else 0)}" for w in wars]
+    parts: list = []
+    for n in names:              # the bridge reads 255 bytes of one text
+        if not parts or len(parts[-1]) >= WARS_ASKED_AT_ONCE or len(",".join([*parts[-1], n])) > 255:
+            parts.append([])
+        parts[-1].append(n)
+    for part in parts:
+        text = ",".join(part)
+        try:
+            sent = await _script_write(gw, "war_check", {"actor_id": _as_int(actor_id), "target_id": _as_int(target_id),
+                                                         "wars": text}) if callable(getattr(gw, "write", None)) else {}
+        except Exception:  # noqa: BLE001  a check that failed is no answer
+            sent = {}
+        marks = set(sent.get("marks") or []) if sent.get("guard") == "ran" else set()
+        if marks:
+            (CONQUERORS.add if "CONQUEROR" in marks else CONQUERORS.discard)(_as_int(actor_id))
+        out += [True if f"W{j}_YES" in marks else False if f"W{j}_NO" in marks else None for j in range(len(part))]
+    return out
+
+
+def titles_unread(tr: Any) -> str:
+    """What did not read of a title_rows reply, "" when all of it did: an empty list is then no answer."""
+    if not isinstance(tr, dict) or not tr.get("why") and not isinstance(tr.get("titles"), list):
+        return "the titles did not read"
+    gaps = [str(x) for k in ("duchy_holder_unread", "hierarchy_unread") for x in tr.get(k) or []]
+    return f"the read of {', '.join(gaps)} did not come back" if gaps else ""
+
+
+def no_title_words(tr: Any) -> str:
+    """Why no title stands beside a casus belli that needs one: what was read, and what to do."""
+    gap = titles_unread(tr)
+    if gap:
+        return gap + ": ask again, or name one with cb_title_id"
+    if tr.get("why"):
+        return str(tr["why"])
+    rule = f" (looked for: {tr['rule']})" if tr.get("rule") else ""
+    return f"no title was found by this tool's read{rule}; name one with cb_title_id and the game is asked"
+
+
+async def ask_wars(gw, actor_id: int, target_id: int, opts: list, titles_known: tuple = ()) -> list:
+    """Every option that reads as declarable is put to the game itself (war_answers); one it refuses, or does not answer,
+    gets a `blocked_by`. An option fought for a title the read does not name is asked for each title its rule allows, and
+    `titles_passed` keeps those that passed and `titles_unanswered` those with no answer (one of these makes the whole no refusal);
+    `titles_known` are the caller's own for it. Returns the options still declarable."""
+    asked: list = []
+    for o in opts or []:
+        if not cb_option_declarable(o):
+            continue
+        if needs_title_unnamed(o):
+            tr = await title_rows(gw, actor_id, target_id, o.get("cb"), o.get("offered"))
+            titles = [t["cb_title_id"] for t in tr["titles"]] if isinstance(tr.get("titles"), list) else []
+            listed = {t for _c, t, _k in o["offered"]} if o.get("offered") is not None else None
+            titles += [t for t in map(_as_int, titles_known) if t and t not in titles and (listed is None or t in listed)]
+            o["titles_passed"], o["titles_unanswered"], o["titles_asked"] = [], [], titles
+            asked += [(o, t, dict(declare_args_of(o, target_id), cb_title_id=t)) for t in titles]
+            if not titles:
+                gap = titles_unread(tr)
+                o["blocked_by"] = [{"condition": "titles_unread" if gap else "title_not_named",
+                                    "gate": "gate_introspection_unavailable" if gap else "missing_required_argument",
+                                    "fix": f"{CB_TITLE_REQUIRED}; " + no_title_words(tr)}]
+        else:
+            asked.append((o, 0, declare_args_of(o, target_id)))
+    of_him: dict = {}
+    for o, title, _args in asked:
+        if title:
+            of_him.setdefault(id(o), []).append(title)
+    said = await war_answers(gw, actor_id, target_id, [a for _o, _t, a in asked]) if asked else []
+    for (o, title, _args), yes in zip(asked, said):
+        if title and yes is None:
+            o["titles_unanswered"].append(title)
+    for (o, title, _args), yes in zip(asked, said):
+        yes = None if yes is False and title and o["titles_unanswered"] else yes
+        if title and yes:
+            o["titles_passed"].append(title)
+            o.pop("blocked_by", None)
+        elif yes is False and _as_int(actor_id) in CONQUERORS:
+            o["blocked_by"] = [{"condition": "conqueror", "gate": "not_a_player_action", "fix": ai_terms.CONQUEROR_NOTE}]
+        elif yes is None and o.get("claim_of_another"):
+            o["blocked_by"] = [{"condition": "not_asked", "gate": "gate_introspection_unavailable", "fix": CLAIMANT_UNASKED}]
+        elif yes is not True and not (title and o["titles_passed"]):
+            o["blocked_by"] = [{"condition": "game_refuses" if yes is False else "not_asked",
+                                "gate": "cb_invalid_for_target" if yes is False else "gate_introspection_unavailable",
+                                "fix": (f"{WAR_UNASKED}; no answer for {o['titles_unanswered']} of the titles asked, {of_him[id(o)]}" if title else WAR_UNASKED)
+                                if yes is not False else WAR_REFUSED + (
+                                    f", for each title asked: {of_him[id(o)]}" +
+                                    ("" if o.get("offered") is not None else "; the reads here can miss another title of his")
+                                    if title else "")}]
+    await price_titles(gw, actor_id, target_id, opts)
+    return [o for o in opts or [] if cb_option_declarable(o)]
+
+
+#: How many further claim wars on one ruler get a row of their own (price and all) in one reply, and how many more are put to
+#: the game and listed by their call alone
+CLAIMS_BESIDE = 12
+CLAIMS_BY_CALL = 60
+
+
+#: What rules out every claim war on a ruler alike, whichever title it is for
+CULLS_OF_HIM = ("target_in_alliance", "target_in_truce", "already_at_war_opposing", "target_not_independent")
+
+
+async def claims_beside(gw, actor_id: int, target_id: int, cbs_raw: dict, opts: list, purse: Optional[dict], *, every: bool = False) -> list:
+    """The casus-belli read names ONE claim war on a ruler, however many he can be fought over: a row for each of the others,
+    your own claims in his realm and those of your vassals and courtiers the game's window lists, is shaped as the named one's
+    (its own price and gates) and added to `opts`, for ask_wars to put to the game. Returns what is to be said: those past
+    CLAIMS_BESIDE, asked of the game here and listed by their call, or that the claims did not read. `every`: for a reader who
+    drops what is said (declarable_now), each claim is a row in `opts`, the later ones without a price of their own, and one past
+    what is put to the game is a row that says so."""
+    row = next((c for c in cbs_raw.get("cbs") or [] if isinstance(c, dict) and is_claim_cb_name(c.get("cb_key"))
+                and not ai_terms.closed_cb(c.get("cb_key")) and _as_int(c.get("cb_title_id") or c.get("title_id"))), None)
+    if row is None:
+        return []
+    me, tid = _as_int(actor_id), _as_int(target_id)
+    listed = offered_wars_of(row)
+    got = await gw.read("query_claims", {"character_id": me})
+    claims = got.get("claims") if isinstance(got, dict) else None
+    out: list = []
+    if isinstance(claims, list):
+        wars = [(me, _as_int(c.get("title_id"))) for c in claims if isinstance(c, dict) and _as_int(c.get("holder_id")) != me
+                and tid in (_as_int(c.get("war_target_id")), _as_int(c.get("holder_id")))]
+    else:
+        wars = [(c or me, t) for c, t, _k in listed or [] if c in (0, me)]
+        if listed is None:
+            out.append({"code": "other_claims_unread", "detail": "your claims did not read: of those you hold in his realm only "
+                                                                 "the one named here was looked at"})
+    wars += [(c, t) for c, t, _k in listed or [] if c not in (0, me)]
+    named = (_as_int(row.get("claimant_id")) or me, _as_int(row.get("cb_title_id") or row.get("title_id")))
+    more = [w for w in dict.fromkeys(wars) if w[1] and w != named]
+    valid = bool(row.get("valid")) or str(row.get("cull_reason") or "") not in CULLS_OF_HIM
+    rows = [{**{k: v for k, v in row.items() if k not in ("offered", "claim_of_another")}, "cb_title_id": t, "title_id": t,
+             "valid": valid, "claimant_id": c, **({"claim_of_another": True} if c != me else {}),
+             **({"requirements_unmet": []} if valid else {})} for c, t in more[:None if every else CLAIMS_BESIDE]]
+    if rows:
+        shaped = _shape_cb_options({**cbs_raw, "cbs": rows}, target_id=tid, purse=purse,
+                                   prices=await cb_game_prices(gw, me, tid, rows[:CLAIMS_BESIDE]), defender=await defender_facts(gw, tid))[1]
+        past = set(more[CLAIMS_BESIDE + CLAIMS_BY_CALL:])
+        for o in shaped if past else []:
+            if (_as_int(o.get("claimant_id")) or me, _as_int(o.get("cb_title_id"))) in past and cb_option_declarable(o):
+                o["blocked_by"] = [{"condition": "not_asked", "gate": "gate_introspection_unavailable", "fix": WAR_UNASKED}]
+        opts += shaped
+    left = [] if every else more[CLAIMS_BESIDE:]
+    if left:
+        args = [{"target_id": tid, "cb": row.get("cb_key"), "cb_title_id": t, "claimant_id": c} for c, t in left]
+        said = await war_answers(gw, me, tid, args[:CLAIMS_BY_CALL]) if valid else []
+        yes = [a for a, y in zip(args, said) if y is True]
+        rest = [a["cb_title_id"] for a, y in zip(args, said + [None] * len(args)) if y is None] if valid else []
+        no = len(left) - len(yes) - len(rest)
+        told = [f"the game allows the {len(yes)} in `wars` now, each by its call; the declaration asks its price, debt and truce again"
+                if yes else "", f"the game refuses {no} of them now" if valid and no else "",
+                f"not asked or not answered here, for titles {rest}" if rest else "",
+                "" if valid else "what bars the claim wars above bars them alike"]
+        out.append({"code": "more_claims_on_him",
+                    "detail": f"{len(left)} more claim wars on him than this reply gives a row each: " + "; ".join(t for t in told if t),
+                    **({"wars": [{"declare_args": a} for a in yes]} if yes else {})})
+    return out
+
+
+#: How many of an option's titles are priced in one reply (one read of the game each)
+TITLES_PRICED = 4
+
+
+async def price_titles(gw, actor_id: int, target_id: int, opts: list) -> None:
+    """The game's price of each option priced by its title (CB_PRICE_NEEDS_TITLE) whose titles only `ask_wars` found: the
+    row of the casus belli named none, so cb_game_prices could not ask before. The row takes the price of its first title,
+    the one its call declares for; `cost_by_title` names each title's when they differ, and says how many were not priced."""
+    open_ = [o for o in opts or [] if o.get("cb") in CB_PRICE_NEEDS_TITLE and o.get("titles_passed")
+             and not _as_int(o.get("cb_title_id")) and cb_option_declarable(o)]
+    if not open_:
+        return
+    purse = await ruler_purse(gw, _as_int(actor_id))
+    for o in open_:
+        cb, titles = o["cb"], o["titles_passed"][:TITLES_PRICED]
+        prices = await cb_game_prices(gw, actor_id, target_id, [{"cb": cb, "valid": True, "cb_title_id": t} for t in titles])
+        read = {t: p for t in titles if (p := game_price_of(prices, cb, t))}
+        got = {t: p for t, p in read.items() if not p.get("unknown")}
+        if titles[0] not in got:
+            if titles[0] in read:
+                o.update(cost_prestige=None, cost_piety=None, cost_source=_dg.PRICE_UNKNOWN, affordable=None)
+            continue
+        first = got[titles[0]]
+        row = {k: v for k, v in o.items() if k not in ("titles_passed", "titles_unanswered", "titles_asked", "blocked_by")} | {"cb_title_id": titles[0]}
+        _dg.annotate([row], purse, None, prices=prices)
+        short = [b for b in row.get("blocked_by") or [] if b.get("condition") in ("prestige", "piety")]
+        chk = (row.get("checked") or {}).get("prestige")
+        o.update(cost_prestige=first["prestige"], cost_piety=first["piety"], cost_source=first["source"],
+                 affordable=False if short else (chk.get("ok") if isinstance(chk, dict) else None))
+        if row.get("prestige_if") is not None:
+            o["prestige_if"] = row["prestige_if"]
+        if len({(p["prestige"], p["piety"]) for p in got.values()}) > 1 or len(got) < len(o["titles_passed"]):
+            o["cost_by_title"] = [{"cb_title_id": t, "cost_prestige": p["prestige"], "cost_piety": p["piety"]}
+                                  for t, p in got.items()]
+            if len(got) < len(o["titles_passed"]):
+                o["cost_not_read_for"] = [t for t in o["titles_passed"] if t not in got]
+        if short and len(got) == len(o["titles_passed"]) and all(
+                first["prestige"] <= p["prestige"] and first["piety"] <= p["piety"] for p in got.values()):
+            o["blocked_by"] = short          # no title of it is cheaper
+        for t, p in got.items():
+            CB_COST_SEEN[(_as_int(target_id), cb, t)] = {"prestige": p["prestige"], "piety": p["piety"], "game": True}
+
+
+#: How many wars one conquest_targets reply puts to the game.
+CONQUESTS_ASKED = 48
+CONQUEST_UNANSWERED = "the game was not asked of this war, or gave no answer"
+#: The game bars a war on an ally or in a truce only to rulers of some cultures; the bridge sends no war on either
+TOOLKIT_SENDS_NONE = (("is_allied", "toolkit_sends_no_war_on_an_ally"), ("is_truced", "toolkit_sends_no_war_in_a_truce"))
+
+
+async def ask_conquests(gw, reply: Any) -> Any:
+    """A conquest_targets reply whose rows with a war to declare (`conquerable_now` true, or null because the bridge did not
+    ask) were put to the game's own check of the declaration, with each option they list. One it refuses is false, one it did
+    not answer null; neither keeps a call to declare it. Nor does a war this toolkit sends none of."""
+    if not isinstance(reply, dict) or not isinstance(reply.get("duchies"), list):
+        return reply
+    me, wars = _as_int(reply.get("ruler_id")), {}
+    rows = [c for d in reply["duchies"] if isinstance(d, dict) for c in d.get("remaining_counties") or []
+            if isinstance(c, dict) and (c.get("conquerable_now") is True
+                                        or c.get("conquerable_now") is None and isinstance(c.get("declare_options"), list))]
+    for c in rows:
+        why = next((w for k, w in TOOLKIT_SENDS_NONE if c.get(k)), "")
+        if why:
+            c.update(conquerable_now=False, block_reason=why)
+            for k in ("declare", "declare_options", "not_asked"):
+                c.pop(k, None)
+    rows = [c for c in rows if c["conquerable_now"] is not False]
+    rows.sort(key=lambda c: c["conquerable_now"] is None)       # those the bridge asked of first: the budget is one
+    of = lambda o, c: {"cb": o.get("casus_belli"), "cb_title_id": _as_int(o.get("cb_title_id")),  # noqa: E731
+                       "target_id": _as_int(o.get("target_id")) or _as_int(c.get("war_target_id"))}
+    options = lambda c: [o for o in (c.get("declare_options") or [c.get("declare")]) if isinstance(o, dict)]  # noqa: E731
+    for c in rows:
+        if me and c.get("holder_top_liege_id") != me:
+            for w in (of(o, c) for o in options(c)):
+                if len(wars) < CONQUESTS_ASKED:
+                    wars[tuple(w.values())] = w
+    said: dict = {}
+    for him in dict.fromkeys(w["target_id"] for w in wars.values()):
+        his = [w for w in wars.values() if w["target_id"] == him]
+        said.update(zip((tuple(w.values()) for w in his), await war_answers(gw, me, him, his)))
+    for c in rows:
+        opts = options(c)
+        answers = [said.get(tuple(of(o, c).values())) for o in opts]
+        passed = [o for o, yes in zip(opts, answers) if yes is True]
+        c.pop("declare", None)
+        c.pop("declare_options", None)
+        if passed:
+            c.pop("not_asked", None)
+            c.update(conquerable_now=True, declare=passed[0], declare_options=passed, conquerable_now_source="the game's own check")
+        elif opts and None not in answers:
+            c.pop("not_asked", None)
+            c.update(conquerable_now=False, block_reason="game_refuses")
+        else:
+            c.update(conquerable_now=None, not_asked=c.get("not_asked") or CONQUEST_UNANSWERED)
+    for d in reply["duchies"]:
+        for c in (d.get("remaining_counties") or []) if isinstance(d, dict) else []:
+            if isinstance(c, dict) and c.get("conquerable_now") is False and c.get("block_reason") in ("engine_cb_invalid", "game_refuses"):
+                # one or a few causes were asked, and others (a de jure county, a claim, a vassalization) may stand
+                c.update(conquerable_now=None, not_asked="other causes of war on this holder",
+                         next_call={"tool": "cbs", "args": {"target_id": _as_int(c.get("war_target_id") or c.get("holder_id"))}})
+    if "conquerable_count" in reply:
+        reply["conquerable_count"] = sum(c["conquerable_now"] is True for c in rows)
+    return reply
+
+
 async def _cb_options_for(gw, character_id: int, target_id: int,
-                          purse: Optional[dict] = None) -> tuple[list, list, dict]:
+                          purse: Optional[dict] = None, titles_known: tuple = ()) -> tuple[list, list, dict]:
     """Fetch + shape the CB tradeoff list for ONE (actor,target). query_cbs_for_target
     is serviced on the game thread (g_cb_query slot), like query_cb_validity_strict;
     gw.read single-flights it. Returns (valid_options, all_options, target_state)."""
@@ -5080,12 +5926,13 @@ async def _cb_options_for(gw, character_id: int, target_id: int,
     valid_opts, all_opts = _shape_cb_options(cbs_raw, target_id=target_id, purse=purse,
                                              prices=await cb_game_prices(gw, character_id, target_id, cbs_raw.get("cbs")),
                                              defender=await defender_facts(gw, target_id))
-    return valid_opts, all_opts, (cbs_raw.get("target_state") or {})
+    await claims_beside(gw, character_id, target_id, cbs_raw, all_opts, purse, every=True)
+    return await ask_wars(gw, character_id, target_id, all_opts, titles_known), all_opts, (cbs_raw.get("target_state") or {})
 
 
 #: Whom a war on a title in another realm names (the rule the bridge's claim
 #: reads apply: claim_rule::claim_war_defender).
-WAR_TARGET_RULE = ("a war is declared on the ruler of the realm the title lies in: the holder "
+WAR_TARGET_RULE = ("a war on a title in another realm is declared on that realm's ruler: the holder "
                    "when he is independent, else his top liege (realm_ruler_id); the holder or "
                    "his top liege may be passed as target_id")
 
@@ -5129,24 +5976,24 @@ def declare_args_of(opt: dict, target_id: int) -> dict[str, Any]:
 #: (1074.01.10-05.09: cbs handed `ducal_conquest_cb` with `cb_title_id 0`, declare_war sent it,
 #: the game refused; the same call with c_ulster applied in the same turn): the title rule of a title-scoped casus
 #: belli the cbs read names no title for. The game's can_declare_war refuses the casus belli without its title.
-DUCAL_TITLE_RULE = ("00_conquest.txt ducal_conquest_cb: target_titles = neighbor_land, a county (tier county) of "
-                    "his realm that borders your land, in a de jure duchy that is not created and in which your "
-                    "realm holds a county (valid_to_start)")
+DUCAL_TITLE_RULE = ("a de jure duchy that is not created, in which your realm holds a county and his realm one that "
+                    "borders your land")
 TITLE_RULES = {"ducal_conquest_cb": DUCAL_TITLE_RULE}
+GAME_LISTS_TITLES = "the titles the game lists for this casus belli on him now"
 #: (1066.09.15: cbs gave Desmond's individual_county_de_jure_cb no ready call, "no title rule";
 #: plan_war carried cb_title_id 531 by its own row): the de jure casus belli fought for one title. The rule
 #: (00_dejure_war.txt valid_to_start / should_invalidate): a title of that tier held in his realm (by him or a vassal
 #: of his) whose de jure liege title above it (duchy, kingdom or empire) is held by you or a vassal of yours.
 DEJURE_TITLE_RULES = {
-    "individual_county_de_jure_cb": (2, "00_dejure_war.txt individual_county_de_jure_cb: a county of his realm whose "
+    "individual_county_de_jure_cb": (2, "a county of his realm whose "
                                         "de jure duchy, kingdom or empire you hold (your vassals' de jure titles also "
                                         "count; they are not read here)"),
-    "individual_duchy_de_jure_cb": (3, "00_dejure_war.txt individual_duchy_de_jure_cb: a duchy of his realm whose "
+    "individual_duchy_de_jure_cb": (3, "a duchy of his realm whose "
                                        "de jure kingdom or empire you hold (your vassals' de jure titles also count; "
                                        "they are not read here)"),
 }
-CB_TITLE_REQUIRED = ("the game refuses this casus belli without the title it is fought for "
-                     "(can_declare_war: its target_titles); give cb_title_id")
+CB_TITLE_REQUIRED = ("the game refuses this casus belli without the title it is fought for; "
+                     "give cb_title_id")
 
 
 def needs_title_unnamed(opt: Optional[dict]) -> bool:
@@ -5155,12 +6002,21 @@ def needs_title_unnamed(opt: Optional[dict]) -> bool:
     return bool(o.get("needs_cb_title_id")) and not o.get("needs_claimant") and not _as_int(o.get("cb_title_id"))
 
 
-async def title_rows(gw, actor_id: int, target_id: int, cb: Any) -> dict:
+#: How many titles of one casus belli are put to the game in one reply
+TITLES_ASKED = 48
+
+
+async def title_rows(gw, actor_id: int, target_id: int, cb: Any, offered: Optional[list] = None) -> dict:
     """The titles a title-scoped casus belli `cb` can name against `target_id` now, by its rule
-    in the game's files: {"titles": [{title, cb_title_id, duchy}], "rule"} for a rule this code reads (the
-    county's holder in the target's realm, the county next to your realm, its de jure duchy uncreated with a
-    county of your realm in it), else {"titles": "unknown", "why"}. Reads query_conquest_targets (the realm
-    adjacency the conquest casus belli use) and query_title_hierarchy per duchy (its holder: 0 = uncreated)."""
+    in the game's files: {"titles": [{title, cb_title_id, his_counties}], "rule"} for a rule this code reads (a de jure
+    duchy, uncreated, with a county of your realm in it and one of the target's realm next to yours), else {"titles": "unknown", "why"}. Reads query_conquest_targets (the realm
+    adjacency the conquest casus belli use) and query_title_hierarchy per duchy (its holder: 0 = uncreated).
+    `offered` (offered_wars_of): the titles the game's own window lists for it, taken as they are; the rules stand in for a
+    library that does not carry them."""
+    if offered is not None:
+        rest = [t for _c, t, _k in offered[TITLES_ASKED:]]
+        return {"titles": [{"title": k, "cb_title_id": t} for _c, t, k in offered[:TITLES_ASKED]],
+                "rule": GAME_LISTS_TITLES + (f"; {len(rest)} more were not put to the game here: {rest}" if rest else "")}
     if str(cb or "") in DEJURE_TITLE_RULES:
         return await _dejure_title_rows(gw, actor_id, target_id, str(cb))
     rule = TITLE_RULES.get(str(cb or ""))
@@ -5194,9 +6050,10 @@ async def title_rows(gw, actor_id: int, target_id: int, cb: Any) -> dict:
             continue
         if _as_int(t.get("holder_id")):
             continue                                  # the duchy is created: the rule excludes it
-        for rc in his:
-            rows.append({"title": rc.get("county_key") or rc.get("county_name"),
-                         "cb_title_id": _as_int(rc.get("county_id")), "duchy": d.get("duchy_key")})
+        # the war is fought for the duchy: every county of his in it, those that do not border you too
+        rows.append({"title": d.get("duchy_key") or d.get("duchy_name"), "cb_title_id": _as_int(d.get("duchy_id")),
+                     "his_counties": [rc.get("county_key") or rc.get("county_name") for rc in rem if tid in (
+                         _as_int(rc.get("holder_top_liege_id")), _as_int(rc.get("holder_id")))]})
     out: dict = {"titles": rows, "rule": rule}
     if unread:
         out["duchy_holder_unread"] = unread
@@ -5250,23 +6107,31 @@ async def _dejure_title_rows(gw, actor_id: int, target_id: int, cb: str) -> dict
     return out
 
 
+def no_title_words(tr: dict) -> str:
+    """What title_rows found when it names no title: that these reads found none, never that he has none."""
+    if tr.get("why"):
+        return str(tr["why"])
+    unread = tr.get("duchy_holder_unread") or tr.get("hierarchy_unread")
+    return ("the reads here found none of his titles for it" + (f" ({', '.join(map(str, unread))} did not read)" if unread else "")
+            + (f"; its rule: {tr['rule']}" if tr.get("rule") else "") + ". Another can be named: the game is asked of it")
+
+
 def title_declare_rows(opt: dict, target_id: int, tr: dict, loss: Optional[dict] = None,
                        strength: Optional[dict] = None) -> dict:
     """The option's `by_title` rows from title_rows (each with its declare_args, the defender's strength with
-    his likely allies and if_you_lose) and its declare_args set to the first; with no title the option carries
+    his strength with every ally and if_you_lose) and its declare_args set to the first; with no title the option carries
     `declare_args_unavailable` and no declare_args."""
     titles = tr.get("titles")
     if not isinstance(titles, list) or not titles:
         opt.pop("declare_args", None)
-        opt["declare_args_unavailable"] = (
-            f"{CB_TITLE_REQUIRED}; " + (tr.get("why") or "no county of his meets the rule now: " + str(tr.get("rule"))))
+        opt["declare_args_unavailable"] = f"{CB_TITLE_REQUIRED}; {no_title_words(tr)}"
         return opt
     rows = []
     for t in titles:
         r = dict(t, declare_args={"target_id": _as_int(target_id), "cb": opt.get("cb"),
                                   "cb_title_id": t["cb_title_id"], "claimant_id": None})
         if strength is not None:
-            r["his_likely"] = strength
+            r["his_strength"] = strength
         if loss is not None:
             r["if_you_lose"] = loss
         rows.append(r)
@@ -5287,8 +6152,9 @@ def unmet_gate(opt: dict) -> dict:
     if opt.get("valid") and opt.get("blocked_by"):
         return declare_gate_blocked(opt)
     if opt.get("valid") and not opt.get("dispatch_supported"):
-        return why_blocked("engine_refused", raw_reason="dispatch_unsupported",
-                           summary=f"{opt.get('cb')} is valid but declare_war cannot send it")
+        closed = ai_terms.closed_cb(opt.get("cb"))
+        return why_blocked("not_a_player_action" if closed else "custom_scope_bridge_cannot_fire", raw_reason="dispatch_unsupported",
+                           summary=closed or f"the game accepts {opt.get('cb')} now, and this toolkit has no call that declares it")
     key = unmet[0] if unmet else "cb_invalid"
     tw = _truces.blocked_words(key, opt.get("truce"))
     blk = map_raw_reason(key, summary=f"{opt.get('cb')}: " + (tw or ", ".join(unmet) or "the game's check said no"))
@@ -5323,13 +6189,14 @@ def blocked_now_rows(all_opts: list, target_id: int) -> list:
             for o in all_opts if o.get("valid") and o.get("dispatch_supported") and o.get("blocked_by")]
 
 
-async def declarable_now(gw, actor_id: int, target_ids: list) -> dict[int, Optional[list]]:
+async def declarable_now(gw, actor_id: int, target_ids: list, *, ask: bool = True) -> dict[int, Optional[list]]:
     """THE answer to "which wars can this ruler declare on these targets now":
     the cbs read (query_cbs_for_target(s), the game's casus-belli check, the read cbs()
     answers from), shaped by _shape_cb_options. {target_id: [shaped options]} with None
     for a target whose read did not answer. cbs, discover(war_targets), inspect(title)'s
     next_call and observe's news call this; an option is declarable by
-    cb_option_declarable, the one predicate."""
+    cb_option_declarable, the one predicate. Each is asked of the game (ask_wars) but for declare_war, which asks as it
+    declares (`ask` False)."""
     ids = sorted({_as_int(t) for t in target_ids if _as_int(t)})
     out: dict[int, Optional[list]] = {t: None for t in ids}
     if not ids:
@@ -5345,6 +6212,9 @@ async def declarable_now(gw, actor_id: int, target_ids: list) -> dict[int, Optio
             out[t] = _shape_cb_options(raw, target_id=t, purse=purse,
                                        prices=await cb_game_prices(gw, actor_id, t, raw.get("cbs")),
                                        defender=await defender_facts(gw, t))[1]
+            if ask:
+                await claims_beside(gw, actor_id, t, raw, out[t], purse, every=True)
+                await ask_wars(gw, actor_id, t, out[t])
     return out
 
 
@@ -5366,6 +6236,24 @@ def cb_option_for(opts: list, cb: Any, title_id: Any) -> Optional[dict]:
 
 #: The most rows discover(what="war_targets") lists (the rest are counted).
 WAR_TARGETS_CAP = 24
+#: Whom the bridge's scan lists (do_query_valid_war_targets)
+WAR_TARGETS_COVER = ("holders of the titles you claim and rulers inside your de jure duchies and kingdoms, at most 50 rows with "
+                     "one county each; any other ruler can be asked with cbs(target_id)")
+
+
+async def title_option(gw, actor_id: int, opts: list, war: dict, purse: Optional[dict]) -> dict:
+    """The cbs option of `war` (declare_args the game's own check accepts) for a title the casus-belli read of him did not
+    name: its price and what else would stop it now, as every other option's (declare_gates); a truce or an alliance as his other
+    options carry it."""
+    cb, tid = war["cb"], war["target_id"]
+    o = {"cb": cb, "valid": True, "dispatch_supported": True, "needs_cb_title_id": True, "cb_title_id": war["cb_title_id"],
+         "needs_claimant": is_claim_cb_name(cb), "claimant_id": war.get("claimant_id")}
+    _dg.annotate([o], purse, None, defender=await defender_facts(gw, tid), prices=await cb_game_prices(gw, actor_id, tid, [o]))
+    for his in ("truce", "alliance"):         # of him, so of every war on him
+        bar = next((b for x in opts for b in x.get("blocked_by") or [] if b.get("condition") == his), None)
+        if bar:
+            o["blocked_by"] = (o.get("blocked_by") or []) + [bar]
+    return o
 
 
 async def war_targets_impl(gw, actor_id: int = 0) -> dict[str, Any]:
@@ -5390,6 +6278,20 @@ async def war_targets_impl(gw, actor_id: int = 0) -> dict[str, Any]:
     verdicts = await declarable_now(gw, me, [t.get("target_char_id") for t in cands])
     # a claim row carries no key; another row on the same title does
     keys = {t.get("title_id"): t.get("title_key") for t in cands if t.get("title_key")}
+    # The casus-belli read names one title for a casus belli. A row about another title of his is asked of the game itself
+    beside: dict = {}
+    for t in cands:
+        tid, title, cb = _as_int(t.get("target_char_id")), _as_int(t.get("title_id")), str(t.get("cb_type") or "")
+        cb = "claim_cb" if cb == "claim" else cb
+        if title and cb and verdicts.get(tid) is not None and cb_option_for(verdicts[tid], t.get("cb_type"), title) is None \
+                and not ai_terms.closed_cb(cb):
+            beside.setdefault(tid, {})[(cb, title)] = {"target_id": tid, "cb": cb, "cb_title_id": title,
+                                                       "claimant_id": me if is_claim_cb_name(cb) else None}
+    said: dict = {}
+    for tid, wars in beside.items():
+        for (cb, title), yes in zip(wars, await war_answers(gw, me, tid, list(wars.values()))):
+            said[(tid, cb, title)] = yes
+    purse = await ruler_purse(gw, me) if True in said.values() else None
     rows, n_decl = [], 0
     for t in cands:
         tid, cb = _as_int(t.get("target_char_id")), t.get("cb_type")
@@ -5401,8 +6303,36 @@ async def war_targets_impl(gw, actor_id: int = 0) -> dict[str, Any]:
             row["unread"] = "the casus-belli read for this target did not answer"
         else:
             opt = cb_option_for(opts, cb, t.get("title_id"))
+            asked = (tid, "claim_cb" if cb == "claim" else cb, _as_int(t.get("title_id")))
+            if opt is None and asked in said:
+                row["cb"] = asked[1]
+                if said[asked] is None:
+                    row.update(declarable=None, unread=WAR_UNASKED)
+                else:
+                    other = (await title_option(gw, me, opts, beside[tid][asked[1:]], purse) if said[asked] else
+                             {"cb": asked[1], "valid": True, "dispatch_supported": True, "blocked_by": [
+                                 {"condition": "conqueror", "gate": "not_a_player_action", "fix": ai_terms.CONQUEROR_NOTE}
+                                 if me in CONQUERORS else
+                                 {"condition": "game_refuses", "gate": "cb_invalid_for_target", "fix": WAR_REFUSED}]})
+                    if cb_option_declarable(other):
+                        row.update(declarable=True, declare_args=beside[tid][asked[1:]])
+                        n_decl += 1
+                    else:
+                        blk = unmet_gate(other)
+                        row.update(declarable=False, blocked={"gate": blk["gate"], "summary": blk["summary"]})
+                rows.append(row)
+                continue
             if opt is not None:
                 row["cb"] = opt.get("cb")
+            if opt is not None and cb_option_declarable(opt) and needs_title_unnamed(opt):
+                # asked title by title: this row's own, when the game passed it; one it was not asked of, or did not answer, is open
+                if t.get("title_id") not in opt.get("titles_passed", []) and (
+                        _as_int(t.get("title_id")) in opt.get("titles_unanswered", ()) or _as_int(t.get("title_id")) not in opt.get("titles_asked", ())):
+                    row.update(declarable=None, unread=WAR_UNASKED)
+                    rows.append(row)
+                    continue
+                opt = (dict(opt, cb_title_id=_as_int(t.get("title_id"))) if t.get("title_id") in opt.get("titles_passed", []) else
+                       dict(opt, blocked_by=[{"condition": "title_refused", "gate": "cb_invalid_for_target", "fix": WAR_REFUSED}]))
             if opt is not None and cb_option_declarable(opt):
                 row["declarable"] = True
                 row["declare_args"] = declare_args_of(opt, tid)
@@ -5411,7 +6341,7 @@ async def war_targets_impl(gw, actor_id: int = 0) -> dict[str, Any]:
                 row["declarable"] = False
                 blk = (unmet_gate(opt) if opt is not None else
                        why_blocked("cb_invalid_for_target", raw_reason="cb_not_offered",
-                                   summary=f"the game's casus-belli list for {tid} has no {cb}"))
+                                   summary=ai_terms.closed_cb(cb) or f"the casus-belli read for {tid} names no {cb}"))
                 # The gate and its words; cbs(target_id) has the whole option
                 row["blocked"] = {"gate": blk["gate"], "summary": blk["summary"]}
         rows.append(row)
@@ -5419,19 +6349,20 @@ async def war_targets_impl(gw, actor_id: int = 0) -> dict[str, Any]:
     # one casus belli per row; one the game's check accepts for a listed target that no row names is listed apart
     also = []
     for tid in sorted({r["target_id"] for r in rows if r.get("target_id")}):
-        named = {r.get("cb") for r in rows if r.get("target_id") == tid}
+        named = {(r.get("cb"), _as_int(r.get("title_id"))) for r in rows if r.get("target_id") == tid}
         for o in verdicts.get(tid) or []:
-            if not cb_option_declarable(o) or o.get("cb") in named:
+            # one whose title is not read is named by its casus belli: its other titles stand in cbs
+            if not cb_option_declarable(o) or ((o.get("cb"), _as_int(o.get("cb_title_id"))) in named if _as_int(o.get("cb_title_id")) else
+                                               o.get("cb") in {c for c, _t in named}):
                 continue
             if needs_title_unnamed(o):
-                tr = await title_rows(gw, me, tid, o.get("cb"))
-                if not (isinstance(tr.get("titles"), list) and tr["titles"]):
+                if not o.get("titles_passed"):
                     continue
-                o = dict(o, cb_title_id=tr["titles"][0]["cb_title_id"])
+                o = dict(o, cb_title_id=o["titles_passed"][0])
             also.append({"target_id": tid, "cb": o.get("cb"), "declare_args": declare_args_of(o, tid)})
     rows.sort(key=lambda r: (r["declarable"] is not True, r["declarable"] is None))
-    # What each would face: his strength with the allies likely to answer his call (the
-    # read cbs' strength_verdict uses, defender_allies), beside yours, one read per target
+    # What each would face: his strength, alone and with every ally (the read cbs' strength_verdict uses,
+    # defender_allies), beside yours, one read per target
     mine = await gw.read("query_alliances", {"character_id": me})
     mine = _as_int(mine.get("own_military_strength")) if isinstance(mine, dict) else 0
     _seen: dict = {}
@@ -5441,7 +6372,7 @@ async def war_targets_impl(gw, actor_id: int = 0) -> dict[str, Any]:
             _seen[tid] = await defender_allies(gw, tid, attacker_id=me)
         da = _seen.get(tid) or {}
         if isinstance(da.get("his_own"), int):
-            row["his_own"], row["his_likely"] = da["his_own"], da.get("likely_strength")
+            row["his_own"], row["his_with_all_allies"] = da["his_own"], da.get("with_allies")
             v = war_verdict(mine, da)
             if v:
                 row["verdict"] = v
@@ -5449,11 +6380,14 @@ async def war_targets_impl(gw, actor_id: int = 0) -> dict[str, Any]:
     rows.sort(key=lambda r: {True: 0, None: 1}.get(r.get("declarable"), 2))
     result = {"actor_id": me, "declarable_count": n_decl, "targets": rows[:WAR_TARGETS_CAP],
               "your_strength": mine or None,
-              "judged_by": "cbs: the game's casus-belli check for each target (the read cbs() answers)"}
+              "judged_by": "cbs: the game's casus-belli check for each target (the read cbs() answers)",
+              "covers": WAR_TARGETS_COVER}
     if also:
         result["also_declarable"] = also[:WAR_TARGETS_CAP]
         result["also_declarable_note"] = ("casus belli the game's check accepts against a listed target that its row "
-                                          "does not name (cbs(target_id) shows each with its price)")
+                                          "does not name (cbs(target_id) shows each with its price)"
+                                          + (f"; {len(also) - WAR_TARGETS_CAP} more of them are not listed here"
+                                             if len(also) > WAR_TARGETS_CAP else ""))
     if len(rows) > WAR_TARGETS_CAP:
         # What the rows left out are
         rest = rows[WAR_TARGETS_CAP:]
@@ -5466,123 +6400,25 @@ async def war_targets_impl(gw, actor_id: int = 0) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- war stance / lifecycle
-# FIXPLAN A4 doc-reconcile (was a STALE-comment dead integration): the bridge DOES ship a
-# query_war_stance handler (re_query_war_stance.md, — the CAIWarStance-DB record
-# walk: ai_mgr_root+0x48 / count +0x54, per-record stance ptr rec+0x70 reverse-mapped to
-# the 7 stance-DB slots, layered with the cached occupation_score). The earlier "not
-# landed / read-side-unexposed" note was WRONG. The handler ALWAYS serves a per-war
-# occupation view (success:true + a `wars` array, built from the war-score cache) — the
-# record walk that adds engine STANCE LABELS sits behind the bridge flag
-# `set_war_stance_record_walk`, DEFAULT ON (it was OFF until rec+0x18 matched
-# live in three test runs; re_query_war_stance.md §10). This Python layer does NOT arm that
-# flag. A row the bridge could not label (walk off or unmatched) is not the engine's word:
-# _stance_unread_reason names why, and we layer occupation onto the SYNTHESIZED agent-facing
-# "war stance" view from the two reads the bridge serves UNGATED: get_active_wars (side +
-# war_score) + query_war_score_breakdown (occupation_score, the siege signal).
-# query_war_stance is classified `is_game_state_query` (snapshot.cpp), served paused or
-# running. (It was once unclassified → queued to the game-thread queue → never drained
-# while paused → MCP timeout → cached permanently into _WAR_STANCE_UNSERVED, which
-# silently degraded this gateway to synthesis-only for its whole life. Fixed in the
-# bridge.) _native_war_stance below already prefers
-# the engine stance object when served, so the moment B2 arms the record-walk flag the
-# stance-label path lights up with no further Python change — synthesis is the working
-# fallback for builds that lack the handler entirely.
+# Who fights, the score with its parts, the occupation and the sieges are what a player's map and war overview show.
+# The stance the game's AI has chosen for a war (query_war_stance) is its plan, which no window shows and no call here
+# sets: it is not read for the view, and the row says "not set by you".
 #
-# The strategically-important signal is the documented occupation impasse: a controlled
-# ruler's OFFENSIVE war that never sieges sits at occupation_score=0 forever (defensive
-# stance / native-AI-disabled — re_control_suppresses_war.md). Surfacing per-war
-# occupation_score + a STALL verdict lets the agent ABANDON doomed occ-0 wars (white-peace)
-# instead of bleeding its army across a succession. This is a PURE read (no engine hook,
-# no write) — crash-safe by construction.
+# The view shows each war's score, its parts, the occupation and the sieges, and how a war
+# you lead can be ended. It calls no war lost or stalled. This is a PURE read (no engine
+# hook, no write), crash-safe by construction.
 
-_WAR_STALL_LOSING_SCORE = -25      # losing badly as attacker → also exit-worthy
-
-
-# Bridge error/status tokens that mean "this build does not SERVE query_war_stance at all"
-# — i.e. an OLD bridge that predates the handler (re_query_war_stance.md), which answers with
-# an unknown-command error. (This is NOT the record-walk-OFF case: a current bridge always
-# serves a `wars` array with occupation, just without the stance label until B2 arms the
-# flag.) On such a build we fall back to the synthesized occupation view.
-# Cache the one-time capability verdict per gateway: once query_war_stance comes back
-# unserved (None) on a build, skip the wasted round-trip on every later plan_war.
-# Keyed on id(gw) so a fresh gateway re-probes; cleared implicitly when the gw is GC'd.
-# NOTE: query_war_stance is is_game_state_query, served paused or running, so the
-# timeout branch below no longer false-caches a capable build into synthesis-only.
-_WAR_STANCE_UNSERVED: set = set()
+#: How a war you started can be ended before you have won it, and what that costs
+WAYS_OUT = {
+    "white_peace": {"intent": "make_peace", "args": {"war_id": "<war_id>", "terms": "white_peace"}},
+    "surrender": {"intent": "make_peace", "args": {"war_id": "<war_id>", "terms": "surrender"}},
+    "surrender_cost": "your defeat, not free: end_war with terms we_yield and check=true gives this war's price (its peace_prices row)"}
 
 
-#: Why a war row carries no engine stance. Each names the step that did not
-#: run or did not see, so "nobody looked" is told from "looked and could not see".
-_STANCE_UNREAD_DETAIL = {
-    "query_war_stance_unserved": "this bridge does not serve query_war_stance; stance inferred from occupation",
-    "no_native_row": "the bridge's stance read has no row for this war (it lists only wars you lead as primary attacker); stance inferred from occupation",
-    "stance_db_unresolved": "the bridge could not read the engine's war-stance table; stance inferred from occupation",
-    "record_walk_disabled": "the bridge's coordinator-record walk is off, so no stance was read (nobody looked); stance inferred from occupation",
-    "record_walk_not_run": ("the coordinator-record walk is on but did not run: the AI manager was not captured, "
-                            "or it held no records, or its record array was unreadable; stance inferred from occupation"),
-    "no_coordinator_record": "the walk ran and found no AI coordinator record for this war on your side (the AI has not planned it yet); stance inferred from occupation",
-    "walk_status_unreported": ("the bridge's stance reply does not say whether it walked the AI's records (an older bridge), "
-                               "so no reason can be given; stance inferred from occupation"),
-    "stance_ptr_unmapped": "the AI's record names a stance that is none of the 7 known; stance inferred from occupation",
-}
-
-#: The bridge's placeholder stance strings for a row it could not label.
-_STANCE_PLACEHOLDERS = frozenset({"unavailable", "unknown", ""})
-
-
-def _stance_unread_reason(native: Optional[dict], ns: dict) -> Optional[str]:
-    """None when `ns` carries an engine stance the bridge says it read; else the
-    reason code (a key of _STANCE_UNREAD_DETAIL). `native` is the whole bridge
-    reply (None when unserved), `ns` this war's row in it ({} when absent)."""
-    if not native:
-        return "query_war_stance_unserved"
-    if not ns:
-        return "no_native_row"
-    stance = str(ns.get("stance") or "")
-    known = ns.get("stance_known")
-    if known is True or (known is None and stance not in _STANCE_PLACEHOLDERS):
-        return None
-    if stance == "unknown":
-        return "stance_ptr_unmapped"
-    # The walk's own result wins when it ran: stance_db_resolved is false for fewer
-    # than 7 mapped slots, yet the walk runs on any mapped DB (query_handlers.cpp).
-    if native.get("record_walk_ran") is True:
-        return "no_coordinator_record"
-    if native.get("record_walk_enabled") is False:
-        return "record_walk_disabled"
-    if native.get("stance_db_resolved") is False:
-        return "stance_db_unresolved"
-    if native.get("record_walk_ran") is False:
-        return "record_walk_not_run"
-    # No walk keys at all: claim nothing that was not reported.
-    return "walk_status_unreported"
-
-
-async def _native_war_stance(gw, character_id: int) -> Optional[dict]:
-    """Try the bridge's native query_war_stance (engine stance-DB read) if it exists.
-    Returns the raw dict on success, None when the bridge does not serve it (so the
-    caller falls back to the synthesized occupation view). Honest — never invents data.
-    One-time capability probe: after the first None on a gateway the call is skipped
-    (cached in _WAR_STANCE_UNSERVED) so it is not re-paid every plan_war."""
-    if id(gw) in _WAR_STANCE_UNSERVED:
-        return None
-    try:
-        raw = await seat_read(gw, "query_war_stance", {}, character_id)
-    except Exception:
-        _WAR_STANCE_UNSERVED.add(id(gw))
-        return None
-    if not isinstance(raw, dict) or not raw:
-        _WAR_STANCE_UNSERVED.add(id(gw))
-        return None
-    err = str(raw.get("error") or raw.get("reason") or "").lower()
-    if any(tok in err for tok in _UNKNOWN_CMD_TOKENS):
-        _WAR_STANCE_UNSERVED.add(id(gw))
-        return None
-    # A real served response carries a wars/stances array; anything else = not served.
-    if not (raw.get("wars") or raw.get("success")):
-        _WAR_STANCE_UNSERVED.add(id(gw))
-        return None
-    return raw
+#: A war's stance as a seat is told it: what it has set itself. No call here sets one.
+STANCE_NOT_SET = "not set by you"
+STANCE_NOTE = ("stance: no call here sets one; how the game's AI means to lead your armies in a war is shown to no player. "
+               "sieges and occupation are what they do now. ")
 
 
 #: (a test run, defect 1: three wars white-peaced on "progress 20 for months"; b_donegal 22 months
@@ -5648,10 +6484,8 @@ def siege_rows(sieges: Any, my_occ: Any = None) -> tuple[Any, Optional[str]]:
 async def _war_stance_view(gw, character_id: int) -> dict[str, Any]:
     """Per-active-war stance view for `character_id`: side (attacker/defender),
     war_score, occupation_score, and a STALL verdict + recommended exit lever for stuck
-    offensive wars. Prefers the bridge's native query_war_stance (engine stance-DB read,
-    re_query_war_stance.md) when served; otherwise SYNTHESIZES from get_active_wars +
-    query_war_score_breakdown (pure reads, crash-safe). Returns
-    {wars:[...], stalled:[...], any_stalled:bool}."""
+    offensive wars, from get_active_wars + query_war_score_breakdown + query_wars (pure reads). Returns
+    {wars:[...], ways_out (when you lead a war as its attacker)}."""
     # Every read below names the seat's ruler (inspect war_stance sends 0 when no id is given)
     if not _as_int(character_id):
         _a, _err = await _resolve_actor(gw, 0, "inspect")
@@ -5669,15 +6503,8 @@ async def _war_stance_view(gw, character_id: int) -> dict[str, Any]:
     import map_view as _mv
     await _mv.name_sieges(gw, [s for x in qw_rows.values() for s in (x.get("sieges") or [])])
     out_wars: list = []
-    stalled: list = []
     g = gw.game()
     now_tick = _as_int(g.get("tick") or g.get("current_tick"))
-    # Native engine-stance read (authoritative when served) — indexed by war_id.
-    native = await _native_war_stance(gw, character_id)
-    native_by_war: dict = {}
-    if native:
-        for ns in (native.get("wars") or native.get("stances") or []):
-            native_by_war[_as_int(ns.get("war_id"))] = ns
     for w in (wars_raw.get("wars") or []):
         wid = _as_int(w.get("war_id"))
         is_attacker = my_war_side(w, character_id) == "attacker"
@@ -5702,152 +6529,60 @@ async def _war_stance_view(gw, character_id: int) -> dict[str, Any]:
         if not my_occ and occ is not None:
             my_occ = occ if (is_attacker == (occ >= 0)) else 0
 
-        # Stance label: prefer the engine stance object (query_war_stance) when the
-        # bridge serves it; otherwise INFER behaviourally — an attacker with rising
-        # occupation is effectively offensive; an attacker stuck at occupation 0 is the
-        # defensive-stance / impasse case (re_control_suppresses_war.md / re_query_war_stance.md).
-        ns = native_by_war.get(wid) or {}
-        # A native row whose side disagrees with the war row's is
-        # another side's stance (the pre-2026.12.3 bridge kept one coordinator
-        # record per war, the last walked); the row never labels one side with the
-        # other's stance.
-        side_mismatch = bool(ns) and "is_attacker" in ns and bool(ns["is_attacker"]) != is_attacker
-        if side_mismatch:
-            ns = {}
-        # (8 of 8 reads in one test series): the bridge answers a row it could not
-        # label with stance "unavailable" (record walk off or unmatched) or "unknown"
-        # (pointer outside the 7 slots), and its will_siege is then occupation > 0,
-        # not a stance bit. Those rows were shown as stance_source engine_stance_db.
-        # A row is the engine's word only when the bridge says it read the stance.
-        stance_unread = _stance_unread_reason(native, ns) if not side_mismatch else None
-        if stance_unread:
-            ns = {}
-        native_stance = ns.get("stance")
-        # will_siege (native): the authoritative "this stance actually sieges" bit.
-        will_siege = ns.get("will_siege")
-        if native_stance:
-            stance = str(native_stance)
-            stance_source = "engine_stance_db"
-        elif is_attacker:
-            stance = "offensive_sieging" if (my_occ and my_occ > 0) else "attacker_not_sieging"
-            stance_source = "inferred_from_occupation"
-        else:
-            stance = "defending"
-            stance_source = "inferred_from_occupation"
-
-        # Stall verdict: true only on what the reads support. Losing badly as
-        # attacker is a stall. A siege on my side (query_wars, the inspect wars read)
-        # or occupation above 0 or the engine's will_siege is not. Occupation 0 with no
-        # siege is UNKNOWN: no read gives the war's start date, so "never sieged in a
-        # year" cannot be told from "declared last month", and the engine's stance
-        # label is no verdict (live w2: attacker_defensive, will_siege false, while
-        # the siege of 470 was won).
+        # A war of yours with no siege listed and no occupation: no read gives the war's
+        # start date, so "never sieged in a year" cannot be told from "declared last
+        # month", and the row says so (live w2: attacker_defensive, will_siege false,
+        # while the siege of 470 was won).
         qrow = qw_rows.get(wid)
         my_side = "attacker" if is_attacker else "defender"
         my_sieges = ([x for x in (qrow.get("sieges") or []) if isinstance(x, dict)
                       and x.get("besieger_side") == my_side] if isinstance(qrow, dict) else None)
-        losing = is_attacker and (war_score <= _WAR_STALL_LOSING_SCORE)
-        occ0 = False
         my_sieges, siege_verdict = siege_rows(my_sieges, my_occ)
-        if losing:
-            stall_suspect = True
-        elif is_attacker and siege_verdict in ("all_blocked", "unread") and not (my_occ and my_occ > 0):
-            # Every siege of yours blocked (each row's `next` names why and the lever), or its
-            # progress unread on an older bridge: not a stall the reads can call, and not progress either
-            stall_suspect = None
-        elif not is_attacker or my_sieges or (my_occ and my_occ > 0) or will_siege is True:
-            stall_suspect = False
-        else:
-            stall_suspect = None
-        exit_lever = None
-        if stall_suspect:
-            # The two exits a war leader has: white peace (the enemy leader must
-            # accept it) and surrender (the enemy accepts it; it is a DEFEAT and
-            # costs the CB's penalty, which `surrender_cost` says).
-            exit_lever = {
-                "white_peace": {"intent": "make_peace", "args": {"war_id": wid, "terms": "white_peace"}},
-                "surrender": {"intent": "make_peace", "args": {"war_id": wid, "terms": "surrender"}},
-                "surrender_cost": ("your defeat: the casus belli's own penalty, which differs by casus belli "
-                                   "(a claim or de jure war: 10 x the war's prestige factor in prestige, legitimacy "
-                                   "and 3 years of your income, and a claim war's claim is lost; a conquest: 150 or "
-                                   "350 prestige, legitimacy and 2 or 3 years by its casus belli; a vassalization "
-                                   "war: 350 prestige and 3 years; a tributary war: 350 prestige; a holy war: no "
-                                   "prestige, legitimacy and 2 to 4 years of income; other casus belli are not "
-                                   "listed here); "
-                                   "end_war with terms we_yield and check gives this war's price (its "
-                                   "peace_prices row); not free"),
-                "why": f"losing as attacker (war_score {war_score})",
-            }
+        no_siege_seen = (is_attacker and not my_sieges and not (my_occ and my_occ > 0)
+                         and siege_verdict not in ("all_blocked", "unread"))
 
-        # The engine's offensive stance is a strength gate (the attacker goes
-        # offensive only above 1.333x the enemy's strength; constants, personality does
-        # not enter: re/findings/re_offensive_strength_gate.md). No steering lever moves
-        # an inferred non-sieging attacker; the row says so, typed, instead of implying one.
+        # The game's AI goes over to the attack by strength; no steering moves it.
         limitations = []
-        if side_mismatch:
-            limitations.append({
-                "code": "stance_side_mismatch", "is_known_limitation": True,
-                "detail": ("the bridge's stance read named the other side of this war; "
-                           "the stance shown is inferred from occupation instead")})
-        if stance == "attacker_not_sieging" and stance_source == "inferred_from_occupation" and not my_sieges:
-            limitations.append({
-                "code": "war_stalled_no_lever", "is_known_limitation": True,
-                "detail": ("the AI sieges only when it is above 1.33x the enemy's strength "
-                           "(an engine constant; no personality axis or phase moves it); "
-                           "call allies into the war (do(intent=\"call_ally\")), or leave it open")})
-        if siege_verdict == "all_blocked" and not losing:
+        if no_siege_seen and isinstance(my_sieges, list):
+            limitations.append({"code": "no_siege_lever", "is_known_limitation": True,
+                                "detail": _army_orders.no_siege_words()})
+        if siege_verdict == "all_blocked":
             limitations.append({"code": "sieges_blocked",
                                 "detail": "no siege of yours is progressing: each siege's `next` says what holds it"})
-        elif siege_verdict == "unread" and not losing:
+        elif siege_verdict == "unread":
             limitations.append({"code": "siege_progress_unread", "is_known_limitation": True,
                                 "detail": SIEGE_PROGRESS_MISREAD})
-        elif stall_suspect is None:
+        elif no_siege_seen:
             limitations.append({
-                "code": "stall_unknown", "is_known_limitation": True,
+                "code": "no_siege_seen", "is_known_limitation": True,
                 "detail": ("no siege of yours is listed and occupation is 0, but no read gives the "
                            "war's start date, so a war just declared and one stuck for a year read "
                            "the same; read inspect(subject='wars') sieges again next turn")})
-        if stance_unread:
-            limitations.append({
-                "code": "stance_unread", "reason_code": stance_unread,
-                "is_known_limitation": True,
-                "detail": _STANCE_UNREAD_DETAIL.get(stance_unread, stance_unread)})
         row = {
             "war_id": wid,
             "name": w.get("name"),
             "side": "attacker" if is_attacker else "defender",
-            "stance": stance,
-            "stance_source": stance_source,   # engine_stance_db (authoritative) or inferred_from_occupation
-            "stance_unread": stance_unread,   # why the engine stance is absent (None when read or not asked)
-            "will_siege": will_siege,         # native bit when served, else None
+            **joined_war(w, character_id),
+            "stance": STANCE_NOT_SET,
             **score,                          # war_score (the total), its parts, next_call
             "occupation_score": my_occ,
             "defender_id": _as_int(w.get("defender_id")),
             "attacker_id": _as_int(w.get("attacker_id")),
-            "stall_suspect": stall_suspect,
-            "exit_lever": exit_lever,
             # My side's sieges from query_wars (the inspect wars read); null when
             # that read did not answer.
             "sieges": my_sieges,
             "limitations": limitations,
         }
         out_wars.append(row)
-        if stall_suspect:
-            stalled.append(wid)
+    await ask_victory(gw, character_id, out_wars)
     return {
         "wars": out_wars,
-        "stalled": stalled,
-        "any_stalled": bool(stalled),
+        **({"ways_out": WAYS_OUT} if any(r["side"] == "attacker" and "joined_war_led_by" not in r for r in out_wars)
+           else {}),
         "tick": now_tick,
-        "stance_source": ("engine_stance_db"
-                          if any(r["stance_source"] == "engine_stance_db" for r in out_wars)
-                          else "inferred_from_occupation"),
-        "note": ("stance: the engine's label when the bridge read it, else inferred from "
-                 "occupation; a label is not a verdict. stall_suspect: true only when losing as "
-                 "attacker (war_score <= " + str(_WAR_STALL_LOSING_SCORE) + "), false when your "
-                 "side has a siege (sieges, the inspect wars read) or occupation, null when "
-                 "neither shows (the war's age is not read) or when every siege of yours is blocked (each "
-                 "siege's `next` says why). war_score: the war's total, the "
+        "note": (STANCE_NOTE +
+                 "ways_out: how a war you started can be "
+                 "ended before it is won, and the price. war_score: the war's total, the "
                  "number peace terms use (positive favours the attacker); war_score_parts "
                  "are its parts."),
     }
@@ -5870,33 +6605,6 @@ def cb_actor_id(character_id: int, actor: Optional[dict]) -> int:
     offered by a plan_war() or cbs() sent without character_id, and declare_war,
     which checks as the duke, refused each one."""
     return _as_int(character_id) or _as_int((actor or {}).get("id"))
-
-
-async def _claimant_court_blocked(gw, claimant: int, actor_id: int) -> Optional[dict]:
-    """None when the claimant can be pressed by the actor, else the row's blocked.
-
-    declare_war's dispatch (intent_dispatch.cpp step 2c) refuses
-    claimant_not_in_court unless the claimant is the attacker or the claimant's
-    liege is the attacker. plan_war reads the claimant the way the bridge writes
-    him (query_character, build_char_profile): `liege_id` the actor is pressable;
-    another liege, or none with `top_liege_id` his own id (an independent ruler,
-    get_top_realm_ruler_id), is claimant_not_in_court; anything else (a courtier
-    whose host this read does not give, a failed read) is unverified and not
-    offered (a test seat was offered a claim_cb row naming the king, its own
-    liege, as claimant)."""
-    raw = await gw.read("query_character", {"character_id": claimant})
-    sect = _char_section(raw)
-    lid = _as_int(sect.get("liege_id"))
-    if lid == actor_id:
-        return None
-    if lid or (_as_int(sect.get("top_liege_id")) == claimant):
-        return map_raw_reason("claimant_not_in_court",
-                              summary=(f"claimant {claimant} serves {lid}, not you" if lid else
-                                       f"claimant {claimant} is an independent ruler")
-                                      + ": declare_war refuses a claimant outside your court")
-    return why_blocked("gate_introspection_unavailable", raw_reason="claimant_court_unread",
-                       summary=f"claimant {claimant}'s liege was not read, so whether you can "
-                               "press the claim is unverified; not offered")
 
 
 def _actor_unresolved(tool: str, actor, gw) -> dict[str, Any]:
@@ -5940,10 +6648,19 @@ def cb_precheck(strict: Any, cb_name: str) -> dict[str, Any]:
             "reason": str(match.get("cull_reason") or match.get("inner_status") or "target_ineligible")}
 
 
-#: What the pre-check cannot see, said on every plan_war row (the strict read's own
-#: `gates_unchecked` is added beside it when it sends one).
+#: What the pre-check cannot see, said on every plan_war row.
 PRECHECK_LIMIT = ("the game's own start check runs only when declare_war dispatches the "
                   "war; a refusal there comes back with its reason")
+
+
+def toolkit_sends_none(cull: Any) -> bool:
+    """A cull that is the toolkit's own bar, not the game's: a war in a truce or on an ally."""
+    return str(cull or "") in (*_truces.TRUCE_CULLS, "target_in_alliance", "holder_allied")
+
+
+def cull_words(cull: Any) -> str:
+    return (f"{cull}: this toolkit sends no war in a truce or on an ally" if toolkit_sends_none(cull) else
+            f"the casus-belli read says {cull}")
 
 
 def invalid_by_gate(opts: list) -> dict:
@@ -5977,7 +6694,7 @@ def cbs_seen(ruler: Any) -> dict:
 async def cbs_impl(gw, target_id: int = 0, character_id: int = 0,
                    include_invalid: bool = False) -> dict[str, Any]:
     """'Show me EVERY casus belli I can use against this target, with tradeoffs.'
-    Returns the full curated CB list (county/duchy/realm/faith_counties scope, what each
+    Returns the full curated CB list (county/duchy/kingdom/realm scope, what each
     GRANTS on victory, why-unmet, dispatch-marshalling hint) so the agent can weigh
     e.g. tribal_subjugation (whole realm, once/lifetime) vs county_conquest (one county).
     An engine read on the game thread; works paused or running."""
@@ -6010,17 +6727,22 @@ async def cbs_impl(gw, target_id: int = 0, character_id: int = 0,
     valid_opts, all_opts = _shape_cb_options(cbs_raw, target_id=target_id, purse=_purse,
                                              prices=await cb_game_prices(gw, character_id, target_id, cbs_raw.get("cbs")),
                                              defender=await defender_facts(gw, target_id))
+    _more_claims = await claims_beside(gw, character_id, target_id, cbs_raw, all_opts, _purse)
+    valid_opts = await ask_wars(gw, _as_int(character_id), _as_int(target_id), all_opts)
     tstate = claim_state_words(cbs_raw.get("target_state") or {}, _purse, all_opts)
-    warnings: list = [_realm_note] if _realm_note else []
+    warnings: list = ([_realm_note] if _realm_note else []) + _more_claims
+    if unread := [str(x) for x in cbs_raw.get("unread") or []]:
+        warnings.append({"code": "casus_belli_read_incomplete", "is_transient": True, "retryable": True,
+                         "detail": f"this list is not whole; not read: {', '.join(unread)[:600]}. A war it leaves out may still be open"})
     if not all_opts:
         if _cb_read_is_busy(cbs_raw):
             warnings.append({"code": "cb_query_busy", "is_transient": True, "retryable": True,
-                             "detail": "CB-validity slot busy (engine AI eval collision / drain timeout) "
-                                       "after bounded retry — transient, retry; NOT a no-targets verdict"})
+                             "detail": "the read of your casus belli on this ruler did not come back"
+                                       f"{' (' + str(cbs_raw['error']) + ')' if cbs_raw.get('error') else ''} after "
+                                       "several tries (busy, late or failed): ask again; NOT a no-targets verdict"})
         else:
-            warnings.append({"code": "no_valid_targets", "is_transient": False, "retryable": False,
-                             "detail": "engine drained 0 CB rows for this target — no usable casus belli "
-                                       "(truced/allied/ineligible). Not a tooling failure; pick another target"})
+            warnings.append({"code": "no_casus_belli_rows", "is_transient": False, "retryable": True,
+                             "detail": "the game's list of casus belli on this ruler read empty now"})
             # (1081.02.08: cbs(29703) answered target_state {} and no options;
             # 29703 no longer held the claimed county): an empty reply says what the target is
             why = await empty_cbs_reason(gw, character_id, target_id)
@@ -6031,6 +6753,13 @@ async def cbs_impl(gw, target_id: int = 0, character_id: int = 0,
     # their first unmet requirement, whole only with include_invalid.
     for o in valid_opts:
         o["declare_args"] = declare_args_of(o, target_id)
+    names: dict = {}
+    for o in valid_opts:
+        if o.get("claim_of_another"):
+            c = o["claimant_id"]
+            if c not in names:
+                names[c] = _char_section(await gw.read("query_character", {"character_id": c})).get("name")
+            o["claimant_name"] = names[c]
     result = {
         "target_id": target_id,
         "target_state": tstate,
@@ -6055,42 +6784,50 @@ async def cbs_impl(gw, target_id: int = 0, character_id: int = 0,
         da = await defender_allies(gw, target_id, attacker_id=character_id)
         result["defender_allies"] = da
         # The price of losing each declarable war, and the numbers' one word
-        inc = (_purse or {}).get("monthly_income")
         for o in result["valid_options"]:
-            o["if_you_lose"] = loss_price(o.get("cb"), inc)
+            o["if_you_lose"] = loss_price(o.get("cb"))
         mine = await gw.read("query_alliances", {"character_id": character_id})
         mine = _as_int(mine.get("own_military_strength")) if isinstance(mine, dict) else 0
         # Against what is left after your open wars
         _cs = await committed_strength(gw, character_id)
         v = war_verdict_left(_cs, mine, da)
         if v:
-            result["strength_verdict"] = {"verdict": v, "yours": mine, "his_likely": da.get("likely_strength"),
-                                          "his_worst": da.get("with_allies")}
+            result["strength_verdict"] = {"verdict": v, "yours": mine, "his_own": da.get("his_own"),
+                                          "his_with_all_allies": da.get("with_allies")}
             if isinstance(_cs, dict) and _cs.get("committed"):
                 result["strength_verdict"].update(committed=_cs["committed"], left=_cs["left"])
-        if isinstance(_cs, dict) and _cs.get("wars"):
+        if isinstance(_cs, dict) and (_cs.get("wars") or _cs.get("wars_unread")):
             result["committed_strength"] = _cs
             if _cs.get("offensive_open"):
                 result["offensive_war_open"] = offensive_open_words(_cs)
-            if v.startswith("outnumbered"):
+            if v and v.startswith("outnumbered"):
                 # The cost of losing in the same reply as the odds
                 for o in result["valid_options"]:
                     la = _dg.loss_after(o.get("prestige_if"), o.get("cb"))
                     if la is not None:
                         o["if_you_lose"].update(la)
+        wl = _oe.wars_told([o.get("cb") for o in result["valid_options"]], _oe.tier_now(character_id),
+                           traits=_oe.traits_now(character_id))
+        if wl:
+            result["window_lists"] = wl
     # A title-scoped casus belli the read names no title for: one row per title its rule allows
     _sv = result.get("strength_verdict")
-    _his = ({"his_likely": _sv.get("his_likely"), "yours": _sv.get("yours"), "verdict": _sv.get("verdict")}
+    _his = ({k: _sv.get(k) for k in ("his_own", "his_with_all_allies", "yours", "verdict")}
             if isinstance(_sv, dict) else None)
     _tr_cache: dict = {}
     for o in result["valid_options"]:
         if needs_title_unnamed(o):
-            _tr_cache[o["cb"]] = _tr_cache.get(o["cb"]) or await title_rows(gw, character_id, target_id, o["cb"])
+            _tr_cache[o["cb"]] = _tr_cache.get(o["cb"]) or await title_rows(gw, character_id, target_id, o["cb"], o.get("offered"))
+            if isinstance(_tr_cache[o["cb"]].get("titles"), list):
+                _tr_cache[o["cb"]] = dict(_tr_cache[o["cb"]], titles=[
+                    t for t in _tr_cache[o["cb"]]["titles"] if t["cb_title_id"] in o.get("titles_passed", [])])
             title_declare_rows(o, target_id, _tr_cache[o["cb"]], loss=o.get("if_you_lose"), strength=_his)
+        for k in OPTION_INNER:
+            o.pop(k, None)
     for b in result.get("blocked_now") or []:
         src = next((o for o in all_opts if o.get("cb") == b.get("cb")), None)
-        if needs_title_unnamed(src):
-            _tr_cache[b["cb"]] = _tr_cache.get(b["cb"]) or await title_rows(gw, character_id, target_id, b["cb"])
+        if src is not None and needs_title_unnamed(src):
+            _tr_cache[b["cb"]] = _tr_cache.get(b["cb"]) or await title_rows(gw, character_id, target_id, b["cb"], src.get("offered"))
             tr = _tr_cache[b["cb"]]
             if isinstance(tr.get("titles"), list) and tr["titles"]:
                 b["by_title"] = [dict(t, declare_args=dict(b["declare_args"], cb_title_id=t["cb_title_id"]))
@@ -6099,8 +6836,7 @@ async def cbs_impl(gw, target_id: int = 0, character_id: int = 0,
                 b["cb_title_id"] = b["declare_args"]["cb_title_id"]
             else:
                 b.pop("declare_args", None)
-                b["declare_args_unavailable"] = f"{CB_TITLE_REQUIRED}; " + (
-                    tr.get("why") or "no county of his meets the rule now: " + str(tr.get("rule")))
+                b["declare_args_unavailable"] = f"{CB_TITLE_REQUIRED}; " + no_title_words(tr)
     # The Ducal Conquest row, listed and not declarable, says what it needs and what is missing
     _dc = await _cbl.ducal_conquest_row(gw, character_id, all_opts)
     if _dc is not None:
@@ -6109,9 +6845,40 @@ async def cbs_impl(gw, target_id: int = 0, character_id: int = 0,
     if _ef is not None:
         result["engine_failed_why"] = _ef
     if include_invalid:
-        result["options"] = [{k: v for k, v in o.items() if k not in ("checked", "truce")} for o in all_opts]
+        result["options"] = [{k: v for k, v in o.items() if k not in OPTION_INNER} for o in all_opts
+                             if o.get("valid") or not ai_terms.closed_cb(o.get("cb"))]
     return envelope("cbs", result=result, actor=actor, game=gw.game(),
                     warnings=warnings, bridge_health=gw.health)
+
+
+DECLARE_CHECK_BASIS = "the game's own check of exactly these declare_args, run now; nothing was declared"
+DECLARE_CHECK_UNREAD = ("the game's own check of this declaration did not answer, so the row is not called ready; "
+                        "declare_war asks it again before anything is sent")
+
+
+async def _declare_check(gw, character_id: int, args: dict) -> dict:
+    """The game's answer to one declaration without declaring it: {passed: True | False | None (no answer), as_of, basis,
+    summary, excluded}. `excluded`: the casus belli's own part refuses (his realm does not border yours), which no wait of
+    yours clears; a refusal for your own state (armies raised, debt) keeps the row, not ready."""
+    out = {"passed": None, "as_of": (gw.game() or {}).get("date"), "basis": DECLARE_CHECK_BASIS, "excluded": False}
+    cb = str(args.get("cb") or "")
+    p = {"actor_id": _as_int(character_id), "target_id": _as_int(args.get("target_id")), "cb": cb,
+         "cb_title_id": _as_int(args.get("cb_title_id")),
+         "claimant_id": _as_int(args.get("claimant_id")) or (_as_int(character_id) if is_claim_cb_name(cb) else 0)}
+    try:
+        sent = await _script_write(gw, "declare_check", p) if callable(getattr(gw, "write", None)) else {}
+    except Exception:  # noqa: BLE001  a check that failed is no answer, and says so
+        sent = {}
+    if sent.get("guard") == "ran":
+        return dict(out, passed=True)
+    if sent.get("guard") != "refused":
+        return dict(out, summary=DECLARE_CHECK_UNREAD)
+    says = declare_game_says(sent.get("marks")) or {"failed": []}
+    probed = {CB_PROBE_WHY[w][1] for w in (*PLAYER_TERM_WORDS, "NO_CB_ON")}
+    own = [f["game_says"] for f in says["failed"] if f["game_says"] not in probed]
+    his = [f["game_says"] for f in says["failed"] if f["game_says"] in probed]
+    words = "; ".join(his + own) or says.get("cb_part") or "the game refuses it and names no condition"
+    return dict(out, passed=False, summary=words, excluded=bool(his) or not own)
 
 
 # --------------------------------------------------------------------------- plan_war
@@ -6146,30 +6913,42 @@ def remember_empty_reason(ruler_id: int, empty_reason: Optional[dict], date: Any
     empty_reason["times"] = prev["times"]
 
 
-def plan_war_empty_reason(excluded: list, *, ally_free_only: bool,
-                          exclude_straddling: bool, own_realm_counties: int = 0,
-                          goal_scoped: bool = False) -> dict[str, Any]:
-    """Why plan_war has no row: what ACTUALLY excluded the candidates.
+def plan_war_empty_reason(excluded: list, *, left_out: int = 0,
+                          own_realm_counties: int = 0,
+                          goal_scoped: bool = False, unread: tuple = ()) -> dict[str, Any]:
+    """Why plan_war has no row: what excluded the candidates.
 
-    The gate is the commonest `excluded` gate, with its count; a tie goes to the
-    retryable gate, then to the gate's name (said in `measured.tied`). Every gate
-    and its count is in `measured.by_gate`. Where a plan_war parameter would admit
-    the excluded rows, `fix` names it: exclude_straddling=False (and
-    confirm_straddle=True on the declare) for succession_straddle rows,
-    ally_free_only=False for target_allied rows it dropped. Before this the reply
-    said "target_allied ... allied/truced" whatever the rows said (12037:
-    claim_not_pressed + holder_not_independent; 9460: succession_straddle)."""
+    The gate is the commonest `excluded` gate (a tie goes to the retryable gate, then to the gate's name, said in
+    `measured.tied`); the summary counts every gate and calls none the reason for all. `left_out`: the rows
+    ally_free_only left out; they passed every gate here, so they come before any gate, and `fix` names the argument
+    that lists them. `unread`: the lists of candidates that did not read whole; with one of them an empty plan is no
+    finding."""
+    if left_out:
+        return why_blocked(
+            "no_valid_targets",
+            summary=(f"{left_out} row(s) left out by ally_free_only: the target has allies "
+                     "(left_out_for_allies)"),
+            measured={"left_out": left_out, "excluded": len(excluded)},
+            fix={"retry_with": {"ally_free_only": False}})
+    wider = {"retry_with": {"goal_scoped": False}} if goal_scoped else None
     if not excluded:
+        if unread:
+            return why_blocked("read_timeout", raw_reason="candidates_unread",
+                               summary=f"{' and '.join(unread)} did not read whole and the rest names no ruler: ask again",
+                               measured={"excluded": 0, "unread": list(unread), "own_realm_counties": own_realm_counties},
+                               fix=wider)
         if own_realm_counties:
             # The duchies scanned hold no county outside the actor's own realm.
             return why_blocked(
                 "no_valid_targets",
-                summary=(f"no candidate targets: the {own_realm_counties} county(ies) left in the "
-                         "duchies scanned are held inside your own realm (your vassals), and a war "
-                         "is never declared on your own realm"),
-                measured={"excluded": 0, "own_realm_counties": own_realm_counties},
-                fix=({"retry_with": {"goal_scoped": False}} if goal_scoped else None))
-        return why_blocked("no_valid_targets", summary="no candidate targets enumerated")
+                summary=(f"the lists this tool starts from name no other ruler: the {own_realm_counties} county(ies) left in "
+                         "the duchies scanned are held inside your own realm, and this tool lists no war on a vassal of "
+                         "yours. cbs(target_id) asks the game of any ruler you name"),
+                measured={"excluded": 0, "own_realm_counties": own_realm_counties}, fix=wider)
+        return why_blocked("no_valid_targets",
+                           summary=("the lists this tool starts from name no ruler: your claims, and the counties of the duchies "
+                                    "you partly hold" + (", of toward's" if goal_scoped else ", of toward's and of bordering ones")
+                                    + ". cbs(target_id) asks the game of any ruler you name"), fix=wider)
     by_gate: dict[str, int] = {}
     names: dict[str, list] = {}
     for row in excluded:
@@ -6185,25 +6964,118 @@ def plan_war_empty_reason(excluded: list, *, ally_free_only: bool,
     total = len(excluded)
     parts = [f"{g} x{n}" + (f" ({', '.join(str(x) for x in names[g][:3])})" if names.get(g) else "")
              for g, n in sorted(by_gate.items(), key=lambda kv: (-kv[1], kv[0]))]
-    fix: dict[str, Any] = {}
-    if exclude_straddling and by_gate.get("succession_straddle"):
-        fix["succession_straddle"] = {
-            "admits": by_gate["succession_straddle"],
-            "retry_with": {"exclude_straddling": False},
-            "then": "declare_war(..., confirm_straddle=True)"}
-    if ally_free_only and by_gate.get("target_allied"):
-        fix["target_allied"] = {"admits": by_gate["target_allied"],
-                                "retry_with": {"ally_free_only": False}}
     measured: dict[str, Any] = {"excluded": total, "by_gate": by_gate}
     if len(tied) > 1:
         measured["tied"] = tied
-    summary = (f"{by_gate[gate]} of {total} candidate target(s) excluded by {gate}: "
-               f"{GATE_WHY.get(gate) or gate}. All exclusions: {'; '.join(parts)}")
-    return why_blocked(gate, summary=summary, measured=measured, fix=fix or None)
+    if unread:
+        measured["unread"] = list(unread)
+    summary = (f"{by_gate[gate]} of {total} candidate target(s) excluded by {gate}. All exclusions: {'; '.join(parts)}; "
+               "each has its own reason in `excluded`"
+               + (f". {' and '.join(unread)} did not read whole, so there may be more" if unread else ""))
+    return why_blocked(gate, summary=summary, measured=measured)
+
+
+def allies_of(th: Any, me: int) -> Optional[list]:
+    """The allies of a query_alliances reply, spouses too, as [{id, strength}], without `me` (he joins no war
+    against himself); None when the read did not answer or its list of alliances was not in it."""
+    if not isinstance(th, dict) or th.get("error") or not isinstance(th.get("alliances"), list):
+        return None
+    rows = ally_rows(th)
+    return [{"id": _as_int(a.get("ally_id")), "strength": _as_int(a.get("military_strength"))}
+            for a in rows if _as_int(a.get("ally_id")) != _as_int(me)]
+
+
+#: how many of a target's allies a plan_war row names
+PLAN_WAR_ALLIES = 4
+
+
+#: How many further titles of one ruler plan_war puts to the game with the first
+SPARE_TITLES = 23
+
+
+def plan_war_checked(asked: int, found: int, beyond: int, own_realm: int = 0) -> dict[str, Any]:
+    """What plan_war's list covers and how it is ordered: both the choice of this tool, so both are said."""
+    out: dict[str, Any] = {
+        "rulers": f"the first {asked} of {found} put to the game's check",
+        "order_checked": ("this tool's: a county the game lets you take by conquest now, then a pressed claim, then no "
+                          "truce; alike, as read: your claims, then the counties of toward's duchies, of those you "
+                          "partly hold and of bordering ones, as asked for"),
+        "order_listed": "this tool's: ready first, then the most counties a win gives, then the fewest soldiers against you",
+        "casus_belli": (f"at most {SPARE_TITLES + 1} titles of one ruler are tried, a limit of this tool; "
+                        "declare_args carries one the game passed, not always the one over the most land; cb_options has them "
+                        "all, and cbs(target_id) the titles each may be fought for"),
+    }
+    if own_realm:
+        out["own_realm"] = f"{own_realm} counties held under you: this tool lists no war on your own vassals"
+    if beyond:
+        out["not_listed"] = f"{beyond} more rows past max_results"
+    return out
+
+
+#: How many claim wars on one ruler a plan_war row gives in full; the others the game passed by their call alone
+CLAIMS_IN_FULL = 3
+
+
+def _options_told(cb_options: list, tid: int) -> list:
+    """The casus belli the game passes on a ruler, for a plan_war row: each in full, but of several claims on him the first
+    CLAIMS_IN_FULL, and one last row with the calls of the rest."""
+    claims = [o for o in cb_options if o.get("needs_claimant")]
+    rest = claims[CLAIMS_IN_FULL:]
+    out = [{k: v for k, v in o.items() if k not in OPTION_INNER} for o in cb_options if not any(o is x for x in rest)]
+    return out + ([{"more_claims_passed": [declare_args_of(o, tid) for o in rest]}] if rest else [])
+
+
+#: How many other wars on a ruler plan_war puts to the game once it has refused the first
+OTHER_WARS_ASKED = 6
+
+
+async def another_war_on_him(gw, character_id: int, t: dict, targets: list, refused: dict) -> dict:
+    """The game refused the war of row `t`: the next one on the same ruler that it passes takes its place in the row (a casus
+    belli's rule may hold for one county of his and not for another). Returns the game's answer: of the war put in, or
+    `refused` as it was, which then says how many were tried."""
+    tid, first = _as_int(t["declare_args"].get("target_id")), t["declare_args"]
+    me = _as_int(character_id)
+
+    def claimant_of(o: dict) -> int:
+        """Whose claim the war is for: the option's own claimant, else the ruler himself; 0 for a war of no claim."""
+        return (_as_int(o.get("claimant_id")) or me) if row_needs_claimant(o, o["cb"]) else 0
+    have = {(x["declare_args"].get("cb"), _as_int(x["declare_args"].get("cb_title_id")), _as_int(x["declare_args"].get("claimant_id")))
+            for x in targets if _as_int(x["declare_args"].get("target_id")) == tid}
+    todo = list({(o["cb"], _as_int(c), claimant_of(o)): (o, c) for o, c in reversed(t.get("_others") or [])
+                 if (o["cb"], _as_int(c), claimant_of(o)) not in have}.values())[::-1]
+    for o, title in todo[:OTHER_WARS_ASKED]:
+        own = claimant_of(o) or None
+        args = dict(declare_args_of(o, tid), cb_title_id=title if o.get("needs_cb_title_id") or own else 0)
+        if own:
+            args["claimant_id"] = own
+        why = await _declare_check(gw, character_id, args)
+        if why["excluded"]:
+            continue
+        t.update(declare_args={"target_id": tid, "cb": o["cb"], "cb_title_id": args["cb_title_id"], "claimant_id": own},
+                 title=title or None, affordability=_affordability(o), claim_pressed=None, dejure_gain=1,
+                 precheck={k: v for k, v in why.items() if k != "excluded"},
+                 notes=(f"the game refuses {first.get('cb')} for title {first.get('cb_title_id')} against him and passes this one; "
+                        "cbs(target_id) lists every war on him"))
+        t.pop("is_de_jure", None)
+        t.pop("claim_of_another", None)
+        if o.get("claim_of_another"):
+            t["claim_of_another"] = CLAIM_OF_ANOTHER
+        if _is_de_jure_cb(o["cb"]):
+            t["is_de_jure"] = True
+        return why
+    left = len(todo) - OTHER_WARS_ASKED
+    return dict(refused, summary=refused["summary"] + (f"; {min(len(todo), OTHER_WARS_ASKED)} other wars on him were refused too"
+                                                       + (f", {left} more were not asked" if left > 0 else "") if todo else ""))
+
+
+def list_read_whole(reply: Any, key: str) -> bool:
+    """True when `reply` carries its list `key` and says nothing of it was cut or unread."""
+    return isinstance(reply, dict) and isinstance(reply.get(key), list) and not (
+        reply.get("incomplete") or reply.get("degraded") or reply.get("error") or reply.get("success") is False)
 
 
 async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
-                        ally_free_only: bool = True, exclude_straddling: bool = True,
+                        ally_free_only: bool = False,
                         max_results: int = 8, toward: str = "") -> dict[str, Any]:
     actor, err = await _resolve_actor(gw, character_id, "plan_war")
     if err:
@@ -6225,34 +7097,15 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
                          "detail": "the actor's liege was not read, so a row against him "
                                    "could not be held back; check a target is not your liege"})
 
-    # ── War lifecycle gates: succession-trough + stress-aware pacing ───
-    # Reuse the same character read for stress/age (no extra read). The planner does
-    # NOT fire interactions — it produces an HONEST lifecycle advisory + a declare-gate
-    # the agent honors: never declare across a succession trough; back off when stress
-    # is climbing; abandon stalled occ-0 wars first.
-    actor_stress = _f(_chr_sect.get("stress"))
-    actor_age = _f(_chr_sect.get("age"))
-    # Succession: a ruler at STRADDLE_AGE or older is near enough to death that a
-    # war opened now is expected to run across his succession (declare_war's
-    # confirm_straddle guard reads the same constant).
-    near_succession = actor_age >= STRADDLE_AGE
-    # Stress: the same two lines observe reports (STRESS_CLIMBING, STRESS_BREAK_RISK).
-    stress_climbing = actor_stress >= STRESS_CLIMBING
-    stress_break_risk = actor_stress >= STRESS_BREAK_RISK
-    # Stalled-war check: if an existing attacker war is stuck at occupation 0, the
-    # doctrine is EXIT it before opening another front (don't bleed the army two ways).
+    # The ruler's age, health and stress beside the list, from the same character read
     stance_view = await _war_stance_view(gw, character_id)
-    has_stalled_war = bool(stance_view.get("any_stalled"))
-
-    # A new declaration is DISCOURAGED (not hard-blocked — the agent may override with
-    # confirm_straddle on declare_war) when any lifecycle gate trips.
-    declare_discouraged = near_succession or stress_break_risk or has_stalled_war
 
     # Enumerate candidate (target,title,CB) rows. query_valid_war_targets is the base
     # surface; it omits conquest/subjugation CB classes → degrade with a warning
     # and lean on the strict-CB validator (the authoritative inner declarability gate).
     vt = await gw.read("query_valid_war_targets", {"actor_id": character_id})
     vt = vt if isinstance(vt, dict) else {}
+    unread = [] if list_read_whole(vt, "targets") else ["the list of your claims and of the realms beside you"]
     # do_query_valid_war_targets writes the war's target as
     # r.key("target_char_id") (query_handlers.cpp), never target_id, so every
     # enumerator row does not reach the loop below with target 0 and be dropped:
@@ -6286,6 +7139,12 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
     if ct.get("error") == "toward_title_not_found":
         warnings.append({"code": "toward_title_not_found", "is_known_limitation": False,
                          "detail": f"no landed title is called {toward!r}"})
+    elif not list_read_whole(ct, "duchies"):
+        unread.append("the list of duchies and their counties")
+    if unread:
+        warnings.append({"code": "candidates_unread", "is_known_limitation": False, "retryable": True,
+                         "detail": f"{' and '.join(unread)} did not read whole: a ruler may be missing here. cbs(target_id) asks "
+                                   "the game of any ruler you name"})
 
     # ★ cb_title_id baking: county_conquest_cb is COUNTY-targeted — its cb_title_id
     # is the COUNTY id (rc.county_id), NOT the duchy. The bridge already hands back
@@ -6304,7 +7163,7 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
             # holder_top_liege_id (do_query_conquest_targets; liege_walk.h answers 0,
             # never the holder's own id). The target is then UNMEASURED: it does not
             # fall back to holder_id, so a vassal county's war went to the vassal.
-            war_target = _as_int(decl.get("target_id") or rc.get("holder_top_liege_id"))
+            war_target = _as_int(decl.get("target_id") or rc.get("war_target_id") or rc.get("holder_top_liege_id"))
             if war_target and war_target == _as_int(character_id or (actor or {}).get("id")):
                 # A county whose holder's top liege is the actor lies inside
                 # his own realm (Cui 13191: every remaining county of his partly-held
@@ -6324,7 +7183,8 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
                 continue
             rows.append({
                 "target_id": war_target,
-                "target_name": rc.get("holder_name"),
+                # the war is on the top liege: the holder's name is his own only where he is that ruler (read below)
+                "target_name": rc.get("holder_name") if _as_int(rc.get("holder_id")) == war_target else None,
                 # county-scoped CB → cb_title_id is the COUNTY (NOT the duchy).
                 "title_id": county_cb_title,
                 "title": rc.get("county_key") or rc.get("county_name")
@@ -6337,9 +7197,8 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
                 "_conquerable_now": (decl != {}) or bool(rc.get("conquerable_now")),
                 # ★ adjacency steer (directive 1): county_conquest_cb is an
                 # engine REALM-LEVEL (incl. vassals), SEA-INCLUSIVE adjacency
-                # rule — a far de-jure target comes back NOT conquerable_now with
-                # block_reason `not_adjacent_unverified` (or `engine_cb_invalid`
-                # with adjacent=false). Carry the bridge's per-county `adjacent`
+                # rule: a far de-jure target comes back not conquerable_now with
+                # block_reason `engine_cb_invalid` and adjacent=false. Carry the bridge's per-county `adjacent`
                 # flag + `block_reason` so the per-target loop can STEER a
                 # non-adjacent county_conquest target to its de_jure_cb / claim_cb
                 # row instead of bouncing off county_conquest. de_jure_cb (de-jure
@@ -6362,29 +7221,38 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
     # gate remains AUTHORITATIVE for everything we keep; pruning only removes rows the
     # strict gate would have excluded anyway, so no declarable target is ever lost.
     pruned_rows: list = []
+    spare: dict = {}                    # ruler -> the other titles of his the reads listed: put to the game with the first
     for r in rows:
         tid = _as_int(r.get("target_id"))
         if not tid or tid in seen:
+            if tid and _as_int(r.get("title_id")):
+                spare.setdefault(tid, []).append(r)
             continue
         seen.add(tid)
+        if r.get("_from_conquest_targets") and not r.get("target_name"):
+            r["target_name"] = await _news.liege_name(gw, tid) or f"character {tid}"
         if tid in own_lieges:
-            excluded.append({"target_name": r.get("target_name"),
+            excluded.append({"target_name": r.get("target_name"), "target_id": r.get("target_id"),
                              "blocked": why_blocked(
-                                 "target_ineligible", raw_reason="target_is_own_liege",
-                                 summary=f"{r.get('target_name') or tid} is your own liege: a war "
-                                         "on him is a war on your own realm, not offered")})
+                                 "gate_introspection_unavailable", raw_reason="target_is_own_liege",
+                                 summary=f"{r.get('target_name') or tid} is your own liege: not asked here, for this tool lists no war "
+                                         f"on him; cbs(target_id={tid}) asks the game of one")})
             continue
         if r.get("_from_conquest_targets"):
-            conquerable = bool(r.get("_conquerable_now"))
-            # Drop a conquest county that is neither conquerable-now NOR worth a strict
-            # probe: allied (always culled) — keep truced (the agent plans around it).
-            if not conquerable and r.get("target_in_alliance"):
-                excluded.append({"target_name": r.get("target_name"),
+            # A war on an ally the toolkit does not send, whatever the game would say of it; a
+            # truced one is kept (the agent plans around it).
+            if r.get("target_in_alliance"):
+                excluded.append({"target_name": r.get("target_name"), "target_id": r.get("target_id"),
                                  "blocked": why_blocked("target_allied",
-                                                        summary="conquest county holder is allied "
-                                                                "(culled) and not conquerable now")})
+                                                        summary="a war for this county is declared on your ally, and this "
+                                                                "toolkit sends no war on one")})
                 continue
         pruned_rows.append(r)
+
+    # The ones the game or the map speaks for first, and no more of one ruler than a few asks of the game take
+    for tid, more in spare.items():
+        more.sort(key=lambda x: (not x.get("pressed"), not x.get("_conquerable_now"), not x.get("_adjacent")))
+        del more[SPARE_TITLES:]
 
     # Cap the strict/cbs probe count to a sane bound (a handful), preferring the
     # plausible rows: conquerable-now conquest rows and pressed-claim rows first, then
@@ -6405,19 +7273,19 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
         return score
 
     pruned_rows.sort(key=_plausibility, reverse=True)
+    _found = len(pruned_rows)
     if len(pruned_rows) > _PROBE_CAP:
         # This said "re-plan to surface", but the sort above is
         # deterministic, so the same call prunes the same rows. The cap is
         # max(12, 2*max_results): a larger max_results is what surfaces them.
         _need = (len(pruned_rows) + 1) // 2
         for r in pruned_rows[_PROBE_CAP:]:
-            excluded.append({"target_name": r.get("target_name"),
+            excluded.append({"target_name": r.get("target_name"), "target_id": r.get("target_id"),
                              "blocked": why_blocked("low_priority_pruned",
-                                                    summary=(f"pruned_low_priority: beyond the strict-CB "
-                                                             f"probe cap ({_PROBE_CAP} = max(12, 2 x "
-                                                             f"max_results)); the same call prunes the "
-                                                             f"same rows: raise max_results (to {_need} "
-                                                             f"to probe all {len(pruned_rows)})"),
+                                                    summary=(f"not asked of the game: this tool asks about {_PROBE_CAP} rulers "
+                                                             f"a call (the larger of 12 and 2 x max_results), the same ones "
+                                                             f"each time; max_results={_need} asks about all {len(pruned_rows)}, "
+                                                             "cbs(target_id) about one"),
                                                     fix={"max_results": _need})})
         pruned_rows = pruned_rows[:_PROBE_CAP]
 
@@ -6443,9 +7311,9 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
         # target — after bounded retry it's still busy, so surface it as transient and
         # do NOT exclude the target permanently (the hold-on-collision pathology).
         if _cb_read_is_busy(strict):
-            excluded.append({"target_name": r.get("target_name"),
+            excluded.append({"target_name": r.get("target_name"), "target_id": r.get("target_id"),
                              "blocked": map_raw_reason("cb_query_busy",
-                                                       summary="CB slot busy after retry — transient, re-plan")})
+                                                       summary="the read of its casus belli did not come back after several tries: ask again")})
             continue
         results = strict.get("results") or []
         # pick the best declarable CB row. A row that carries `declarable` is decided
@@ -6465,88 +7333,47 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
         # steer below can consult it). query_cbs_for_target — a deferred game-thread read;
         # each option carries scope/grants/tradeoffs + the dispatch-marshalling hint.
         # Batched prefetch when served; else one read per target.
-        if cbs_by_tid is not None and tid in cbs_by_tid:
+        if cbs_by_tid is not None and tid in cbs_by_tid and not _cb_read_is_busy(cbs_by_tid.get(tid)):
             _craw = cbs_by_tid.get(tid) or {}
             cb_options, _all_cb = _shape_cb_options(_craw, target_id=tid, purse=_purse,
                                                     prices=await cb_game_prices(gw, character_id, tid, _craw.get("cbs")),
                                                     defender=await defender_facts(gw, tid))
+            await claims_beside(gw, character_id, tid, _craw, _all_cb, _purse, every=True)
+            cb_options = await ask_wars(gw, character_id, tid, _all_cb, (r.get("title_id"), *(x["title_id"] for x in spare.get(tid, []))))
             tstate = _craw.get("target_state") or {}
         else:
-            cb_options, _all_cb, tstate = await _cb_options_for(gw, character_id, tid, purse=_purse)
+            cb_options, _all_cb, tstate = await _cb_options_for(gw, character_id, tid, purse=_purse,
+                                                                    titles_known=(r.get("title_id"), *(x["title_id"] for x in spare.get(tid, []))))
 
         if best is None:
-            # ★ Adjacency steer (directive 1): a county_conquest_cb row that came back
-            # NOT declarable because the target is NON-ADJACENT (county_conquest is an
-            # engine REALM-level, sea-inclusive adjacency rule) is NOT a dead end — a
-            # de_jure_cb (actor is de-jure liege) or claim_cb (pressed claim) for the
-            # SAME target is NOT adjacency-gated. Before excluding, consult the CB
-            # tradeoff list: if a de-jure or claim CB is VALID + dispatch-supported,
-            # SYNTHESIZE `best` from it and fall through to the declare-ready row build
-            # (do NOT bounce off county_conquest). This honestly SURFACES the non-
-            # adjacency cull_reason on the steered row's notes; it does not bypass the
-            # engine adjacency rule (county_conquest stays culled — we pick a different,
-            # un-gated CB the engine itself reports valid).
-            cc_non_adjacent = (
-                r.get("_from_conquest_targets")
-                and not r.get("_adjacent")
-                and str(r.get("_cc_block_reason") or "").startswith("not_adjacent")
-            )
-            alt = None
-            if cc_non_adjacent:
-                # prefer de_jure (folds many counties); else a claim CB.
-                alt = next((o for o in cb_options
-                            if _is_de_jure_cb(o.get("cb"))
-                            and o.get("valid") and o.get("dispatch_supported")), None)
-                if alt is None:
-                    alt = next((o for o in cb_options
-                                if str(o.get("cb") or "").endswith("claim_cb")
-                                and o.get("valid") and o.get("dispatch_supported")), None)
+            # The strict read names none, but the game may have passed one of the options (ask_wars): that one is taken
+            alt = next((o for o in cb_options if _is_de_jure_cb(o.get("cb"))), None) or (cb_options[0] if cb_options else None)
             if alt is not None:
-                # Build a strict-`best`-shaped row from the alternative CB so the rest
-                # of the loop marshals cb_title_id / claimant correctly.
-                best = {
-                    "cb_name": alt.get("cb"),
-                    "cb_title_id": _as_int(alt.get("cb_title_id") or r.get("title_id")),
-                    "outer_status": "pass", "inner_status": "pass",
-                    "declarable": True,
-                    "_steered_from_non_adjacent_county_conquest": True,
-                }
-                warnings.append({
-                    "code": "steered_non_adjacent_to_de_jure_or_claim",
-                    "is_known_limitation": False,
-                    "detail": (f"{r.get('target_name')}: county_conquest_cb culled "
-                               f"({r.get('_cc_block_reason')}) — county_conquest adjacency is a "
-                               "REALM-level, sea-inclusive ENGINE rule; steered to the non-"
-                               f"adjacency-gated {alt.get('cb')} for the same target."),
-                })
+                best = {"cb_name": alt.get("cb"), "cb_title_id": _as_int(alt.get("cb_title_id"))}
             else:
-                # not declarable — surface the per-target cull reason. A genuinely-empty
-                # drained result (no rows) is a real "no usable CB" verdict, distinct from busy.
+                open_ = next((o for o in _all_cb if o.get("blocked_by")), None)
+                if open_ is not None:           # the read passes it, and the game's answer or your own state does not
+                    excluded.append({"target_name": r.get("target_name"), "target_id": r.get("target_id"), "blocked": declare_gate_blocked(open_)})
+                    continue
                 cull = next((cr.get("cull_reason") for cr in results if cr.get("cull_reason")), "")
                 if not cull:
                     cull = str(r.get("_cc_block_reason") or "") if r.get("_from_conquest_targets") else ""
-                if not cull and not results:
-                    cull = "no_valid_targets"
-                excluded.append({"target_name": r.get("target_name"),
-                                 "blocked": map_raw_reason(cull or "target_ineligible",
-                                                           summary=(_truces.blocked_words(cull, (tstate or {}).get("truce"))
-                                                                    or cull or "no declarable CB"))})
+                why = _truces.blocked_words(cull, (tstate or {}).get("truce")) or cull or "it gives no reason"
+                excluded.append({"target_name": r.get("target_name"), "target_id": r.get("target_id"),
+                                 "blocked": map_raw_reason(
+                                     cull or "target_ineligible",
+                                     summary=(f"none of the {len(results)} casus belli read on him passes now; the first: {why}"
+                                              if results else "no casus belli on him was read now"))})
                 continue
-        ally_free = not r.get("target_in_alliance") and not best.get("target_in_alliance")
-        if ally_free_only and not ally_free:
-            excluded.append({"target_name": r.get("target_name"),
-                             "blocked": why_blocked("target_allied", summary="target pulls allies")})
+        if r.get("target_in_alliance") or best.get("target_in_alliance"):
+            his = best.get("target_in_alliance") or not r.get("_from_conquest_targets")
+            excluded.append({"target_name": r.get("target_name"), "target_id": r.get("target_id"),
+                             "blocked": why_blocked("target_allied", summary=(
+                                 ("he is your ally" if his else "the county's holder is your ally")
+                                 + ": this toolkit sends no war on an ally; that limit is "
+                                 "this toolkit's, not the game's"))})
             continue
         dejure_gain = _as_int(r.get("dejure_gain")) or (1 if r.get("_from_conquest_targets") else 0)
-        # Every war this ruler opens now is expected to run across his succession
-        # once he is STRADDLE_AGE (the same rule declare_war's guard applies).
-        straddles = near_succession
-        if exclude_straddling and straddles:
-            excluded.append({"target_name": r.get("target_name"),
-                             "blocked": why_blocked("succession_straddle",
-                                                    summary=f"ruler is {int(actor_age)} (>= {STRADDLE_AGE}): "
-                                                            "the war is expected to cross his succession")})
-            continue
 
         # (cb_options / tstate were fetched up-front, above the best-is-None adjacency
         # steer, so a non-adjacent county_conquest target could be re-pointed at its
@@ -6555,9 +7382,11 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
         # Pick the default declare_args CB: prefer the strict-CB `best` if it is in the
         # valid CB-options (so cb_title_id / claimant marshalling is correct), else the
         # widest-scope valid option. Scope rank: realm > kingdom > duchy > county.
-        _scope_rank = {"realm": 4, "kingdom": 3, "titles": 3, "duchy": 2, "faith_counties": 1, "county": 0}
+        _scope_rank = {"realm": 4, "kingdom": 3, "titles": 3, "duchy": 2, "county": 0}
         best_cb_name = best.get("cb_name") or r.get("cb_type")
-        chosen = next((o for o in cb_options if o["cb"] == best_cb_name), None)
+        # the row's own title first: a ruler can be fought over several claims, each an option of its own
+        chosen = next((o for o in cb_options if o["cb"] == best_cb_name and _as_int(o.get("cb_title_id")) == _as_int(r.get("title_id"))),
+                      None) or next((o for o in cb_options if o["cb"] == best_cb_name), None)
         if chosen is None and cb_options:
             chosen = max(cb_options, key=lambda o: _scope_rank.get(o.get("scope"), -1))
             best_cb_name = chosen["cb"]
@@ -6579,7 +7408,12 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
         own_claim_ok = (r.get("cb_type") == "claim" and r.get("declarable") is True
                         and not r.get("_from_conquest_targets"))
         row_title = r.get("title")
-        if chosen is not None and chosen.get("needs_claimant") and best_cb_name != r.get("cb_type"):
+        _passed = (chosen or {}).get("titles_passed") or []
+        if _passed and cb_title_id not in _passed:         # the game passed this casus belli for another land of his
+            cb_title_id = _passed[0]
+            row_title = next((x.get("title") for x in spare.get(tid, []) if x["title_id"] == cb_title_id), None) or cb_title_id
+        if chosen is not None and chosen.get("needs_claimant") and (best_cb_name != r.get("cb_type") or (
+                _as_int(chosen.get("cb_title_id")) and _as_int(chosen.get("cb_title_id")) != cb_title_id)):
             # The row came from a conquest
             # county (c_venaissin 7448) and the CB the game accepts against its holder
             # is a CLAIM CB, valid on the title the actor holds a PRESSED claim on
@@ -6589,15 +7423,22 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
             # row's; with none, the row is not declarable.
             cb_title_id = _as_int(chosen.get("cb_title_id"))
             if not cb_title_id:
-                excluded.append({"target_name": r.get("target_name"),
-                                 "blocked": map_raw_reason(
-                                     "claim_not_pressed",
-                                     summary=f"{best_cb_name} passes the game's check but no pressed "
-                                             "claim title was read against this target")})
+                excluded.append({"target_name": r.get("target_name"), "target_id": r.get("target_id"),
+                                 "blocked": why_blocked(
+                                     "gate_introspection_unavailable", raw_reason="claim_title_unread",
+                                     summary=f"{best_cb_name}: the title claimed did not read; name it with cb_title_id in "
+                                             "declare_war")})
                 continue
             claimant = _as_int(chosen.get("claimant_id")) or _as_int(character_id) or None
-            claim_pressed = True     # the cbs row is valid only with a pressed claim (claim_cull)
+            claim_pressed = claimant != _as_int(character_id) or claim_word_pressed(_purse, cb_title_id, True)
             row_title = cb_title_id
+        elif chosen is None and is_claim_cb_name(best_cb_name) and r.get("_from_conquest_targets"):
+            excluded.append({"target_name": r.get("target_name"), "target_id": r.get("target_id"),
+                             "blocked": why_blocked(
+                                 "gate_introspection_unavailable", raw_reason="claim_title_unread",
+                                 summary=f"{best_cb_name}: the title claimed did not read; name it with cb_title_id in "
+                                         "declare_war")})
+            continue
         if chosen is not None:
             # Honor the chosen CB's dispatch shape: drop a title_id the CB doesn't take
             # (target_mode 0 subjugation), keep claimant only for claim CBs.
@@ -6605,43 +7446,21 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
                 cb_title_id = 0
             if not chosen.get("needs_claimant"):
                 claimant = None
-        # The property, on every path. A row whose CB needs
-        # a claimant is offered only with a pressed claim; declare_war's gate refuses
-        # anything else claim_not_pressed. With no cbs options read (`chosen` None)
-        # the claim rewrite above never ran, and the row went out with
-        # claim_pressed false.
-        if claimant and claimant != character_id:
-            court = await _claimant_court_blocked(gw, claimant, character_id)
-            if court is not None:
-                excluded.append({"target_name": r.get("target_name"), "blocked": court})
-                continue
-        # The row is offered only when declare_war's own pre-check
-        # (cb_precheck, ONE definition) passed for THIS CB, the one in declare_args.
+        # What the strict read says of THIS casus belli, the one in declare_args (cb_precheck). A war the game passed
+        # (ask_wars) or is asked of below (_declare_check) is not dropped on it, but for a truce or an alliance: the
+        # toolkit sends no war then.
         pc = cb_precheck(strict, best_cb_name)
         # The game's casus-belli check passes a war the ruler cannot pay for
         # (debt, prestige below the cost) or is truced from: not offered, the gate named
-        _gated = next((o for o in _all_cb if o.get("cb") == best_cb_name and o.get("blocked_by")), None)
-        if pc["passed"] is True and _gated is not None:
-            excluded.append({"target_name": r.get("target_name"),
+        # (a row the game passed is not dropped for another title's sake: _all_cb has one for each claim on him)
+        _gated = None if chosen is not None else next((o for o in _all_cb if o.get("cb") == best_cb_name and o.get("blocked_by")), None)
+        if _gated is not None:
+            excluded.append({"target_name": r.get("target_name"), "target_id": r.get("target_id"),
                              "blocked": declare_gate_blocked(_gated)})
             continue
-        if pc["passed"] is not True:
-            excluded.append({"target_name": r.get("target_name"),
-                             "blocked": (map_raw_reason(pc["reason"], summary=(
-                                             f"{best_cb_name}: {pc['reason']} (declare_war's pre-check)"))
-                                         if pc["passed"] is False else
-                                         why_blocked("gate_introspection_unavailable",
-                                                     raw_reason="cb_not_in_precheck",
-                                                     summary=(f"{best_cb_name} is not in the pre-check "
-                                                              "read, so it is not offered")))})
-            continue
-        if row_needs_claimant(chosen, best_cb_name) and not claim_pressed and not (
-                own_claim_ok and claimant in (None, _as_int(character_id))):
-            excluded.append({"target_name": r.get("target_name"),
-                             "blocked": map_raw_reason(
-                                 "claim_not_pressed",
-                                 summary=f"{best_cb_name} needs a pressed claim and none was read "
-                                         "against this target")})
+        if pc["passed"] is False and (chosen is None or toolkit_sends_none(pc["reason"])):
+            excluded.append({"target_name": r.get("target_name"), "target_id": r.get("target_id"),
+                             "blocked": map_raw_reason(pc["reason"], summary=f"{best_cb_name}: {cull_words(pc['reason'])}")})
             continue
 
         # ready_to_declare per (target, cb): a CB is ready when it is in the valid set.
@@ -6649,12 +7468,11 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
         # the pre-check read has no row for it (never read as true)
         precheck_by_cb = {o["cb"]: cb_precheck(strict, o["cb"])["passed"] for o in cb_options}
         precheck = {"passed": True, "as_of": gw.game().get("date"),
-                    "not_checked": list(strict.get("gates_unchecked") or []),
                     "limit": PRECHECK_LIMIT}
 
         # ── truce tag ─────────────────────────────────────────────────
         # Surface whether this target is truced so the agent plans AROUND it instead of
-        # "no targets" stalling. (ally_free_only already excludes alliances; a truce is
+        # "no targets" stalling. (a war on your own ally is excluded above; a truce is
         # carried here both from the enumerator row flag and the strict-CB target_state.)
         in_truce = bool(r.get("target_in_truce") or best.get("target_in_truce")
                         or (tstate.get("in_truce") if isinstance(tstate, dict) else False))
@@ -6694,7 +7512,7 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
             "title": row_title,
             "dejure_gain": dejure_gain,
             **({"is_de_jure": True} if primary_dj else {}),
-            "ally_free": ally_free,
+            "ally_free": None,           # read below, with his strength
             "truce": in_truce,
             **({"truce_until": _truce.get("until")} if in_truce and isinstance(_truce, dict) else {}),
             "affordability": affordability,
@@ -6704,18 +7522,22 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
             # claim on d_normandy, the claim war the king then declared).
             # Item j (a seated game, step 45: cbs read title 501's claim unpressed, plan_war pressed): the claim's
             # own state is the claims read's word, one word for both tools (claim_state_words)
-            "claim_pressed": (claim_word_pressed(_purse, cb_title_id, claim_pressed)
-                              if row_needs_claimant(chosen, best_cb_name) else None),
-            "straddles_succession": straddles,
+            "claim_pressed": (claim_word_pressed(_purse, cb_title_id, claim_pressed) if row_needs_claimant(chosen, best_cb_name)
+                              and not (chosen or {}).get("claim_of_another") else None),
+            **({"claim_of_another": CLAIM_OF_ANOTHER} if (chosen or {}).get("claim_of_another") else {}),
             # The full CB tradeoff list — weigh scope/grants and re-point declare_args.cb
             # at any option here (the marshalling fields tell you what each CB needs).
-            "cb_options": [{k: v for k, v in o.items() if k not in ("checked", "truce")} for o in cb_options],
+            "cb_options": _options_told(cb_options, tid),
             # ready_to_declare: engine-declarable AND not truced.
             # (ready_to_declare_by_cb stays the raw per-CB valid set.)
             "ready_to_declare": declare_ready,
             "precheck": precheck,
             "precheck_by_cb": precheck_by_cb,
             "notes": notes,
+            "_others": [(o, t) for o in cb_options if not row_needs_claimant(o, o["cb"]) or _as_int(o.get("cb_title_id"))
+                        for t in (o.get("titles_passed") or [_as_int(o.get("cb_title_id"))])]
+                       + [(o, x["title_id"]) for x in spare.get(tid, []) for o in cb_options
+                          if (row_needs_claimant(o, o["cb"]) if x.get("cb_type") == "claim" else o["cb"] == x["cb_type"])],
         })
 
         # ── surface de-jure CB rows in the planner ─────
@@ -6736,25 +7558,31 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
                 continue  # already the primary row's chosen CB — don't duplicate
             if not (dj.get("valid") and dj.get("dispatch_supported")):
                 continue
-            if cb_precheck(strict, dj.get("cb"))["passed"] is not True:
-                continue    # offered only when declare_war's pre-check passed for it
             dj_aff = _affordability(dj)
             # de-jure CBs are title-targeted; carry the option's own title when the
             # shaped row provides one, else fall back to the target's row title_id.
-            dj_title_id = _as_int(dj.get("cb_title_id") or r.get("title_id") or best.get("cb_title_id"))
+            # never the title of another casus belli of the row
+            # one fought for a title the read does not name: a title the game passed (ask_wars), the row's own first
+            dj_passed = [_as_int(t) for t in dj.get("titles_passed") or []]
+            dj_own = _as_int(r.get("title_id") if _is_de_jure_cb(r.get("cb_type")) else 0)
+            dj_title_id = _as_int(dj.get("cb_title_id")) or (dj_own if dj_own in dj_passed or not dj_passed else dj_passed[0])
             dj_ready = not in_truce
-            dj_notes = (f"DE-JURE war ({dj.get('scope')}): actor is the de-jure liege of "
-                        f"{r.get('target_name')}'s title — usurp by de-jure right. "
+            dj_notes = (f"DE-JURE war ({dj.get('scope')}): won, it takes from {r.get('target_name')} the land fought for "
+                        "that belongs by right to a title of yours. "
                         "See cb_options for scope.")
+            if dj.get("needs_cb_title_id") and not dj_title_id:
+                dj_notes += " Its title was not read: cbs(target_id) lists the titles this casus belli may name."
+            if len(dj_passed) > 1:
+                dj_notes += f" The game passes it for each of these titles too: {[t for t in dj_passed if t != dj_title_id]}."
             if in_truce:
-                dj_notes += " ⚠ TRUCE active — wait for expiry."
+                dj_notes += " ⚠ TRUCE: " + _truces.fix_words(_truce) + "."
             if dj_aff.get("affordable_now") is False:
                 dj_notes += f" ⚠ {dj_aff['hint']}."
             targets.append({
                 "declare_args": {
                     "target_id": tid,
                     "cb": dj.get("cb"),
-                    "cb_title_id": dj_title_id if dj.get("needs_cb_title_id") else 0,
+                    "cb_title_id": (dj_title_id or None) if dj.get("needs_cb_title_id") else 0,
                     "claimant_id": None,
                 },
                 "target_name": r.get("target_name"),
@@ -6762,23 +7590,23 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
                 # replaced after the window by the counties the target holds under
                 # the CB's title (query_dejure_progress), when that reads
                 "dejure_gain": max(dejure_gain, 2),
-                "ally_free": ally_free,
+                "ally_free": None,
                 "truce": in_truce,
                 "affordability": dj_aff,
                 "claim_pressed": None,       # a de jure row reads no claims
-                "straddles_succession": straddles,
-                "cb_options": [{k: v for k, v in o.items() if k not in ("checked", "truce")} for o in cb_options],
+                "cb_options": _options_told(cb_options, tid),
                 "ready_to_declare": dj_ready,
                 "precheck": precheck,
                 "precheck_by_cb": precheck_by_cb,
                 "is_de_jure": True,
+                "_others": [(dj, t) for t in dj_passed if t != dj_title_id],
                 "notes": dj_notes,
             })
 
     # Strength, from reads: each side's current military strength and the strength
     # its allies add (query_alliances: own_military_strength, total_callable_strength),
-    # read after the CB reads. score = de-jure counties the war adds x the
-    # ratio of your callable strength to the target's (capped at 3).
+    # read after the CB reads. The rows are ordered by the counties a win
+    # gives, then by the target's soldiers with his allies, fewest first.
     mine = await gw.read("query_alliances", {"character_id": character_id})
     mine = mine if isinstance(mine, dict) else {}
     # What the open wars already hold against you; targets are compared with what is left
@@ -6799,14 +7627,21 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
         th = strength_cache[tid]
         my_call = _as_int(mine.get("total_callable_strength") or mine.get("own_military_strength"))
         th_call = _as_int(th.get("total_callable_strength") or th.get("own_military_strength"))
-        ratio = round(my_call / max(1, th_call), 2) if (my_call or th_call) else None
+        th_read = isinstance(th.get("own_military_strength"), (int, float)) and not th.get("error")
+        ratio = round(my_call / max(1, th_call), 2) if th_read and (my_call or th_call) else None
         t["strength"] = {"mine": _as_int(mine.get("own_military_strength")),
                          "mine_with_allies": my_call,
-                         "theirs": _as_int(th.get("own_military_strength")),
-                         "theirs_with_allies": th_call,
+                         "theirs": _as_int(th.get("own_military_strength")) if th_read else "unread",
+                         "theirs_with_allies": th_call if th_read else "unread",
                          "ratio": ratio}
-        if _committed:
-            # The ratio and the score from what is left after your open wars
+        his_allies = allies_of(th, character_id)
+        t["ally_free"] = None if his_allies is None else not his_allies
+        if his_allies:
+            t["his_allies"] = {"count": len(his_allies), "rows": his_allies[:PLAN_WAR_ALLIES]}
+        if not th_read:         # a strength that did not read is not a man without soldiers: no odds, and listed last
+            t["strength"]["why"] = "his strength did not read; ask again before you declare"
+        if _committed and th_read:
+            # The ratio from what is left after your open wars
             ratio = round(max(0, my_call - _committed) / max(1, th_call), 2)
             t["strength"].update(committed=_committed, mine_left=_cs["left"], ratio_left=ratio)
         ids = (await war_county_ids(gw, tid, _as_int((t.get("declare_args") or {}).get("cb_title_id")),
@@ -6823,18 +7658,50 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
                 held = _as_int((prog or {}).get("held")) if isinstance(prog, dict) else 0
                 if held:
                     t["dejure_gain"] = held
-        t["score"] = round((t.get("dejure_gain") or 1) * min(ratio if ratio is not None else 1.0, 3.0), 3)
 
     # Rank declare-ready rows first (truced rows sink but are NOT dropped — the agent
-    # still sees them to plan around the truce), then by score.
-    targets.sort(key=lambda t: (1 if t.get("ready_to_declare") else 0, t["score"]), reverse=True)
-    for i, t in enumerate(targets[:max_results]):
+    # still sees them to plan around the truce), then by the counties a win gives, then by
+    # the target's soldiers with his allies, fewest first; an unread strength comes last.
+    def rank(t: dict) -> tuple:
+        th = (t.get("strength") or {}).get("theirs_with_allies")
+        unread = not isinstance(th, (int, float))
+        return (not t.get("ready_to_declare"), unread, -(t.get("dejure_gain") or 1), 0 if unread else th)
+    targets.sort(key=rank)
+    left_out: dict[str, Any] = {}
+    if ally_free_only:          # said and counted; a target whose allies did not read stays, ally_free null
+        gone = [t for t in targets if t["ally_free"] is False]
+        targets = [t for t in targets if t["ally_free"] is not False]
+        if gone:
+            left_out = {"count": len(gone), "names": list(dict.fromkeys(t.get("target_name") for t in gone))[:8],
+                        "why": "ally_free_only: each of these targets has allies", "listed_with": {"ally_free_only": False}}
+    # A row is called ready only when the game has passed exactly this declaration (declare_check: declare_war's own script
+    # with nothing declared). What the reads above do not evaluate is so asked, not listed beside a "ready".
+    kept: list = []
+    _beyond = 0
+    for i, t in enumerate(targets):
+        if len(kept) >= max_results:
+            _beyond = len(targets) - i
+            break
+        if t.get("ready_to_declare"):
+            why = await _declare_check(gw, character_id, t["declare_args"])
+            t["precheck"] = {k: v for k, v in why.items() if k != "excluded"}
+            if why["excluded"]:
+                why = await another_war_on_him(gw, character_id, t, targets, why)
+            if why["excluded"]:
+                excluded.append({"target_name": t.get("target_name"), "target_id": t.get("target_id"), "blocked": map_raw_reason(
+                    "can_declare_war_false", summary=f"{t['declare_args'].get('cb')}: {why['summary']}")})
+                continue
+            if why["passed"] is not True:
+                t["ready_to_declare"] = False
+                t["notes"] = f"not ready now: {why['summary']}. " + str(t.get("notes") or "")
+        kept.append(t)
+    targets = sorted(kept, key=rank)
+    for t in targets:
+        t.pop("_others", None)
+    for i, t in enumerate(targets):
         t["rank"] = i + 1
-    targets = targets[:max_results]
-    # The defender's likely joiners and the price of losing, on each row kept
+    # The defender's strength with his allies and the price of losing, on each row kept
     _da_cache: dict = {}
-    _inc = (_dg.purse_of(await gw.read("query_character", {"character_id": character_id})) or {}).get(
-        "monthly_income") if targets else None
     for t in targets:
         tid = _as_int((t.get("declare_args") or {}).get("target_id"))
         if tid not in _da_cache:
@@ -6842,16 +7709,19 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
         da = _da_cache[tid]
         v = war_verdict_left(_cs, (t.get("strength") or {}).get("mine"), da)
         if v:
-            t["strength_verdict"] = {"verdict": v, "theirs_likely": da.get("likely_strength"),
+            t["strength_verdict"] = {"verdict": v, "theirs": da.get("his_own"), "theirs_with_all_allies": da.get("with_allies"),
                                      **({"against_left": _cs["left"]} if _committed else {})}
-        t["if_you_lose"] = loss_price((t.get("declare_args") or {}).get("cb"), _inc)
+        t["if_you_lose"] = loss_price((t.get("declare_args") or {}).get("cb"))
         if v and v.startswith("outnumbered"):
             # The cost of losing beside the odds (the chosen option's prestige_if)
             _cb = (t.get("declare_args") or {}).get("cb")
-            _o = next((o for o in t.get("cb_options") or [] if o.get("cb") == _cb), None)
+            _ttl = _as_int((t.get("declare_args") or {}).get("cb_title_id"))
+            _o = next((o for o in t.get("cb_options") or [] if o.get("cb") == _cb and _as_int(o.get("cb_title_id")) in (0, _ttl)), None)
             la = _dg.loss_after((_o or {}).get("prestige_if"), _cb)
             if la is not None:
                 t["if_you_lose"].update(la)
+    war_lists = _oe.wars_told([(t.get("declare_args") or {}).get("cb") for t in targets], _oe.tier_now(character_id), most=3,
+                              traits=_oe.traits_now(character_id))
 
     empty_reason = None
     if not targets:
@@ -6861,88 +7731,32 @@ async def plan_war_impl(gw, character_id: int = 0, goal_scoped: bool = True,
         # real gate; this one simply never got one. `no_valid_targets` is the
         # existing gate for exactly this verdict (target_state, not retryable:
         # pick a different target, do not re-ask about this one).
-        empty_reason = plan_war_empty_reason(excluded, ally_free_only=ally_free_only,
-                                             exclude_straddling=exclude_straddling,
+        empty_reason = plan_war_empty_reason(excluded, left_out=left_out.get("count", 0),
                                              own_realm_counties=own_realm_counties,
-                                             goal_scoped=goal_scoped)
+                                             goal_scoped=goal_scoped, unread=tuple(unread))
     remember_empty_reason(_as_int((actor or {}).get("id")) or _as_int(character_id),
                           empty_reason, gw.game().get("date"),
-                          (goal_scoped, ally_free_only, exclude_straddling, toward))
+                          (goal_scoped, ally_free_only, toward))
 
-    # ── Lifecycle advisory: war-exit + succession + stress pacing ──────
-    # this was "an HONEST recommendation layer" telling the
-    # agent what to do before declaring — abandon stalled wars first, not across
-    # a succession, back off when stress climbs. Honest it was; prescriptive it
-    # also was. The facts are published and the recommendation is not: a stalled
-    # war's available exit lever is a FACT about the game, "ABANDON first" is a
-    # strategy. `exit_levers` names what exists; nothing ranks or urges it.
-    lifecycle_reasons: list = []
-    exit_levers: list = []
-    if has_stalled_war:
-        for sw in [w for w in stance_view.get("wars", []) if w.get("stall_suspect") is True]:
-            exit_levers.append({
-                "war_id": sw.get("war_id"), "name": sw.get("name"),
-                "why": (sw.get("exit_lever") or {}).get("why"),
-                "exit_lever": sw.get("exit_lever"),
-            })
-        lifecycle_reasons.append(
-            why_blocked("not_at_peace",
-                        summary=f"{len(stance_view.get('stalled', []))} attacker war(s) losing; "
-                                "their exit levers are listed in lifecycle.exit_levers"))
-    if near_succession:
-        lifecycle_reasons.append(
-            why_blocked("succession_straddle",
-                        summary=f"ruler is {int(actor_age)} (>= {STRADDLE_AGE}) — a new war "
-                                "would resolve ACROSS the succession trough (the at-peace-single-heir "
-                                "doctrine); do NOT open one now (declare_war still needs confirm_straddle)"))
-    if stress_break_risk:
-        lifecycle_reasons.append(
-            why_blocked("stress_break_risk",
-                        summary=f"stress {int(actor_stress)} >= {STRESS_BREAK_RISK} (mental-break risk) — opening "
-                                "more wars compounds it; relieve stress first"))
-    elif stress_climbing:
-        lifecycle_reasons.append(
-            why_blocked("stress_climbing",
-                        summary=f"stress {int(actor_stress)} climbing (>= {STRESS_CLIMBING}) — pace declarations; "
-                                "one war at a time until it falls"))
-
+    # ── Your ruler and your open wars beside the list ──────
+    # The facts, and no advice on whether to declare.
+    import ruler_health as _rh  # noqa: PLC0415
     lifecycle = {
-        # the recommend/discourage pair told the seat what to
-        # do. The three facts it was derived from are published instead, so the
-        # seat draws its own conclusion from the same inputs.
-        "near_succession": near_succession,
-        "stress_break_risk": stress_break_risk,
-        "has_stalled_war": has_stalled_war,
-        "reasons": lifecycle_reasons,
-        "succession": {
-            "near_trough": near_succession,
-            "age": int(actor_age),
-            "doctrine": "AT-PEACE single-heir successions — never be at war across a succession.",
-        },
-        "stress": {
-            "value": int(actor_stress),
-            "climbing": stress_climbing,
-            "break_risk": stress_break_risk,
-            "soft_cap": STRESS_CLIMBING, "hard_cap": STRESS_BREAK_RISK,
-        },
+        # his age and what the character window says of his health
+        "ruler": {k: v for k, v in _rd.health_view(_chr_sect).items() if k != "health_traits"},
+        # his stress and the game's level of it, as the character window shows them
+        "stress": _rh.stress_reading(_chr_sect.get("stress")),
         "active_wars": stance_view.get("wars", []),
-        "stalled_wars": stance_view.get("stalled", []),
-        "exit_levers": exit_levers,
+        **({"ways_out": stance_view["ways_out"]} if stance_view.get("ways_out") else {}),
     }
 
-    result = {"targets": targets, "excluded": excluded, "empty_reason": empty_reason,
-              "lifecycle": lifecycle}
-    if isinstance(_cs, dict) and _cs.get("wars"):
+    result = {"targets": targets, **({"window_lists": war_lists} if war_lists else {}), "excluded": excluded, "empty_reason": empty_reason,
+              "checked": plan_war_checked(len(pruned_rows), _found, _beyond, own_realm_counties),
+              "lifecycle": lifecycle, **({"left_out_for_allies": left_out} if left_out else {})}
+    if isinstance(_cs, dict) and (_cs.get("wars") or _cs.get("wars_unread")):
         result["committed_strength"] = _cs
         if _cs.get("offensive_open"):
             result["offensive_war_open"] = offensive_open_words(_cs)
-    if declare_discouraged:
-        warnings.append({
-            # the CODE stays a stable identifier for readers; the TEXT no longer
-            # tells the seat what to do, it names the three conditions found.
-            "code": "lifecycle_conditions_present", "is_known_limitation": False,
-            "detail": "lifecycle gate: " + "; ".join(r.get("summary", "") for r in lifecycle_reasons),
-        })
     return envelope("plan_war", result=result, actor=actor, game=gw.game(),
                     warnings=warnings, bridge_health=gw.health)
 
@@ -7073,9 +7887,12 @@ def queued_expected_change(intent: str, bridge_params: dict) -> str:
         sa, sr = _marriage_pair(p)
         if what == MARRIAGE_INTERACTION and sa:
             return (f"{what} to {tgt}: {sr} is listed in inspect(subject='character', character_id={sa})"
-                    f".spouses (or as its betrothed) once {tgt} accepts; an AI answers within days")
-        return (f"{what} to {tgt} takes effect, or its recipient answers (an AI answers "
-                f"within days; inspect the target and the pending list)" if tgt else
+                    f".spouses (or as its betrothed) once {tgt} accepts; the answer comes later")
+        if what == CONVERT_AT_WAR:
+            return (f"your ruler takes {tgt}'s faith and his holy war ends, within days: your faith in observe, and "
+                    "inspect(subject='wars')")
+        return (f"{what} to {tgt} takes effect, or its recipient answers (the answer comes "
+                f"later; inspect the target and the pending list)" if tgt else
                 f"{what} takes effect")
     return f"{intent} takes effect"
 
@@ -7182,7 +7999,8 @@ def refusal_summary(conf: dict) -> str:
     if (conf.get("drain") or {}).get("status") == "crashed":
         return (f"{why}: the drain crashed while running it, so its effect MAY have landed; "
                 "read it before sending again")
-    return why
+    said = (conf.get("raw") or {}).get("detail") if why == "not_a_player_action" else None
+    return said if isinstance(said, str) and said else why
 
 
 #: A refusal's words read off a write's own reply, by the intent id it named, so
@@ -7252,6 +8070,8 @@ def write_blocked(reason: str = "", *, summary: str = "", conf: Optional[dict] =
         summary = refusal_summary(conf)
     elif not summary and isinstance(drain, dict) and drain.get("status") == "crashed":
         summary = refusal_summary({"refused": reason, "drain": drain})
+    if summary in ("", reason) and reason == "not_a_player_action" and isinstance(raw, dict) and isinstance(raw.get("detail"), str):
+        summary = raw["detail"]
     words = drain.get("detail") if isinstance(drain, dict) else None
     if words is None:
         words = reply_refusal_words(raw)
@@ -7518,6 +8338,16 @@ async def _confirm_write(gw, action: str, params: dict, *, readback,
     return out
 
 
+#: How long a pending write may be waited for, and what it means when nothing came of it: no later word of it reaches here
+IF_NOTHING_CHANGES = {
+    "next_pass": ("the game takes it within seconds, paused or running. If inspect(subject='pending') has no word of it and the "
+                  "effect does not show after a day of play, it was not carried out"),
+    "clock_advances": ("it needs game days, and a refusal may never be told: if the effect does not show after a month of play, "
+                       "take it as refused or dropped"),
+    "readback": "read the effect once more; if it does not show after a day of play, it was not carried out",
+}
+
+
 def write_pending(drains_when: str, *, game_date_at_submit, intent_id: str = "",
                   **fields) -> dict:
     """THE pending block for a write. `drains_when`
@@ -7529,7 +8359,8 @@ def write_pending(drains_when: str, *, game_date_at_submit, intent_id: str = "",
     pending must say which wait it is."""
     if drains_when not in DRAINS_WHEN:
         raise ValueError(f"drains_when {drains_when!r} is not one of {DRAINS_WHEN}")
-    out = {**fields, "drains_when": drains_when, "game_date_at_submit": game_date_at_submit}
+    out = {**fields, "drains_when": drains_when, "game_date_at_submit": game_date_at_submit,
+           "if_nothing_changes": IF_NOTHING_CHANGES[drains_when]}
     if intent_id:
         out["intent_id"] = intent_id
     # Minor 13: the token IS intent_id; a poll_token that repeats it (or is
@@ -7546,34 +8377,38 @@ def conf_pending(conf: dict, **fields) -> dict:
                          intent_id=conf.get("intent_id") or "", **fields)
 
 
-#: THE de-jure bar (one statement): the bridge's gate on a KINGDOM/EMPIRE mint
-#: (tier >= MINT_DEJURE_MIN_TIER); a duchy or county is the game's own can_create rule alone.
-#: the gate's share is the game's (GAME_DEJURE_SHARE below); MINT_DEJURE_MIN_FRAC (51%) is left only for a
-#: tier the game's text gives no share for (a hegemony) or a key that names no tier. Mirrors
-#: bridge/include/dejure_bar.h (test_kingdom_dejure_bar checks the mirror and grades the C++ test's rows). The
-#: warning text, the formable_titles rows and the mint pre-check all read these.
+#: THE land a creation needs (one statement). The number the game asks of THIS ruler comes from the bridge
+#: (query_create_title_cost `land`: game_land); the base share below stands only where that did not read, for a
+#: KINGDOM/EMPIRE (tier >= MINT_DEJURE_MIN_TIER), as the bridge's own bar does (bridge/include/dejure_bar.h;
+#: test_kingdom_dejure_bar checks the mirror and grades the C++ test's rows). A duchy is the game's own check alone.
 MINT_DEJURE_MIN_TIER = 4
-MINT_DEJURE_MIN_FRAC = 0.51
+#: What a reply gives as `need` for a title whose rank its key does not name
+DEJURE_NEED_UNKNOWN = "unknown: a player reads it in the title's window, and it is not read here"
 #: (a pre-flight run 867: e_france read "need 60 of 117, met" beside the game's own "You only have 89 of 94
-#: required Counties"): the game's own share by tier, from its files (1.18.3.1,
-#: localization/english/game_concepts_l_english.yml): game_concept_duchy_desc and game_concept_kingdom_desc "controls
-#: at least half of its counties", game_concept_empire_desc "controls more than 80% of the counties within" (live:
-#: 94 of 117 = floor(0.8 x 117) + 1). (strict, numerator, denominator); no text for a hegemony, so none here.
-#: The bridge's gate applies these rows (dejure_bar.h; built and ctest-run, not proven live).
+#: required Counties"): the game's own share by tier, from its files (
+#: common/script_values/00_title_tiers_values.txt create_title_counties_percentage): 0.5 for a duchy or a kingdom, 0.8 for
+#: an empire or a hegemony (live: 94 of 117 = floor(0.8 x 117) + 1). (strict, numerator, denominator).
 #: (inspect title k_ireland read "need 7 of 14" beside the game's own "You only have 6 of 8 required
 #: Counties"): the localisation's "at least half" is not the check. The game's own lines in the recorded runs: d_meath 2
 #: counties -> 2 required, d_ulster 3 -> 2, d_don_valley 4 -> 3, d_moldova 6 -> 4, k_ireland 14 -> 8, e_france 117 -> 94:
-#: more than half (floor(total / 2) + 1) for a duchy and a kingdom. Mirrored by bridge/include/dejure_bar.h.
-GAME_DEJURE_SHARE = {3: (True, 1, 2), 4: (True, 1, 2), 5: (True, 4, 5)}
-MINT_DEJURE_RULE = ("counties of its de jure land in your realm (yours and your vassals'): a duchy or kingdom more "
-                    "than half, an empire more than 80% (the game's rule)")
+#: more than half (floor(total / 2) + 1) for a duchy and a kingdom. That is the base: the same script value takes 15, 20
+#: or 25 points off a duchy's or a kingdom's and 5, 10 or 15 off an empire's at the legitimacy levels that carry a
+#: *reduced_title_creation_cost flag (00_legitimacy.txt); nothing else moves it. Mirrored by bridge/include/dejure_bar.h.
+GAME_DEJURE_SHARE = {3: (True, 1, 2), 4: (True, 1, 2), 5: (True, 4, 5), 6: (True, 4, 5)}
+MINT_DEJURE_BASE = ("counties of its de jure land in your realm (yours and your vassals'): a duchy or kingdom more "
+                    "than half, an empire more than 80%")
+MINT_DEJURE_RULE = MINT_DEJURE_BASE + ("; a ruler of high legitimacy needs 15, 20 or 25 points less, for an empire 5, 10 "
+                                       "or 15. A title's `need` is what the game asks of yours now")
+#: What a row says where the game's number did not read: the share above is held to, and it may be too much
+LAND_BASE_ONLY = ("the share before legitimacy: the game may ask your ruler for less, which did not read here, and this "
+                  "toolkit sends no kingdom or empire under it")
 #: A landed title's tier from its key's prefix: CK3's own naming convention, the
 #: fallback the bridge uses too (query_handlers.cpp do_query_title_hierarchy).
-_TIER_BY_KEY_PREFIX = {"b": 1, "c": 2, "d": 3, "k": 4, "e": 5}
+_TIER_BY_KEY_PREFIX = {"b": 1, "c": 2, "d": 3, "k": 4, "e": 5, "h": 6}
 
 
 def title_tier_of_key(key) -> Optional[int]:
-    """The tier a title key names (b_/c_/d_/k_/e_), or None when it names none."""
+    """The tier a title key names (b_/c_/d_/k_/e_/h_), or None when it names none."""
     k = str(key or "")
     return _TIER_BY_KEY_PREFIX.get(k[0]) if len(k) > 2 and k[1] == "_" else None
 
@@ -7588,16 +8423,40 @@ def game_dejure_need(total: int, tier: Optional[int]) -> Optional[int]:
     return total * num // den + 1 if strict else -(-total * num // den)
 
 
-def dejure_need(total: int, tier: Optional[int] = None) -> int:
+def dejure_need(total: int, tier: Optional[int] = None) -> Optional[int]:
     """Counties a creation needs of `total`: the game's share for the tier (GAME_DEJURE_SHARE), which the bridge's
-    gate applies too; for a tier with no game share from a kingdom up, or a tier not given, the
-    bridge's 51% bar (held * 100 >= total * 51, dejure_bar.h)."""
+    gate applies too; None (unknown) for a tier with no game share from a kingdom up, or a tier not given."""
     if not total:
         return 0
     game = game_dejure_need(total, tier)
     if game is not None:
         return game
-    return -(-total * round(MINT_DEJURE_MIN_FRAC * 100) // 100) if tier is None or tier >= MINT_DEJURE_MIN_TIER else 0
+    return None if tier is None or tier >= MINT_DEJURE_MIN_TIER else 0
+
+
+def game_land(chk) -> Optional[dict]:
+    """{need, percent, base_percent, held, total, tributaries} of a query_create_title_cost reply: what the game asks of this
+    ruler for this title (his legitimacy is in it). None when the bridge did not tell it, or an older one sent no `land`."""
+    land = chk.get("land") if isinstance(chk, dict) and chk.get("success") is True else None
+    if not isinstance(land, dict) or land.get("known") is not True:
+        return None
+    need, total = land.get("need"), land.get("total")
+    if not all(isinstance(x, int) and not isinstance(x, bool) for x in (need, total)) or need <= 0 or total <= 0:
+        return None
+    return {"need": need, "total": total, "held": _as_int(land.get("held")), "percent": round(_f(land.get("percent")), 2),
+            "base_percent": round(_f(land.get("base_percent")), 2), "tributaries": land.get("tributaries_count") is True}
+
+
+def land_basis(land: Optional[dict]) -> Optional[str]:
+    """How the `need` of a title came about, in words; None when it is the plain base share."""
+    if land is None:
+        return LAND_BASE_ONLY
+    out = []
+    if land["percent"] < land["base_percent"]:
+        out.append(f"more than {land['percent']:g}% for your ruler, {land['base_percent']:g}% before his legitimacy")
+    if land["tributaries"]:
+        out.append("the game counts your tributaries' counties too, which `have` leaves out")
+    return "; ".join(out) or None
 
 
 def mint_dejure_shortfall(tkey, held: int, total: int) -> Optional[dict]:
@@ -7608,7 +8467,7 @@ def mint_dejure_shortfall(tkey, held: int, total: int) -> Optional[dict]:
     if tier is None or tier < MINT_DEJURE_MIN_TIER or total <= 0:
         return None
     need = dejure_need(total, tier)
-    return {"held": held, "need": need, "total": total} if held < need else None
+    return {"held": held, "need": need, "total": total} if need is not None and held < need else None
 
 
 def _parse_dejure_counts(reason: str, tkey=None) -> Optional[dict]:
@@ -7619,7 +8478,8 @@ def _parse_dejure_counts(reason: str, tkey=None) -> Optional[dict]:
     if not m:
         return None
     held, total = int(m.group(1)), int(m.group(2))
-    return {"held": held, "need": dejure_need(total, title_tier_of_key(tkey)), "total": total}
+    need = dejure_need(total, title_tier_of_key(tkey))
+    return {"held": held, "need": need if need is not None else DEJURE_NEED_UNKNOWN, "total": total}
 
 
 # --------------------------------------------------------------------------- declare_war
@@ -7652,39 +8512,37 @@ def war_targets_title(war_row, title_id: int) -> bool:
 
 
 #: The conditions of the game's can_declare_war this server reads none of, named
-#: on a refusal the game gives without a word (the casus-belli read's own gates_unchecked
-#: plus what the bridge's war-validity read marks unchecked).
+#: on a refusal the game gives without a word. A casus belli's own conditions are not among them: the
+#: game's check behind the casus-belli read asks each one's allowed_against_character and valid_to_start.
 #: A casus belli's valid_to_start in the game's words, named on a refusal the
 #: game gives without a word (common/casus_belli_types/00_conquest.txt).
 CB_START_RULES = {
-    "ducal_conquest_cb": ("valid_to_start: the target title must be a county, and you must hold a "
-                          "county in an uncreated duchy whose de-jure lands include it"),
+    "ducal_conquest_cb": ("one of its start conditions: the target title is a de jure duchy that is not created, and "
+                          "your realm holds a county in it"),
 }
 
-DECLARE_NOT_CHECKED = ("valid_to_start", "per_cb_allowed_against_character", "sworn_peace",
-                       "hook", "the casus belli's own cost multipliers")
+DECLARE_NOT_CHECKED = ("a sworn peace", "a hook", "the casus belli's own cost multipliers")
 #: The declaration's refusal while the ruler is in an activity (00_war.txt
-#: declare_war_interaction is_valid: `exists = involved_activity`)
+#: declare_war_interaction is_valid: `is_in_activity = no`)
 IN_ACTIVITY_RULE = ("the game refuses a declaration while your ruler is in an activity "
-                    "(declare_war_interaction: involved_activity); when it ends is not read; "
-                    # The way out, and what it does not block
-                    "a guest can leave it (do host_activity activity=leave, built, not proven live); the game's AI "
-                    "accepts invitations for him and no ai_veto kind stops that")
+                    "(or holds court, or is before his liege or head of faith); when it ends is not read; "
+                    "the game's AI accepts invitations for him")
 
 #: The conditions the declare template's refused branch asks the game
 #: (bridge/include/script_templates.h kDeclareWhy: declare_war_interaction's is_valid in
 #: common/character_interactions/00_war.txt), each mark -> (gate, the game's condition).
 DECLARE_WHY: dict = {
-    "RAISED_ARMIES": ("armies_raised", "your armies are raised (has_raised_armies)"),
-    "IN_DEBT": ("insufficient_gold", "you are in debt (is_in_debt)"),
-    "IN_ACTIVITY": ("cb_invalid_for_target", "you are in an activity (involved_activity)"),
+    "RAISED_ARMIES": ("armies_raised", "your armies are raised"),
+    "IN_DEBT": ("insufficient_gold", "you are in debt"),
+    "IN_ACTIVITY": ("cb_invalid_for_target", "you are in an activity (holding court and going before your liege or head of faith count too)"),
     "IMPRISONED": ("cb_invalid_for_target", "you are imprisoned"),
+    "CONQUEROR_PRICE": ("not_a_player_action", ai_terms.CONQUEROR_NOTE),
     "INCAPABLE": ("cb_invalid_for_target", "you are incapable"),
-    "SWORN_PEACE": ("cb_invalid_for_target", "you swore peace (sworn_peace flag)"),
+    "SWORN_PEACE": ("cb_invalid_for_target", "you swore peace"),
     "AT_WAR_WITH": ("cb_invalid_for_target", "you are already at war with the defender"),
     "ALLIED_IN_WAR": ("target_allied", "you and the defender are allies in a war"),
     "TRUCE": ("target_truced", "a truce with the defender (refuses only for some cultures)"),
-    "HIERARCHY": ("cb_invalid_for_target", "the realm hierarchy forbids attacking him (can_attack_in_hierarchy)"),
+    "HIERARCHY": ("cb_invalid_for_target", "the realm hierarchy forbids attacking him"),
     "NO_DISPLAY_CB": ("cb_invalid_for_target", "no casus belli on him the game would display"),
     "PRESTIGE_BELOW_0": ("insufficient_prestige", "your prestige is below 0: no prestige price can be paid"),
     # The rest of the interaction's script conditions
@@ -7696,30 +8554,43 @@ DECLARE_WHY: dict = {
     "TARGET_TRIBUTARY": ("cb_invalid_for_target", "he is your tributary (or your tributary's)"),
     "TARGET_STRONG_HOOK": ("cb_invalid_for_target", "he holds a strong hook on you"),
     "TARGET_YOUR_PRISONER": ("cb_invalid_for_target", "he is your prisoner"),
-    "TARGET_NOT_PLAYABLE": ("cb_invalid_for_target", "he is not a ruler the game lets you attack (is_playable_character)"),
+    "TARGET_NOT_PLAYABLE": ("cb_invalid_for_target", "he is not a ruler the game lets you attack"),
+    "LIEGE_HOOK": ("cb_invalid_for_target", "your liege's law asks a hook on him for this war, and declaring would spend it: this "
+                                            "toolkit cannot spend one, so it does not declare"),
+    "PROTECTED_CITY": ("cb_invalid_for_target", "he holds a free or chartered city your liege's law protects: a war on him costs a "
+                                                "strong hook on your liege, which this toolkit cannot spend, so it does not declare"),
+    "ASSEMBLY_APPROVAL": ("cb_invalid_for_target", "your republic's law asks the assembly's approval of a war first, and you do not have it"),
+    "PARTY_REPOSE": ("cb_invalid_for_target", "Guelphs and Ghibellines are at peace now: neither side may attack the other"),
+    "HRE_THEOCRACY": ("cb_invalid_for_target", "the Guelphs won: the Holy Roman Emperor may not attack his theocratic vassals"),
+    "HRE_NORTH_ITALY": ("cb_invalid_for_target", "the Guelphs won: the Holy Roman Emperor may not attack rulers of northern Italy"),
 }
 #: The casus belli's own part, probed by the game (script_templates.h kDeclareWar's probes,
 #: not kDeclareWhy: the interaction's conditions stay one list with DECLARE_WHY)
-CB_PROBE_WHY = {"NO_CB_ON": ("cb_invalid_for_target", "the game gives you no such casus belli on him now (has_cb_on)"),
+CB_PROBE_WHY = {"NOT_BORDERING": ("cb_invalid_for_target", "his realm does not border yours: this casus belli asks that of a "
+                                                          "player"),
+                "LANDLESS_CLAIM": ("not_a_player_action", "a landless adventurer's claim war costs a player ten times what "
+                                                          "the game would charge your ruler, so it is closed"),
+                "GODKING_PRICE": ("not_a_player_action", "in the godking story the game charges a ruler its AI runs another "
+                                                         "price for this war than a player, so it is closed"),
+                "NO_CB_ON": ("cb_invalid_for_target", "the game gives you no such casus belli on him now"),
+                "CLAIMANT_NOT_FOUND": ("cb_invalid_for_target", "the claimant is no longer a courtier of yours who claims this title"),
                 # (1080.07): the casus belli's own price, read by the game in the refused branch
                 "PRESTIGE_BELOW_COST": ("insufficient_prestige", "your prestige is below this casus belli's price"),
                 "PIETY_BELOW_COST": ("insufficient_piety", "your piety is below this casus belli's price")}
+PLAYER_TERM_WORDS = ("NOT_BORDERING", "LANDLESS_CLAIM", "GODKING_PRICE")
 #: The casus belli part's words when the game read the price in the refused branch and you hold it
-CB_PART_CB_PRICE_HELD = ("can_declare_war refuses with the casus belli alone though has_cb_on holds and you hold "
-                         "its price (read by the game in the same script): the engine's own rule for this pair, "
-                         "which no read names")
+CB_PART_CB_PRICE_HELD = ("the game refuses this casus belli on him with no title or claimant named too, though you have it "
+                         "on him and hold its price; why is not read")
 
 #: What the game's
 #: probes of the casus belli's part narrow a refusal to (script_templates.h kDeclareWar: PROBED always,
 #: WHY_NO_CB_ON when has_cb_on says no, PROBE_BARE_OK / PROBE_TITLE_OK when can_declare_war passes without
 #: the claimant and title / without the claimant)
-CB_PART_NO_CB_ON = "the game gives you no such casus belli on him now (has_cb_on)"
-CB_PART_CLAIMANT = ("can_declare_war passes with the casus belli and the title, not with the claimant: the "
-                    "claimant's part refuses (claim_cb is_allowed_claim_title on him)")
-CB_PART_TITLE = ("can_declare_war passes with the casus belli alone, not with this title: the title's part "
-                 "refuses (is_allowed_claim_title: who holds it, the claim on it)")
-CB_PART_CB = ("can_declare_war refuses with the casus belli alone though has_cb_on holds: its cost against "
-              "your prestige or piety, or the engine's own rule for this pair, which no read names")
+CB_PART_NO_CB_ON = "the game gives you no such casus belli on him now"
+CB_PART_CLAIMANT = ("the game allows the casus belli and the title, not with this claimant")
+CB_PART_TITLE = "the game allows the casus belli, not with this title"
+CB_PART_CB = ("the game refuses this casus belli on him with no title or claimant named too, though you have it on "
+              "him; why is not read (its cost in prestige or piety can be it)")
 #: can_declare_war is the declare_war interaction's own send check
 #: (CCanDeclareWarOnTrigger 0x5409bf0 builds it and calls InteractionTrySend). What it checks beyond the
 #: script conditions the refused branch asks: nothing the toolkit reads names these
@@ -7745,12 +8616,13 @@ def cb_part(marks: Any) -> Optional[str]:
     if "PROBE_BARE_OK" in m:
         return CB_PART_TITLE
     return CB_PART_CB
-DECLARE_WHY_ASKED = ("the game was asked, in the refused declaration's own script, each condition of "
-                     "declare_war_interaction's validity: raised armies, debt, an activity, prison, "
+DECLARE_WHY_ASKED = ("the game was asked of: raised armies, debt, an activity, prison, "
                      "incapable, sworn peace, already at war, allied in a war, a truce, the realm "
                      "hierarchy, a casus belli to display, prestige below 0; and an ally your "
                      "culture cannot attack, a subjugation offer, your liege's war, a confederation, and on "
-                     "his side: a herder, your tributary, a strong hook on you, your prisoner, not playable")
+                     "his side: a herder, your tributary, a strong hook on you, your prisoner, not playable, a protected city; and a "
+                     "republic's approval, the peace of Guelphs and Ghibellines. The war's window has "
+                     "more conditions than these")
 
 
 def declare_game_says(marks: Any) -> Optional[dict]:
@@ -7765,15 +8637,15 @@ def declare_game_says(marks: Any) -> Optional[dict]:
               for w in words if w in _why]
     out = {"failed": failed, "asked": DECLARE_WHY_ASKED,
            **({} if failed else {"none_failed": (
-               "none of those conditions failed: the game's refusal is in the casus belli's own "
-               "part of can_declare_war (its cost against your prestige or piety, valid_to_start, "
-               "the per-casus-belli rules), which the game does not name"),
+               "none of those conditions failed; which one refused is not read"),
                # A template that asked the whole list leaves only the engine's part
                **({"remaining": ENGINE_RULES} if isinstance(marks, list) and "PROBED" in marks else {})})}
     cp = cb_part(marks)
     # The price the game read in the refused branch (declare template, kCbPrices)
     price = {k: v for k, v in (("prestige", decode_price(marks, "COSTP")), ("piety", decode_price(marks, "COSTQ")))
              if v is not None}
+    if isinstance(marks, list) and "COST_UNKNOWN" in marks:
+        out["price"] = {"unread": _dg.PRICE_UNKNOWN}
     if price:
         out["price"] = dict(price, source=CB_GAME_PRICE_SOURCE)
         if cp == CB_PART_CB and not any(f["gate"] in ("insufficient_prestige", "insufficient_piety")
@@ -7787,7 +8659,7 @@ def declare_game_says(marks: Any) -> Optional[dict]:
 
 async def declare_war_impl(gw, character_id: int = 0, declare_args: dict = None,
                            target_id: int = 0, cb: str = "", cb_title_id: Any = 0,
-                           claimant_id: int = 0, confirm_straddle: bool = False) -> dict[str, Any]:
+                           claimant_id: int = 0) -> dict[str, Any]:
     """declare_war: a cb_title_id given as a title key becomes its id
     first, and the reply names it under result.titles_named."""
     import title_refs as _trefs
@@ -7832,7 +8704,7 @@ async def declare_war_impl(gw, character_id: int = 0, declare_args: dict = None,
     _cs = await committed_strength(gw, _me) if _me else None
     env = await _declare_war_impl(gw, character_id=character_id, declare_args=declare_args,
                                   target_id=target_id, cb=cb, cb_title_id=cb_title_id or 0,
-                                  claimant_id=claimant_id, confirm_straddle=confirm_straddle)
+                                  claimant_id=claimant_id)
     if note is not None and isinstance(env, dict):
         env["warnings"] = list(env.get("warnings") or []) + [note]
     if isinstance(env, dict) and isinstance(_cs, dict) and _cs.get("wars"):
@@ -7844,9 +8716,19 @@ async def declare_war_impl(gw, character_id: int = 0, declare_args: dict = None,
     return _trefs.attach(env, echo)
 
 
+#: do_script_action's refusals for a claimant it cannot put in the game's words: the game may allow such a war
+CLAIMANT_NOT_NAMED = {
+    "claimant_not_script_addressable": ("claimant_id holds no title the game's script can name him by and is not a courtier of yours "
+                                        "who claims this title, so the game was not asked of him. Nothing was sent"),
+    "claimant_not_told_apart": ("another courtier of yours of the claimant's sex and about his age claims the same title, and this toolkit "
+                                "tells courtiers apart by nothing else: it cannot declare for him, though the game may allow it. "
+                                "Nothing was sent"),
+}
+
+
 async def _declare_war_impl(gw, character_id: int = 0, declare_args: dict = None,
                             target_id: int = 0, cb: str = "", cb_title_id: int = 0,
-                            claimant_id: int = 0, confirm_straddle: bool = False) -> dict[str, Any]:
+                            claimant_id: int = 0) -> dict[str, Any]:
     actor, err = await _resolve_actor(gw, character_id, "declare_war")
     if err:
         return err
@@ -7874,9 +8756,15 @@ async def _declare_war_impl(gw, character_id: int = 0, declare_args: dict = None
                         blocked=why_blocked("missing_required_argument", summary="target_id and cb (or declare_args) are required"),
                         bridge_health=gw.health)
 
-    # Crash-vector guardrail (inv_bridge-map §5): cap simultaneous wars.
+    if ai_terms.closed_cb(cb_name):
+        return envelope("declare_war", ok=False, verdict="rejected", actor=actor, game=gw.game(),
+                        blocked=why_blocked("not_a_player_action", raw_reason="cb_terms_for_ai",
+                                            summary=ai_terms.closed_cb(cb_name)),
+                        bridge_health=gw.health)
+
+    # Crash-vector guardrail: cap simultaneous wars.
     wars0 = await gw.read("get_active_wars", {"character_id": character_id})
-    # Witness m7: the war cap and the already-at-war check both stand on this
+    # The war cap and the already-at-war check both stand on this
     # read. When it fails, neither can be made, and a war declared then counts
     # every war as new in the readback: REFUSE, typed, never skip (it does not
     # read the failure as "no wars").
@@ -7888,7 +8776,8 @@ async def _declare_war_impl(gw, character_id: int = 0, declare_args: dict = None
     active = len(pre_wars)
     if active >= 20:
         return envelope("declare_war", ok=False, actor=actor, game=gw.game(),
-                        blocked=why_blocked("war_cap_reached", summary=f"refusing: {active} simultaneous wars (heap-corruption crash vector)"),
+                        blocked=why_blocked("war_cap_reached", summary=(f"{active} wars at once: this toolkit sends no new one from 20 on, a limit of "
+                                                                       "the toolkit, not of the game")),
                         bridge_health=gw.health)
 
     cb_lower = str(cb_name).lower()
@@ -7965,35 +8854,42 @@ async def _declare_war_impl(gw, character_id: int = 0, declare_args: dict = None
                                  "tool": "cbs", "args": {"target_id": tid, "character_id": character_id},
                                  "or": {"tool": "plan_war", "args": {"character_id": character_id}}}),
                         bridge_health=gw.health)
-    if pc["passed"] is False:
+    # Its truce and alliance culls are the toolkit's own bar. Anything else it says is put to the game, which is asked of
+    # exactly this war as it is sent
+    if pc["passed"] is False and toolkit_sends_none(pc["reason"]):
         cull = pc["reason"]
         _tm = await _truces.truce_map(gw, character_id) if cull in _truces.TRUCE_CULLS else None
-        blk = write_blocked(cull, summary=_truces.blocked_words(cull, (_tm or {}).get(_as_int(tid))) or cull)
+        blk = write_blocked(cull, summary=_truces.blocked_words(cull, (_tm or {}).get(_as_int(tid))) or cull_words(cull))
         if (_tm or {}).get(_as_int(tid)):
             blk["truce"] = _tm[_as_int(tid)]
-        if blk.get("gate") == "cb_invalid_for_target":
-            # The doors that list what CAN be declared
-            blk["fix"] = {"tool": "cbs", "args": {"target_id": tid, "character_id": character_id},
-                          "or": {"tool": "plan_war", "args": {"character_id": character_id}}}
         return envelope("declare_war", ok=False, verdict="rejected", actor=actor, game=gw.game(),
                         blocked=blk, bridge_health=gw.health)
 
     # What the game's casus-belli read does not ask and its can_declare_war
     # refuses without a word (live 1069.04.22, 1069.07.04: in debt; 1075.07.04: prestige
     # below the claim war's cost), checked by the one read cbs and plan_war use.
-    _gate_opts = (await declarable_now(gw, character_id, [tid])).get(tid)
+    _gate_opts = (await declarable_now(gw, character_id, [tid], ask=False)).get(tid)
+    # (another's claim is priced and barred by its own reading, which the game's own check makes as it is sent)
+    if clm and clm != character_id and is_claim_cb_name(cb_name):
+        _gate_opts = [o for o in _gate_opts or [] if o.get("cb") != cb_name or _as_int(o.get("claimant_id")) == clm] or None
     _gate_opt = next((o for o in _gate_opts or [] if o.get("cb") == cb_name
                       and (not cbt or _as_int(o.get("cb_title_id")) in (0, cbt))), None)
     if _gate_opt is None and _gate_opts:
-        # The cbs read names ONE claim title per
-        # defender (resolve_pressed_claim_title), so a second claim in his realm has no option
-        # of its own; the same casus belli's purse and truce readings stand for it (the price
-        # by the title's tier is the other title's, said in `checked_on`)
-        _same = next((o for o in _gate_opts if o.get("cb") == cb_name and o.get("valid")), None)
+        # The cbs read names ONE claim title per defender (resolve_pressed_claim_title), so a second claim in his realm has no
+        # option of its own; it is read as one: the game's price for this title, with the purse and the truce
+        _same = next((o for o in _gate_opts if o.get("cb") == cb_name and o.get("valid")), None) if cbt else None
         if _same is not None:
-            _gate_opt = dict(_same, checked_on={"cb_title_id": _same.get("cb_title_id"),
-                                                "note": "the option the read lists for this casus belli "
-                                                        "against this defender; its title's price"})
+            _own = await ruler_purse(gw, character_id)
+            _gate_opt = await title_option(gw, character_id, _gate_opts, {
+                "cb": cb_name, "target_id": tid, "cb_title_id": cbt,
+                "claimant_id": (clm or character_id) if is_claim_cb_name(cb_name) else None}, _own)
+            # what bars the war on the other title bars this one too, but for its price: that is the other's alone, and only
+            # a purse below 0 can pay none
+            _has = {x.get("condition") for x in _gate_opt.get("blocked_by") or []}
+            _too = [x for x in _same.get("blocked_by") or [] if x.get("condition") not in _has and (
+                x.get("condition") not in ("prestige", "piety") or float((_own or {}).get(x["condition"]) or 0) < 0)]
+            if _too:
+                _gate_opt["blocked_by"] = (_gate_opt.get("blocked_by") or []) + _too
     _title_opt = _gate_opt or next((o for o in _gate_opts or [] if o.get("cb") == cb_name), None)
     if not cbt and not is_mode0 and _title_opt is not None and _title_opt.get("needs_cb_title_id"):
         # (1074.05.09: ducal_conquest_cb sent with cb_title_id 0, refused by the game and
@@ -8003,14 +8899,13 @@ async def _declare_war_impl(gw, character_id: int = 0, declare_args: dict = None
                               if _as_int(_title_opt.get("cb_title_id")) else "unknown"),
                    "why": "the claim the war presses: its title is the cbs row's cb_title_id"}
         else:
-            _tr = await title_rows(gw, character_id, tid, cb_name)
+            _tr = await title_rows(gw, character_id, tid, cb_name, _title_opt.get("offered"))
         _ts = _tr.get("titles")
         _names = [t.get("title") or t.get("cb_title_id") for t in _ts] if isinstance(_ts, list) else []
         _blk = why_blocked(
             "missing_required_argument", raw_reason="cb_title_required",
             summary=(f"{cb_name}: {CB_TITLE_REQUIRED}; nothing was sent. "
-                     + (f"Eligible now: {', '.join(str(n) for n in _names)}" if _names else
-                        "No title is eligible now" + (f" ({_tr.get('why')})" if _tr.get("why") else ""))),
+                     + (f"Titles read for it: {', '.join(str(n) for n in _names)}" if _names else no_title_words(_tr))),
             measured={"title_rule": _tr.get("rule") or _tr.get("why"), "titles": _ts})
         if _names:
             _blk["fix"] = {"tool": "declare_war", "args": {"declare_args": {
@@ -8042,32 +8937,19 @@ async def _declare_war_impl(gw, character_id: int = 0, declare_args: dict = None
                             summary=(f"your ruler is in an activity ({_act.get('type')}"
                                      + (", hosting it" if _act.get("you_host") else "") + "): " + IN_ACTIVITY_RULE),
                             measured={"in_activity": _act, "checked_before_sending": _checked},
-                            # A guest leaves (do host_activity activity=leave); a host waits for its end
-                            fix=(_act_mod.LEAVE_CALL if not _act.get("you_host") else
-                                 {"tool": "do", "args": {"action_class": "activities"}})),
+                            fix={"tool": "do", "args": {"action_class": "activities"}}),
                         bridge_health=gw.health)
 
-    # confirm_straddle hard guard.
-    if not confirm_straddle:
-        sp = await gw.read("query_succession", {"character_id": character_id})
-        chr_ = await gw.read("query_character", {"character_id": character_id})
-        age = _f(_char_section(chr_).get("age"))
-        if age >= STRADDLE_AGE:
-            return envelope("declare_war", ok=False, verdict="rejected", actor=actor, game=gw.game(),
-                            blocked=why_blocked("succession_straddle",
-                                                summary="ruler near death; war may resolve across the succession — pass confirm_straddle=true to proceed"),
-                            bridge_health=gw.health)
-
     # great_holy_war is religious-head-lifecycle-only — the WCC resolves the name but a
-    # hand-declared GHW is not the engine's real path (inv_gamecb.md §7). Reject up front
+    # hand-declared GHW is not the engine's real path (a script starts it). Reject up front
     # rather than dispatch a war that won't stick.
     if "great_holy_war" in cb_lower:
         return envelope("declare_war", ok=False, verdict="rejected", actor=actor, game=gw.game(),
                         blocked=why_blocked("custom_scope_bridge_cannot_fire",
-                                            summary="great_holy_war uses the religious-head CGreatHolyWar lifecycle, not a declarable CB — unsupported via steered WCC"),
+                                            summary="this toolkit declares no great holy war"),
                         bridge_health=gw.health)
 
-    # Per-CB marshalling (inv_gamecb.md call table). Mode-0 CBs (is_mode0, above)
+    # Per-CB marshalling (what each takes). Mode-0 CBs (is_mode0, above)
     # take NO cb_title_id and NO claimant. claim_cb takes claimant_id
     # (default = self-press to the actor). Title-targeted conquest/de_jure/holy_war CBs
     # take cb_title_id but NO claimant. We detect mode-0/claim by CB-name family so the
@@ -8088,19 +8970,6 @@ async def _declare_war_impl(gw, character_id: int = 0, declare_args: dict = None
     else:
         clm = 0          # title-targeted conquest/de_jure/holy_war: no claimant
 
-    # Dispatch via the steered path (resolve_act → call_war_create_core), confirmed by
-    # readback (confirm_write). call_war_create_core runs on the game thread and
-    # queues the war intent, which the drain runs on the session thread's NEXT pass,
-    # paused or running: its reply says "no_poll_on_game_thread" (no wait happened;
-    # drains_when "next_pass") and names the intent. Stage 1 reads that intent's verdict back and then the war list:
-    # the war is listed once the intent ran. The readback scans get_active_wars for
-    # an attacker-war vs target_id under cb, else a NEW one vs target_id, else any
-    # new attacker-war since the pre-dispatch snapshot.
-    act_params = {"type": "war", "method": "steered", "actor_id": character_id,
-                  "target_id": tid, "casus_belli": cb_name, "cb_title_id": cbt,
-                  "claimant_id": clm}
-    bridge_action, bridge_params = _tools.resolve_act(act_params)
-
     async def _scan_for_landed_war(_raw) -> Optional[dict]:
         wars_now = await _read_dict(gw, "get_active_wars", {"character_id": character_id})
         wn = (wars_now or {}).get("wars", []) if isinstance(wars_now, dict) else []
@@ -8110,10 +8979,7 @@ async def _declare_war_impl(gw, character_id: int = 0, declare_args: dict = None
         for w in wn:                                          # a NEW attacker-war vs target
             # (new only: a pre-existing war vs this target under another CB is
             # not the one this call declared)
-            if _is_my_attacker_war_vs(w, against=tid) and _as_int(w.get("war_id")) not in pre_war_ids:
-                return w
-        for w in wn:                                          # any NEW attacker-war
-            if _is_my_attacker_war_vs(w) and _as_int(w.get("war_id")) not in pre_war_ids:
+            if _is_my_attacker_war_vs(w, against=tid, cb_match=cb_name) and _as_int(w.get("war_id")) not in pre_war_ids:
                 return w
         return None
 
@@ -8128,6 +8994,13 @@ async def _declare_war_impl(gw, character_id: int = 0, declare_args: dict = None
     sent = await _script_write(gw, "declare_war", {"actor_id": character_id, "target_id": tid,
                                                     "cb": cb_name, "cb_title_id": cbt,
                                                     "claimant_id": clm})
+    _whose = str((sent.get("raw") or {}).get("reason") or "")
+    if _whose in CLAIMANT_NOT_NAMED:
+        return envelope("declare_war", ok=False, verdict="rejected", actor=actor, game=gw.game(),
+                        result={"target_id": tid, "cb": cb_name, "claimant_id": clm},
+                        blocked=write_blocked(gate="gate_introspection_unavailable", raw_reason=_whose,
+                                              summary=CLAIMANT_NOT_NAMED[_whose]),
+                        bridge_health=gw.health)
     if not script_unaddressable(sent):
         async def _war_landed(_gw, _b):
             for _ in range(3):
@@ -8142,10 +9015,11 @@ async def _declare_war_impl(gw, character_id: int = 0, declare_args: dict = None
                                  error_gate="engine_refused")
         if v["verdict"] == "applied":
             r = v["result"]
+            drop_price_facts()
             v["result"] = dict(_war_result(r["readback"]), path="script", token=r.get("token"),
                                guard=r.get("guard"))
             # The declaration's cost as the cbs / plan_war read showed it
-            cost = CB_COST_SEEN.get((tid, cb_name, cbt))
+            cost = CB_COST_SEEN.get((tid, cb_name, cbt, *([clm] if clm and clm != character_id else [])))
             if cost is not None:
                 # A price the game computed says so (a live check: 125 shown, 125 charged)
                 _game = bool(cost.get("game"))
@@ -8157,8 +9031,9 @@ async def _declare_war_impl(gw, character_id: int = 0, declare_args: dict = None
             # (a seated game: a vassalization war declared with prestige_if's defeat -350 and the words "a defeat
             # also costs 3 years of income in gold", no number; lost three years later, -166.32 gold): the gold a
             # defeat takes, as cbs and plan_war rows give it (loss_price)
-            v["result"]["if_you_lose"] = loss_price(cb_name, (_dg.purse_of(_char_section(_decl_char)) or {})
-                                                    .get("monthly_income"))
+            v["result"]["if_you_lose"] = loss_price(cb_name)
+            if (wl := _oe.wars_told([cb_name], _oe.tier_now(character_id), traits=_oe.traits_now(character_id))):
+                v["result"]["window_lists"] = wl
             charged = war_end_charged(_decl_before, _war_purse(
                 await gw.read("query_character", {"character_id": character_id})))
             pr = (charged or {}).get("prestige")
@@ -8221,48 +9096,18 @@ async def _declare_war_impl(gw, character_id: int = 0, declare_args: dict = None
                 v["blocked"]["game_rule"] = CB_START_RULES[cb_name]
         return _script_envelope("declare_war", v, actor, gw)
 
-    conf = await _confirm_write(gw, bridge_action, bridge_params,
-                                readback=_scan_for_landed_war, deadline_s=14.0)
-    raw = conf.get("raw") if isinstance(conf, dict) else {}
-    raw = raw if isinstance(raw, dict) else {}
-    landed = conf.get("resolved") if isinstance(conf, dict) else None
-    if landed is not None:
-        return envelope("declare_war", verdict="applied", result=_war_result(landed),
-                        actor=actor, game=gw.game(), bridge_health=gw.health)
-
-    # (3) No new war in the readback. A refusal (the drain's verdict, or the
-    # handler's own success:false when it queued nothing) is a typed gate. Otherwise the pending names its wait: the
-    # intent's verdict was not read within the drain budget ("next_pass"), or the
-    # intent ran and the war is not listed yet ("clock_advances": the engine
-    # settles it on a later day). VERIFY before re-declaring, never blindly retry.
-    if conf.get("refused"):
-        reason = conf["refused"]
-        return envelope("declare_war", ok=False, verdict="rejected", actor=actor,
-                        game=gw.game(), blocked=write_blocked(reason, conf=conf, raw=raw),
-                        result={"target_id": tid, "cb": cb_name, "raw": raw,
-                                "drain": (conf.get("drain") or {}).get("row")},
-                        bridge_health=gw.health)
-    # One pending spelling with do(): ok:true, verdict pending, the
-    # pending block names its wait; no `blocked` beside it. raw_reason only when
-    # the reply said one (never a default asserting that no poll ran).
-    raw_reason = str(raw.get("reason") or raw.get("error") or raw.get("status") or "")
-    waiting = ("its verdict was not read within the drain budget"
-               if conf.get("drains_when") == "next_pass" else
-               "the intent ran and the war is not listed yet; it settles as game days pass")
-    return envelope("declare_war", verdict="pending", actor=actor, game=gw.game(),
-                    pending=conf_pending(
-                        conf, expected_change="new attacker-war vs target",
-                        why_pending=f"the war was dispatched and is unconfirmed: {waiting}",
-                        verify_with=("observe / get_active_wars before declaring again; do NOT "
-                                     "blindly retry"),
-                        **({"raw_reason": raw_reason} if raw_reason else {})),
-                    result={"target_id": tid, "cb": cb_name, "sent": conf.get("sent")},
+    # The bridge's other route starts a war without the game's can_declare_war or its price
+    return envelope("declare_war", ok=False, verdict="rejected", actor=actor, game=gw.game(),
+                    result={"target_id": tid, "cb": cb_name},
+                    blocked=write_blocked(gate="not_a_player_action", raw_reason="target_not_checked",
+                                          summary=("the target holds no title, so the game cannot be asked whether you may declare "
+                                                 "this war. Nothing was sent")),
                     bridge_health=gw.health)
 
 
 # --------------------------------------------------------------------------- succession_plan
 #: Realm laws whose `flag = can_designate_heirs` lets a ruler use designate_heir_interaction
-#: (game/common/laws/00_realm_laws.txt and 00_succession_laws.txt, read 2026-10-20;
+#: (common/laws, held by test_game_facts_1212;
 #: the engine's can_designate_heir_trigger, 00_legal_triggers.txt, checks that flag for
 #: every government but administrative, where a noble-family title does it).
 DESIGNATE_HEIR_LAWS = frozenset({
@@ -8272,15 +9117,16 @@ DESIGNATE_HEIR_LAWS = frozenset({
     "single_heir_succession_kurultai_law", "acclamation_succession_law",
     "landless_adventurer_succession_law", "japanese_regency_succession_law",
     "mandala_succession_law", "meritocratic_regency_succession_law",
+    "republican_despot_succession_law", "merchant_succession_law", "noble_family_succession_law",
 })
 
 #: Realm laws that carry `flag = title_revocation_allowed`, which revoke_title_interaction's
 #: is_valid_showing_failures_only asks of every non-administrative actor
-#: (game/common/laws/00_realm_laws.txt, read 2026-10-20). The groups are cumulative, so
+#: (common/laws, held by test_game_facts_1212). The groups are cumulative, so
 #: every level above the first that carries the flag carries it too.
 #: The bureaucracy law groups only administrative realms have (imperial, celestial,
 #: meritocratic; 00_realm_laws.txt). An administrative actor needs no law to revoke
-#: (the interaction's `trigger_else_if = { limit = { government_allows = administrative } }`),
+#: (the interaction's `trigger_else_if = { limit = { government_has_mechanic = administrative } }`),
 #: and an AI county-tier governor of an administrative realm accepts a revocation at once
 #: (its auto_accept `has_admin_gov`).
 ADMINISTRATIVE_REALM_LAWS = frozenset(
@@ -8296,6 +9142,7 @@ REVOKE_TITLE_LAWS = frozenset({
     "mandala_decree_none", "mandala_decree_prosperity", "mandala_decree_expansion",
     "mandala_decree_reverence",
     "japanese_bureaucracy_1", "japanese_bureaucracy_2", "japanese_bureaucracy_3",
+    "church_authority_1", "church_authority_2", "church_authority_3", "republic_title_revocation_2_allowed",
 }) | ADMINISTRATIVE_REALM_LAWS
 
 #: The prestige designate_heir_interaction costs (script value designate_heir_cost,
@@ -8313,90 +9160,76 @@ DESIGNATE_HEIR_ADMIN_INFLUENCE_COST = 150    # designate_heir_admin_influence_co
 DESIGNATE_HEIR_ADMIN_LAWS = ADMINISTRATIVE_REALM_LAWS | frozenset(
     "japanese_bureaucracy_" + str(level) for level in range(4))
 
-#: Traits that make a child ineligible as designated heir (designate_heir_interaction's
-#: is_valid_showing_failures_only, 00_heir.txt; the eunuch trigger reads `eunuch`).
-DESIGNATE_HEIR_BARRING_TRAITS = frozenset({"disinherited", "devoted", "order_member",
-                                           "bastard", "eunuch", "eunuch_1"})
+#: How many candidates one query_interaction_check takes (query_handlers.cpp)
+INTERACTION_CANDIDATES = 64
 
 #: The realm-law groups that decide how titles pass (00_succession_laws.txt).
 SUCCESSION_LAW_GROUPS = ("succession_order_laws", "succession_gender_laws",
                          "succession_faith", "succession_rel_head")
 
 
-async def _designate_heir_lever(gw, ruler: dict, children: set, designators: list,
+async def _designate_heir_lever(gw, ruler: dict, children: set, designators: Optional[list],
                                 admin: bool = False) -> dict:
-    """designate_heir as the engine checks it before sending, from reads: a realm law
-    that allows it, the prestige it costs, and the children it can name (own house, none
-    of the barring traits, not already designated). `available` is true only when all
-    three hold; each one that fails is named in `why_not`. The engine checks more at
-    send time (an elective primary title whose heir is of your dynasty, a co-rulership);
-    a refusal comes back with the engine's own text in inspect(pending).completed[].detail."""
-    why_not = []
-    if not designators:
-        why_not.append("no realm law with can_designate_heirs (crown_authority_3, or a "
-                       "succession law that carries it); raise crown authority first")
+    """designate_heir for each living child of the ruler, by the game's own check of the send (query_interaction_check,
+    nothing sent): `candidates` those it passes, `barred` those it refuses with its reason. `available` is null, with
+    `unread`, when it did not answer for every child and passed none. The law, the price and what is held stand beside
+    it as read; nothing is concluded from them."""
     cost = DESIGNATE_HEIR_ADMIN_PRESTIGE_COST if admin else DESIGNATE_HEIR_PRESTIGE_COST
-    prestige = ruler.get("prestige")
-    prestige_ok = None
-    if isinstance(prestige, (int, float)) and not isinstance(prestige, bool):
-        prestige_ok = float(prestige) >= cost
-        if not prestige_ok:
-            why_not.append(f"designating costs {cost} prestige; "
-                           f"you have {float(prestige):.0f}")
     current = _as_int(ruler.get("designated_heir_id"))
-    house = ruler.get("house_id")
-    candidates, barred = [], []
+    asked, unread = [], []
     for cid in sorted(c for c in children if c):
         sect = _char_section(await gw.read("query_character", {"character_id": cid}))
-        if not sect or sect.get("alive") is False:
-            continue
-        traits = set()
-        for t in sect.get("traits") or []:
-            name = (t or {}).get("name") if isinstance(t, dict) else None
-            if name:
-                traits.add(str(name))
-        bars = sorted(traits & DESIGNATE_HEIR_BARRING_TRAITS)
-        if house is not None and sect.get("house_id") != house:
-            bars.append("another house")
-        if cid == current:
-            bars.append("already your designated heir")
-        if bars:
-            barred.append({"id": cid, "why": bars})
-        else:
-            candidates.append(cid)
-    if not candidates:
-        why_not.append("no child can be named: each is of another house, already "
-                       "designated, or disinherited/bastard/devoted/order member/eunuch")
-    available = bool(designators) and bool(candidates) and prestige_ok is not False
-    unread = None
-    if available and admin:
-        # No read carries influence: the lever does not claim what it cannot see.
-        available, unread = None, (
-            f"an administrative realm holding a noble-family title also pays "
-            f"{DESIGNATE_HEIR_ADMIN_INFLUENCE_COST} influence, which no read shows; "
-            f"the engine's refusal names it")
+        if not sect:
+            unread.append(cid)
+        elif sect.get("alive") is not False:
+            asked.append(cid)
+    said: dict = {}
+    for i in range(0, len(asked), INTERACTION_CANDIDATES):
+        chk = await gw.read("query_interaction_check", {"actor_id": _as_int(ruler.get("id")),
+                                                        "candidates": asked[i:i + INTERACTION_CANDIDATES],
+                                                        "interaction_type": "designate_heir_interaction"})
+        for c in ((chk or {}).get("result") or {}).get("results") or [] if isinstance(chk, dict) else []:
+            gc = _pf._game_check(c, {}) if isinstance(c, dict) else None
+            if gc is not None:
+                said[_as_int(c.get("target_id"))] = gc
+    unread += [c for c in asked if c not in said]
+    candidates = [c for c in asked if c in said and said[c]["sendable"]]
+    barred = [{"id": c, "why": ["already your designated heir"] if c == current else [said[c]["refused"]["why"]]}
+              for c in asked if c in said and not said[c]["sendable"]]
+    prestige = ruler.get("prestige")
     return {
-        "available": available,
-        "unread": unread,
+        "available": True if candidates else None if unread else False,
+        "unread": f"the game did not say whether you may name {', '.join(map(str, unread))}" if unread else None,
         "granted_by": designators,
         "prestige_cost": cost,
+        "prestige_have": round(float(prestige), 2) if isinstance(prestige, (int, float)) and not isinstance(prestige, bool) else None,
         "influence_cost": DESIGNATE_HEIR_ADMIN_INFLUENCE_COST if admin else 0,
         "candidates": candidates,
         "barred": barred,
-        "why_not": "; ".join(why_not) or None,
+        "why_not": (None if candidates or unread else "no living child was read" if not asked else
+                    "the game refuses each child now: barred has its reason for each"),
         "call": ("do(intent='interact', args={'interaction': 'designate_heir_interaction', "
-                 "'target_id': <a candidate>}); the engine checks the rest when it is "
+                 "'target_id': <a candidate>}); the engine checks it again when it is "
                  "sent and a refusal carries its own text in inspect(pending)"),
         "readback": "inspect(subject='character', character_id=<you>).designated_heir_id",
     }
 
 
-#: The law lever a count under confederate partition can reach (re/findings/re_partition_levers.md):
+#: The law lever a count under confederate partition can reach:
 #: plain partition needs a realm law flagged can_change_partition_succession_laws (crown_authority_1,
 #: 00_realm_laws.txt:63) and the culture's innovation_hereditary_rule (00_law_triggers.txt:153); 500 prestige
 #: (change_succession_law_prestige_base). It keeps younger sons' counties only under a duchy or higher primary
 #: title (plain partition creates no new primary-tier titles for them; confederate does).
 SUCCESSION_LAW_PRICE = 500
+
+
+async def known_innovations(gw, cid: Any, ruler: dict) -> Optional[set]:
+    """The innovations the ruler's culture knows (query_innovation_progress), None when not read."""
+    inn = await gw.read("query_innovation_progress", {"culture_id": _as_int(ruler.get("culture_id")) or 0,
+                                                      "character_id": _as_int(cid) or 0})
+    rows = inn.get("innovations") if isinstance(inn, dict) else None
+    return ({str(x.get("name")) for x in rows if isinstance(x, dict) and x.get("is_known")}
+            if isinstance(rows, list) else None)
 
 
 async def law_reach_inputs(gw, character_id: Any, laws: Any, ruler: Optional[dict] = None) -> dict:
@@ -8410,11 +9243,7 @@ async def law_reach_inputs(gw, character_id: Any, laws: Any, ruler: Optional[dic
         mt = await seat_read(gw, "query_maa_types", {}, cid)
     except Exception:  # noqa: BLE001 - a read that raised is a read that did not answer
         mt = None
-    inn = await gw.read("query_innovation_progress", {"culture_id": _as_int(ruler.get("culture_id")) or 0,
-                                                      "character_id": cid or 0})
-    rows = inn.get("innovations") if isinstance(inn, dict) else None
-    known = ({str(x.get("name")) for x in rows if isinstance(x, dict) and x.get("is_known")}
-             if isinstance(rows, list) else None)
+    known = await known_innovations(gw, cid, ruler)
     names = [str(n) for n in laws or [] if n]
     return {"government": _lr.government_of((mt or {}).get("government") if isinstance(mt, dict) else None, names),
             "laws": names, "innovations": known}
@@ -8425,18 +9254,23 @@ async def _succession_law_lever(gw, ruler: dict, laws: list) -> Optional[dict]:
         return None
     ins = await law_reach_inputs(gw, ruler.get("id"), laws, ruler)
     r = _lr.reach("partition_succession_law", **ins)
-    need = r.get("missing") or ([r["not_checked"]] if r.get("not_checked") else [])
+    need = r.get("missing") or ([r["not_checked"]] if r.get("not_checked") not in (None, _lr.NOT_CHECKED) else [])
     tier = _as_int(ruler.get("ruler_tier"))
     pr = _dg._num(ruler.get("prestige"))
     # The game's conditions first, then the price
     return {"law": "partition_succession_law",
-            "allowed_now": r.get("possible") if "possible" in r else None, "needs": need or None,
+            "allowed_now": None,            # the game is asked when it is sent; `needs` is what the reads miss of its conditions
+            "needs": need or None, "not_checked": _lr.NOT_CHECKED,
             "price": {"prestige": SUCCESSION_LAW_PRICE},
             **({"prestige_short": round(SUCCESSION_LAW_PRICE - pr, 2)} if pr is not None and pr < SUCCESSION_LAW_PRICE
                else {}),
             "keeps": ("younger sons' counties stay under a duke or higher" +
                       ("; you are a count: hold a duchy first" if tier is not None and tier <= 2 else "")),
             "call": {"tool": "do", "args": {"intent": "change_law", "args": {"law": "partition_succession_law"}}}}
+
+
+#: How many heirs of the line succession_plan reads one by one
+HEIRS_READ = 8
 
 
 async def _succession_levers(gw, ruler_id: int, heirs: list, ruler_raw) -> dict[str, Any]:
@@ -8447,7 +9281,7 @@ async def _succession_levers(gw, ruler_id: int, heirs: list, ruler_raw) -> dict[
     ruler = _char_section(ruler_raw)
     children = {_as_int(c) for c in (ruler.get("children") or [])}   # bare ids
     heir_rows = []
-    for h in (heirs or [])[:8]:
+    for h in (heirs or [])[:HEIRS_READ]:
         hid = _as_int((h or {}).get("id") or (h or {}).get("character_id"))
         if not hid:
             continue
@@ -8462,6 +9296,7 @@ async def _succession_levers(gw, ruler_id: int, heirs: list, ruler_raw) -> dict[
                           **({"other_dynasty": True}
                              if _hd.other_dynasty(ruler.get("dynasty_id"), sect.get("dynasty_id")) else {})})
     laws_raw = await gw.read("query_realm_laws", {"character_id": ruler_id})
+    laws_read = list_read_whole(laws_raw, "active_laws")
     active = [l for l in ((laws_raw or {}).get("active_laws") or []) if isinstance(l, dict)]
     names = [str(l.get("name") or "") for l in active]
     succession_laws = [str(l.get("name")) for l in active
@@ -8472,7 +9307,7 @@ async def _succession_levers(gw, ruler_id: int, heirs: list, ruler_raw) -> dict[
     # disinherit_interaction is shown only for a member of your dynasty (00_dynast_interactions.txt
     # is_shown: dynasty = scope:recipient.dynasty); a test run listed Goffredo 69510 of another dynasty
     dis_out = [r["id"] for r in heir_rows if r["own_child"] and r.get("other_dynasty")]
-    designate = await _designate_heir_lever(gw, ruler, children, designators,
+    designate = await _designate_heir_lever(gw, ruler, children, designators if laws_read else None,
                                             admin=bool(set(names) & DESIGNATE_HEIR_ADMIN_LAWS))
     # The engine's disinherit needs the actor to be his dynasty's head. The dynasty is
     # read by its id (query_character.dynasty_id, from the house), never through
@@ -8481,7 +9316,7 @@ async def _succession_levers(gw, ruler_id: int, heirs: list, ruler_raw) -> dict[
     head = None
     if dynasty_id:
         dyn = await gw.read("query_dynasty", {"dynasty_id": dynasty_id, "character_id": ruler_id})
-        head = _as_int((dyn or {}).get("head_character_id")) if isinstance(dyn, dict) else None
+        head = (_as_int((dyn or {}).get("head_character_id")) or None) if isinstance(dyn, dict) else None
     # The game's own check of each candidate's send (the read the lever rows make), so this block and every
     # lever row give one verdict (partition_forecast.disinherit_allowed)
     cands = [x for x in own_heirs if x not in dis_out]
@@ -8498,7 +9333,9 @@ async def _succession_levers(gw, ruler_id: int, heirs: list, ruler_raw) -> dict[
     primary_title = _as_int(ruler.get("primary_title_id"))
     return {
         "heirs": heir_rows,
-        "succession_laws": succession_laws,
+        **({"heirs_not_read": f"the first {HEIRS_READ} of {len(heirs)} were read, a limit of this tool"}
+           if len(heirs or []) > HEIRS_READ else {}),
+        "succession_laws": succession_laws if laws_read else None,
         "partition": {"eligible_heirs": len(heirs or []),
                       "adult_heirs": sum(1 for r in heir_rows if r["adult"])},
         "designate_heir": designate,
@@ -8513,8 +9350,8 @@ async def _succession_levers(gw, ruler_id: int, heirs: list, ruler_raw) -> dict[
                                                           "only for your own dynasty's members"}}
                if dis_out else {}),
             "call": ("do(intent='interact', args={'interaction': 'disinherit_interaction', "
-                     "'target_id': <child>}) — sent only down your own line (the kin "
-                     "guard); the engine also requires you to be your dynasty's head and, "
+                     "'target_id': <child>}) ; this toolkit sends it only down your own line, a "
+                     "limit of the toolkit's; the game requires you to be your dynasty's head and, "
                      "unless the child is a bastard, medium dynasty prestige"),
             "readback": "inspect(subject='character', character_id=<child>).traits "
                         "has 'disinherited'; succession_plan heirs drop the child",
@@ -8526,17 +9363,17 @@ async def _succession_levers(gw, ruler_id: int, heirs: list, ruler_raw) -> dict[
                      "lands a spare son as your vassal so he stays in the realm"),
             "revoke": ("do(intent='interact', args={'interaction': 'revoke_title_interaction', "
                        "'target_id': <vassal>, 'title_id': <title>}) — tyranny and vassal "
-                       "opinion unless you hold a reason to revoke; the vassal answers in "
-                       "4-9 days and one who refuses rebels"),
-            "revoke_allowed_by": revokers,
-            "revoke_why_not": (None if revokers else
-                               "no realm law allows title revocation (crown_authority_1 or "
+                       "opinion unless you hold a reason to revoke; the vassal's answer "
+                       "comes later (the news names the title once it is yours) and one who refuses rebels"),
+            "revoke_allowed_by": revokers if laws_read else None,
+            "revoke_why_not": (None if revokers else "your realm's laws did not read" if not laws_read else
+                               "no realm law known here to allow title revocation is in force (crown_authority_1 or "
                                "higher, tribal_authority_2 or higher, or a bureaucracy level "
                                "1); an administrative realm needs none"),
-            "revoke_limits": ("not a title granted in the last year, not an ally's without a "
-                              "reason to revoke, not from a vassal at war or in truce with "
-                              "you or holding a strong hook on you"),
-            "revoke_accepted_at_once_by": ("a baron, your prisoner, a vassal you spend a "
+            "revoke_limits": ("among what the game asks when it is sent: he is your direct vassal, holds no strong hook on "
+                              "you, is not your regent, his contract allows it; not within 10 days of another hostile act of yours; its refusal "
+                              "gives the reason"),
+            "revoke_accepted_at_once_by": ("a baron, a vassal in prison (yours or another's), a vassal you spend a "
                                            "strong hook on (send_options ['hook']), or an "
                                            "AI county governor of an administrative realm; "
                                            "any other vassal may refuse and rebel"),
@@ -8600,30 +9437,18 @@ async def war_county_ids(gw, target_id: int, cb_title_id: int, cache: dict) -> O
     return cache[k]
 
 
-#: the most children read for the partition forecast (Murchad had 3 sons in 1066; a lustful ruler more)
-FORECAST_MAX_CHILDREN = 16
+#: the most younger heirs read for the partition forecast (their names, and what the levers ask of them)
+FORECAST_MAX_HEIRS = 16
 
 
-async def partition_forecast_for(gw, ruler_sect: dict, law_names: Any, sv: dict, sim_raw: Any,
-                                 map_titles: Any = None) -> tuple[dict, list]:
-    """Patch A: the partition forecast from reads (the ruler's children read now, his laws, the
-    verdict's primary heir) as (forecast, child rows). The forecast refuses (`refused`, takers
-    'unknown') when a fact it needs is unread; it carries `_inputs` for lever_rows (pop before reply)."""
-    kids = [_as_int(c) for c in (ruler_sect.get("children") or []) if _as_int(c)][:FORECAST_MAX_CHILDREN]
-    got = await gw.read_many([("query_character", {"character_id": c}) for c in kids]) if kids else []
-    rows = [_pf.child_row(g, c) for c, g in zip(kids, got)]
-    names = law_names if isinstance(law_names, list) else []
-    shares = await tier_shares_for(gw, ruler_sect, names, sim_raw)
-    fc = _pf.forecast_from_reads(ruler=ruler_sect, law_names=names, children=rows, sim=sim_raw,
-                 primary_heir_id=_as_int((sv.get("primary") or {}).get("id")) or None, map_titles=map_titles,
-                 tier_shares=shares)
-    # Only the
-    # titles of your tier no younger child takes are listed here; the taken ones are in younger_shares
-    taken = {str((s.get("takes_title") or {}).get("title")) for s in fc.get("younger_shares") or []
-             if isinstance(s, dict) and isinstance(s.get("takes_title"), dict)}
-    left = [t for t in shares or [] if isinstance(t, dict) and str(t.get("title")) not in taken]
-    if left:
-        fc["tier_shares_untaken"] = left
+async def partition_forecast_for(gw, ruler_sect: dict, law_names: Any, sim_raw: Any) -> tuple[dict, list]:
+    """The partition forecast (partition_forecast.forecast_from_reads: the library's own split, or refused with what was
+    not read) and the younger heirs' rows (query_character) it and the levers read."""
+    ids = _pf.younger_heirs(sim_raw)[:FORECAST_MAX_HEIRS]
+    got = await gw.read_many([("query_character", {"character_id": c}) for c in ids]) if ids else []
+    rows = [_pf.child_row(g, c) for c, g in zip(ids, got)]
+    fc = _pf.forecast_from_reads(sim=sim_raw, law_names=law_names if isinstance(law_names, list) else [],
+                                 ruler_id=_as_int(ruler_sect.get("id")) or None, heirs=rows)
     return fc, rows
 
 
@@ -8699,67 +9524,39 @@ async def line_risk_for(gw, ruler_sect: dict, heir: Optional[dict]) -> Optional[
     return out or None
 
 
-async def tier_shares_for(gw, ruler_sect: dict, law_names: list, sim_raw: Any) -> Optional[list]:
-    """Under confederate partition, a duke's (or higher) titles of his tier beyond the primary one, held
-    (the simulation's titles) or created by the law at his death (create_primary_tier_titles: each de jure duchy of
-    his kingdom that is not created and whose counties his realm holds to the creation bar, query_dejure_progress).
-    None when the law is not confederate or the tier is below duchy."""
-    succ, _g = _pf.laws_of(law_names)
-    tier = ruler_sect.get("ruler_tier")
-    if succ != _pf.CONFEDERATE or not isinstance(tier, int) or tier < _pf.TIER_DUCHY:
+#: The fields of one younger heir the first page carries (partition_verdict)
+_VERDICT_HEIR_KEYS = ("id", "name", "fate", "takes", "created_for_him", "may_take")
+
+
+def partition_verdict(fc: dict, as_of: Any = None) -> Optional[dict]:
+    """succession_plan's first-page verdict: what each younger heir gets and whether he leaves the realm, the titles that
+    are open, and the whole in short sentences. None when the forecast is not a partition or refused."""
+    if not isinstance(fc, dict) or not fc.get("partition") or fc.get("refused"):
         return None
-    sim = sim_raw if isinstance(sim_raw, dict) else {}
-    prim = _as_int(sim.get("primary_title_id"))
-    out = []
-    for h in sim.get("heirs") or []:
-        for t in (h.get("titles") or []) if isinstance(h, dict) else []:
-            if isinstance(t, dict) and t.get("tier") == tier and _as_int(t.get("title_id")) != prim:
-                out.append({"title": t.get("key"), "title_id": _as_int(t.get("title_id")), "held": True})
-    if not prim:
-        return out
-    pt = _char_section(await gw.read("query_title_hierarchy", {"title_id": prim})).get("title") or {}
-    pt = pt if isinstance(pt, dict) else {}
-    parent = _as_int(pt.get("de_jure_parent_id"))
-    if not parent or tier != _pf.TIER_DUCHY:
-        return out
-    kt = (await gw.read("query_title_hierarchy", {"title_id": parent}))
-    kt = (kt or {}).get("title") if isinstance(kt, dict) else None
-    me = _as_int(ruler_sect.get("id"))
-    for d in (kt or {}).get("sub_titles") or []:
-        if not isinstance(d, dict) or d.get("tier") != tier or _as_int(d.get("holder_id")) or not me:
-            continue
-        pr = await gw.read("query_dejure_progress", {"character_id": me, "title_id": _as_int(d.get("title_id"))})
-        held, total = (_as_int(pr.get("held")), _as_int(pr.get("total"))) if isinstance(pr, dict) else (0, 0)
-        if held and total and held >= dejure_need(total, tier):
-            out.append({"title": d.get("key"), "title_id": _as_int(d.get("title_id")), "created": True,
-                        "counties": {"in_your_realm": held, "of": total}})
-    return out
+    return {"as_of": as_of, "takers": fc.get("takers"),
+            "younger": [{k: s[k] for k in _VERDICT_HEIR_KEYS if k in s} for s in fc["younger_shares"]],
+            **({"open_titles": fc["open_titles"]} if fc.get("open_titles") else {}),
+            "bottom_line": fc["bottom_line"]}
 
 
-def _forecast_public(fc: dict) -> dict:
-    """The forecast as a reply shows it: without its inputs, the rule text once."""
-    return {k: v for k, v in fc.items() if k != "_inputs"}
+async def observe_forecast(gw, chr_sect: dict, law_names: list, sim_raw: Any) -> tuple:
+    """(the forecast, observe's partition_forecast block): succession_plan's forecast in observe's short form; no block
+    when the realm is under no partition law."""
+    fc, _rows = await partition_forecast_for(gw, chr_sect, law_names, sim_raw)
+    return fc, _forecast_brief(fc) if fc.get("partition") or fc.get("refused") else None
 
 
 def _forecast_brief(fc: dict) -> dict:
-    """observe's form: who takes land, who leaves the realm with his share, and what is undecided."""
+    """observe's form: who takes land, who leaves the realm and with what, and what is open."""
     if fc.get("refused"):
-        return {"takers": "unknown", "refused": fc["refused"]}
-    out = {"takers": fc.get("takers"), "intact": fc.get("intact"),
-           "leaves_realm": [s["id"] for s in fc.get("younger_shares") or [] if s.get("fate") == "leaves_realm"],
-           "may_leave_realm": [s["id"] for s in fc.get("younger_shares") or [] if s.get("fate") == "may_leave_realm"]}
-    if fc.get("undecided"):
-        out["undecided"] = fc["undecided"]
-    # (1072.07.16: the law created d_ulster for Ernán, who left the realm with c_ulster and c_ailech;
-    # no news row named it after the realm met d_ulster's county rule in 1071): what each leaving son takes with him
-    lw = [{"id": s["id"], **({"name": s["name"]} if s.get("name") else {}),
-           "takes": (s.get("takes_title") or {}).get("title") or s.get("takes") or "unread",
-           **({"created_by_the_law": True} if (s.get("takes_title") or {}).get("created") else {}),
-           **({"counties": (s.get("takes_title") or {}).get("counties")}
-              if (s.get("takes_title") or {}).get("counties") else {})}
-          for s in fc.get("younger_shares") or [] if s.get("fate") == "leaves_realm"]
-    if lw:
-        out["leaves_with"] = lw
+        return {"takers": "unknown", "refused": fc["refused"], "retry": fc.get("retry")}
+    shares = [s for s in fc.get("younger_shares") or [] if isinstance(s, dict)]
+    out = {"takers": fc.get("takers"), "intact": fc.get("intact"), "bottom_line": fc.get("bottom_line"),
+           "leaves_realm": [s["id"] for s in shares if s.get("fate") == "leaves_realm"],
+           "fate_unread": [s["id"] for s in shares if s.get("fate") == _pf.FATE_UNREAD],
+           "leaves_with": [{"id": s["id"], **({"name": s["name"]} if s.get("name") else {}), "takes": _pf.gets(s)}
+                           for s in shares if s.get("fate") == "leaves_realm"],
+           "open": [o["title"] for o in fc.get("open_titles") or []]}
     return {k: v for k, v in out.items() if v not in ([], None) or k == "intact"}
 
 
@@ -8772,24 +9569,28 @@ def _law_names(laws_raw: Any) -> list:
 #: every turn's news, while the levers that keep it, disinherit and vows with their prices, were on page two, which
 #: was never read; the duchy left at the death): the first page carries, for each son who leaves the realm with land,
 #: the lever rows that would keep his share, with the price and the game's own verdict
-PREVENT_SPLIT_WHY = ("he leaves the realm at your death with this land; disinherited, or under vows, he takes no share "
-                     "(the forecast after each: levers.take_out_of_split)")
-_PREVENT_KEYS = ("allowed_now", "price", "you_hold", "why_not", "to_allow", "call")
+PREVENT_SPLIT_WHY = ("he leaves the realm at your death with this land; disinherited, or once he has taken vows, he "
+                     "inherits none of it")
+#: the same rows for a son whose fate is unread
+PREVENT_SPLIT_WHY_MAY = ("whether he leaves the realm at your death is open (see his `why`); disinherited, or once he has "
+                         "taken vows, he inherits none of it")
+_PREVENT_KEYS = ("allowed_now", "price", "also_costs", "you_hold", "why_not", "to_allow", "call")
 
 
 def prevent_split_rows(fc: dict, rows: Optional[dict]) -> list:
     """For each younger son the forecast has leave the realm with land: what he takes and the disinherit and vows rows
-    of take_out_of_split (price, allowed now, why not, call); [] when none leaves."""
+    of take_out_of_split (price, allowed now, why not, call), and the same for each son whose fate is unread; [] when
+    there is neither."""
     if not isinstance(rows, dict):
         return []
     by = {k: {r.get("son_id"): r for r in rows.get(k) or [] if isinstance(r, dict)} for k in ("disinherit", "vows")}
     out = []
     for s in (fc or {}).get("younger_shares") or []:
-        if not isinstance(s, dict) or s.get("fate") != "leaves_realm":
+        if not isinstance(s, dict) or s.get("fate") not in ("leaves_realm", _pf.FATE_UNREAD):
             continue
-        tt = s.get("takes_title") if isinstance(s.get("takes_title"), dict) else {}
-        row = {"son_id": s.get("id"), "name": s.get("name"),
-               "takes": tt.get("title") or s.get("takes"), "why": PREVENT_SPLIT_WHY}
+        row = {"son_id": s.get("id"), "name": s.get("name"), "fate": s.get("fate"), "takes": _pf.gets(s),
+               **({"may_take": s["may_take"]} if s.get("may_take") else {}),
+               "why": PREVENT_SPLIT_WHY if s.get("fate") == "leaves_realm" else PREVENT_SPLIT_WHY_MAY}
         for k in ("disinherit", "vows"):
             r = by[k].get(s.get("id"))
             if r is not None:
@@ -8798,41 +9599,51 @@ def prevent_split_rows(fc: dict, rows: Optional[dict]) -> list:
     return out
 
 
+async def _read_all(gw, reqs: list) -> list:
+    """Each read's raw reply in order: one gw.read_many where the gateway has it, else one by one."""
+    many = getattr(gw, "read_many", None)
+    if many is not None:
+        got = await many(list(reqs))
+        if isinstance(got, list) and len(got) == len(reqs):
+            return got
+    return [await gw.read(a, p) for a, p in reqs]
+
+
 async def succession_plan_impl(gw, character_id: int = 0) -> dict[str, Any]:
     actor, err = await _resolve_actor(gw, character_id, "succession_plan")
     if err:
         return err
 
-    sim = await gw.read("query_succession_simulation", {"character_id": character_id})
+    # The first reads in one batch (one flush serves them all where the gateway batches)
+    sim, succ, wars, sp_raw, chr_, laws_raw = await _read_all(gw, [
+        (a, {"character_id": character_id}) for a in ("query_succession_simulation", "query_succession",
+                                                       "get_active_wars", "query_title_succession_map",
+                                                       "query_character", "query_realm_laws")])
     sim = sim if isinstance(sim, dict) else {}
-    succ = await gw.read("query_succession", {"character_id": character_id})
     succ = succ if isinstance(succ, dict) else {}
-    wars = await gw.read("get_active_wars", {"character_id": character_id})
     at_war = bool((wars or {}).get("wars")) if isinstance(wars, dict) else False
 
     # The per-title map: which heir gets which title under which law,
     # and the heirs when the simulation names none. The verdict is
     # succession_verdict's, the one definition observe and the live-state hook share.
-    sp_raw = await gw.read("query_title_succession_map", {"character_id": character_id})
     msum = succession_verdict.map_summary(sp_raw if isinstance(sp_raw, dict) else {})
     sv = succession_verdict.verdict(sim, succ, msum)
     heirs, primary = sv["heirs"], sv["primary"]
 
-    age = None
-    chr_ = await gw.read("query_character", {"character_id": character_id})
     age = _f(_char_section(chr_).get("age"))
-    # Patch C: the estimate from his health (ruler_death.py), the age heuristic beside it
-    eta, eta_basis, death_est = _rd.eta_years(age, _char_section(chr_).get("health"))
-    # Patch A: who takes land under partition, from his children and laws (not the title's line)
-    laws_raw = await gw.read("query_realm_laws", {"character_id": character_id})
-    fc, fc_kids = await partition_forecast_for(gw, _char_section(chr_), _law_names(laws_raw), sv, sim,
-                                               map_titles=msum.get("titles"))
+    # Player parity: health, age and health traits
+    ruler_health = _rd.health_view(_char_section(chr_))
+    # who gets which title under partition: the library's own split
+    fc, fc_kids = await partition_forecast_for(gw, dict(_char_section(chr_), id=character_id or _as_int(actor.get("id"))),
+                                               _law_names(laws_raw), sim)
     sv = _pf.apply(sv, fc)
-    if isinstance(fc.get("takers"), list) and fc.get("partition"):
-        heirs = [{"id": t} for t in fc["takers"]]     # the levers' heir rows: who takes land, not the line
+    if fc.get("partition"):
+        # the levers' heir rows: who gets land or may, not the line
+        heirs = [{"id": t} for t in [fc["primary_heir_id"]] + [s["id"] for s in fc["younger_shares"]]]
     # Whose dynasty inherits, first in the reply (page one)
     risk = await line_risk_for(gw, dict(_char_section(chr_), id=character_id or _as_int(actor.get("id"))),
                                sv["primary"])
+    pv = partition_verdict(fc, (gw.game() or {}).get("date"))
 
     result = {
         **({"dynasty_warning": risk["warning"]} if (risk or {}).get("warning") else {}),
@@ -8850,21 +9661,18 @@ async def succession_plan_impl(gw, character_id: int = 0) -> dict[str, Any]:
                          **({"dynasty_id": sp_raw.get("primary_heir_dynasty_id")}
                             if isinstance(sp_raw, dict) and sp_raw.get("primary_heir_dynasty_id")
                             and _as_int(sp_raw.get("primary_heir_id")) == _as_int(primary.get("id")) else {}),
-                         # (a seated game, 1077.08.16: keeps_titles named Athlone while younger_shares gave it to
-                         # Enna): a title a younger share takes is not the primary heir's
+                         # a title a younger heir gets is not the primary heir's
                          "keeps_titles": [t for t in (primary.get("keeps_titles") or primary.get("titles") or [])
-                                          if not isinstance(t, dict) or _as_int(t.get("title_id")) not in
-                                          {_as_int(x) for sh in fc.get("younger_shares") or []
-                                           for x in sh.get("takes") or []}]},
+                                          if not isinstance(t, dict)
+                                          or t.get("title_id") not in (fc.get("_owner") or {})]},
         "breaker": sv["breaker"],
         "crown_titles": sv["crown_titles"],
         "scope": sv["scope"],
-        "succession_eta_years": eta,
-        **({"succession_eta_basis": eta_basis} if eta is not None else {}),
-        **({"death_estimate": death_est} if death_est else {}),
-        **({"breaker_simulation": sv["breaker_simulation"]} if sv.get("breaker_simulation") else {}),
-        "partition_forecast": _forecast_public(fc),
-        "at_war": at_war,
+        "ruler_health": ruler_health,
+        # each younger heir's verdict and the realm's bottom line on the first page; the detail below may page
+        **({"partition_verdict": pv} if pv else {}),
+        "partition_forecast": _pf.public(fc),
+        "at_war": at_war if isinstance((wars or {}).get("wars"), list) else None,
         # The per-title map: each title with its projected heir, and which
         # titles ride PARTITION law vs single-heir. Detail only: the verdict is above.
         "per_title_map": {
@@ -8881,7 +9689,7 @@ async def succession_plan_impl(gw, character_id: int = 0) -> dict[str, Any]:
         "levers": await _succession_levers(gw, character_id or _as_int(actor.get("id")),
                                            heirs, chr_),
     }
-    # Patch B: vows and disinherit, priced, checked against the reads, with the forecast after
+    # Vows and disinherit, priced, checked against the reads
     if not fc.get("refused"):
         _dyn_id = _as_int(_char_section(chr_).get("dynasty_id"))
         _dyn = (await gw.read("query_dynasty", {"dynasty_id": _dyn_id, "character_id": character_id})
@@ -8897,14 +9705,10 @@ async def succession_plan_impl(gw, character_id: int = 0) -> dict[str, Any]:
             for _c in ((_r or {}).get("result") or {}).get("results") or [] if isinstance(_r, dict) else []:
                 if isinstance(_c, dict) and _as_int(_c.get("target_id")):
                     _checks[(_it, _as_int(_c["target_id"]))] = _c
-        # heirs of a held title: the engine's per-title heir, and every younger son the forecast gives a title
-        # (under partition each title has its own heir; live: the game priced all three sons 300)
+        # heirs of a held title: the engine's per-title heir, and every younger heir the split gives one
         _heirs_of = {_as_int(t.get("projected_heir_id")) for t in msum.get("titles") or [] if isinstance(t, dict)}
-        # a younger share under partition is a share of the titles: he is heir of at least one
-        _heirs_of |= {_as_int(x.get("id")) for x in fc.get("younger_shares") or []
-                      if x.get("takes") or x.get("fate") in ("leaves_realm", "stays_vassal")}
-        rows = _pf.lever_rows(fc, fc.get("_inputs") or {}, ruler=_ruler, dynasty=_dyn, children=fc_kids,
-                              checks=_checks, title_heirs=_heirs_of)
+        _heirs_of |= {_as_int(x.get("id")) for x in fc.get("younger_shares") or [] if x.get("takes") or x.get("may_take")}
+        rows = _pf.lever_rows(fc, ruler=_ruler, dynasty=_dyn, children=fc_kids, checks=_checks, title_heirs=_heirs_of)
         if rows:
             result["levers"]["take_out_of_split"] = rows
             if isinstance(_dyn, dict):
@@ -8926,22 +9730,12 @@ async def succession_plan_impl(gw, character_id: int = 0) -> dict[str, Any]:
 
 
 # ===========================================================================
-# HEIR-PLANNING TOOLCHAIN ("engineer a conqueror heir")
+# HEIR-PLANNING READS
 # Findings: re_heir_education_mechanic.md, re_heir_guardian_mechanic.md,
 #           re_heir_legibility_gap.md.
 #
-# THE GOAL the agent is steering toward: a martial≥18 conqueror heir, achieved
-# via (1) the deterministic education_martial_4 lane (+8 base martial → needs a
-# martial childhood FOCUS + a HIGH-MARTIAL guardian + the rowdy/bossy affinity
-# trait), and (2) a martial/viking marriage for congenital base martial. The
-# conqueror gate is the SAME predicate redesign already uses in
-# (the removed expansion_engine_health used a martial>=18 OR conqueror/viking
-# trait predicate; it was deleted — see the note at the top.)
-#
-# WHAT IS BUILDABLE NOW (Phase 1 of re_heir_legibility_gap.md §Part3): per child /
-# eligible heir, id/name/age/martial/traits/is_primary_heir + the conqueror-gate
-# verdict — all PURE existing-read composition (query_character per child;
-# query_succession_simulation for the ranked heir line). NO bridge change.
+# Per child and eligible heir: id, name, age, skills, traits, is_primary_heir, all from existing reads
+# (query_character per child; query_succession_simulation for the ranked heir line).
 #
 # education_focus is a real read (query_heir_education). No bridge read locates a
 # ward's guardian or projects adult martial, so guardian_id, guardian_martial and
@@ -8985,60 +9779,13 @@ def _trait_names(sect: dict) -> set[str]:
     return out
 
 
-def _conqueror_gate(sect: dict) -> dict[str, Any]:
-    """The conqueror-gate verdict for one character section. Mirrors
-    the same predicate the removed expansion_engine_health used (martial>=18 OR a
-    conqueror/viking trait) so the
-    heir read and the engine-health read agree on what 'a conqueror' is. Martial is
-    skills.martial (the top-level `martial` it read is never written, so every
-    heir scored 0 and no heir met the gate by martial)."""
-    martial = _skill(sect, "martial")
-    traits = _trait_names(sect)
-    has_conqueror = bool(traits & {"conqueror", "adventurer", "ambitious"})
-    has_viking = "viking" in traits
-    martial_ge_18 = martial >= 18
-    is_conqueror = martial_ge_18 or bool(traits & _CONQUEROR_TRAITS)
-    is_passive = bool(traits & _PASSIVE_TRAITS) and martial < 12
-    if is_conqueror:
-        verdict = "conqueror"
-    elif is_passive:
-        verdict = "passive"
-    else:
-        verdict = "developing"  # neither gate met yet — the grooming target
-    return {
-        "martial_ge_18": martial_ge_18,
-        "has_conqueror_trait": has_conqueror,
-        "has_viking_trait": has_viking,
-        "verdict": verdict,
-    }
-
-
 def _heir_row(sect: dict, *, is_primary_heir: bool, is_child: bool,
-              in_heir_line: bool, edu: dict | None = None) -> dict[str, Any]:
-    """One heir/child row carrying the conqueror-gate inputs. Phase-1 fields are
-    real reads. education_focus is now a REAL read (query_heir_education);
+              in_heir_line: bool, edu: dict | None = None, goal: Any = None) -> dict[str, Any]:
+    """One heir/child row: his skills and traits, and no word on whether he will do. education_focus is now a REAL read (query_heir_education);
     guardian_* are null: no read locates a ward's guardian."""
     martial = _skill(sect, "martial")
     traits = _trait_names(sect)
-    gate = _conqueror_gate(sect)
     affinity = sorted(traits & _MARTIAL_AFFINITY_CHILD_TRAITS)
-    # recommended_action: the single heir-planning lever this child most needs next.
-    if gate["verdict"] == "conqueror":
-        rec = "ready — conqueror gate MET; keep this heir as the primary line"
-    elif gate["verdict"] == "passive" and not is_child:
-        rec = ("passive ADULT — education window closed; rely on a martial MARRIAGE for "
-               "congenital base in the NEXT generation, do not bank on this ruler expanding")
-    elif is_child:
-        rec = ("groom NOW: do(intent='set_education_focus', character_id=<this child>, "
-               "args={'focus': 'education_martial'}) + a HIGH-MARTIAL guardian "
-               "(inspect(subject='guardian_candidates'), then levers.assign_guardian) "
-               + ("(child already has the rowdy/bossy affinity → +20/event, focus will take strongly)"
-                  if affinity else
-                  "(no martial-affinity child trait visible — the focus+guardian is the only lever)"))
-    else:
-        rec = ("adult below the gate: a martial lifestyle focus (do(intent='lifestyle', "
-               "character_id=<this heir>, args={'focus': 'martial_strategy_focus'})) + a "
-               "martial marriage for the next generation")
     return {
         "id": _as_int(sect.get("id")),
         "name": sect.get("name"),
@@ -9050,9 +9797,7 @@ def _heir_row(sect: dict, *, is_primary_heir: bool, is_child: bool,
         "child_martial": martial,
         "martial_affinity_child_traits": affinity,
         "traits": sorted(traits),
-        "conqueror_gate_martial_ge_18": gate["martial_ge_18"],
-        "conqueror_gate": gate,
-        "recommended_action": rec,
+        "skills": sect.get("skills") if isinstance(sect.get("skills"), dict) else None,
         # §1a BUILT — real read via query_heir_education (childhood == adult focus slot).
         "education_focus": (edu or {}).get("education_focus"),
         "education_focus_skill": (edu or {}).get("education_focus_skill"),
@@ -9065,6 +9810,7 @@ def _heir_row(sect: dict, *, is_primary_heir: bool, is_child: bool,
         # education_focus is resolved; guardian remains the unresolved half.
         "education_unresolved": (edu or {}).get("education_focus") is None,
         "guardian_unresolved": True,
+        **({"goal_title_rule": rule} if (rule := ai_terms.creation_rule(goal, sect, "him")) else {}),
     }
 
 
@@ -9092,6 +9838,10 @@ async def heir_plan_impl(gw, character_id: int = 0, max_results: int = 12) -> di
         if hid:
             heir_ids.append(hid)
             heir_meta[hid] = {"is_primary_heir": idx == 0, "in_heir_line": True}
+    for hid in _pf.younger_heirs(sim):           # who shares under partition, one who gets no title today too
+        if hid not in heir_meta:
+            heir_ids.append(hid)
+            heir_meta[hid] = {"is_primary_heir": False, "in_heir_line": True}
 
     # Children (the grooming pool — bare uint IDs in query_character.children).
     child_ids: list[int] = []
@@ -9109,6 +9859,7 @@ async def heir_plan_impl(gw, character_id: int = 0, max_results: int = 12) -> di
         if cid and cid not in seen:
             seen.add(cid)
             ordered.append(cid)
+    family = len(ordered)
     ordered = ordered[: max(1, max_results)]
 
     child_set = set(child_ids)
@@ -9129,10 +9880,7 @@ async def heir_plan_impl(gw, character_id: int = 0, max_results: int = 12) -> di
         edu = edu_raw if isinstance(edu_raw, dict) else {}
         rows.append(_heir_row(sect, is_primary_heir=meta["is_primary_heir"],
                               is_child=is_child, in_heir_line=meta["in_heir_line"],
-                              edu=edu))
-
-    has_conqueror_heir = any(r["conqueror_gate"]["verdict"] == "conqueror" for r in rows)
-    groomable = [r for r in rows if r["is_child"] and r["conqueror_gate"]["verdict"] != "conqueror"]
+                              edu=edu, goal=_seat_events.goal_title() if meta["in_heir_line"] else None))
 
     result = {
         "ruler_id": actor.get("id"),
@@ -9140,51 +9888,33 @@ async def heir_plan_impl(gw, character_id: int = 0, max_results: int = 12) -> di
         "primary_title_id": _as_int(sim.get("primary_title_id") or ruler_sect.get("primary_title_id")),
         "heir_count": len(heir_ids),
         "child_count": len(child_ids),
-        "has_conqueror_heir": has_conqueror_heir,
         "heirs": rows,
-        "groom_targets": [{"id": r["id"], "name": r["name"], "age": r["age"],
-                           "child_martial": r["child_martial"],
-                           "affinity": r["martial_affinity_child_traits"]}
-                          for r in groomable],
         # Honest scope of what this read can and cannot see.
         "legibility": {
-            "phase1_built": ["id", "name", "age", "child_martial", "traits",
-                             "martial_affinity_child_traits", "conqueror_gate",
+            "read": ["id", "name", "age", "child_martial", "traits",
+                             "martial_affinity_child_traits", "skills",
                              "is_primary_heir", "is_child",
                              "education_focus", "education_focus_skill"],
-            "phase2_unresolved": ["guardian_id", "guardian_martial",
+            "not_read": ["guardian_id", "guardian_martial",
                                   "projected_adult_martial_estimate"],
-            "note": ("education_focus / education_focus_skill are now REAL reads "
-                     "(query_heir_education: childhood focus shares the adult focus "
-                     "slot). guardian_id/_martial and projected_adult_martial are null: "
-                     "no read locates a ward's guardian."),
+            "note": ("education_focus is a child's education too. guardian_id, guardian_martial and "
+                     "projected_adult_martial_estimate are null: who a ward's guardian is does not read here."),
         },
         # The acting half of heir planning — which levers the agent can actually fire today.
         "levers": {
             "set_childhood_education_focus": {
-                "today": ("do(intent='set_education_focus', character_id=<child>, "
-                          "args={'focus': 'education_martial'}) — type-checked alias over the crash-hardened "
-                          "SET_FOCUS_APPLY. Childhood and adult focus share ONE slot, so the "
-                          "readback correctly detects success on a child (no false-negative). "
-                          "Verify via inspect(subject='heir_education').education_focus."),
-                "build": "the bridge's set_education_focus write",
+                "today": ("not open to you: no call here reaches a child of yours. The game's AI picks your children's "
+                          "education"),
             },
             "assign_guardian": {
-                "today": ("do(intent='interact', "
-                          "args={'interaction': 'educate_child_interaction', 'target_id': <ward's "
-                          "liege>, 'secondary_actor_id': <guardian>, 'secondary_recipient_id': "
-                          "<ward>}) — the bridge writes both characters into the interaction "
-                          "as the window does (secondary_actor = guardian, secondary_recipient = "
-                          "ward, the script's own mapping). No read shows a ward's guardian: "
-                          "inspect(subject='pending') says whether the engine took the send."),
-                "build": "the bridge's interaction send with two secondary characters",
+                "today": GUARDIAN_CALL if _reopened.on(_reopened.ACTS) else (
+                    "not open to you: no call here names a guardian. The game's AI appoints guardians for your children"),
             },
             "martial_marriage": {
-                "today": ("breed a martial heir by marrying a child/courtier to a high-martial "
-                          "spouse: do(intent='interact', args={'interaction': "
+                "today": ("a marriage of a child or courtier of yours: do(intent='interact', args={'interaction': "
                           "'arrange_marriage_interaction', 'target_id': <their ruler>, "
                           "'secondary_actor_id': <your child>, 'secondary_recipient_id': "
-                          "<martial spouse>, 'send_options': ['matrilineal'] to keep the "
+                          "<the spouse>, 'send_options': ['matrilineal'] to keep the "
                           "children in your dynasty when your child is the bride}). A queued "
                           "send returns verdict:pending; inspect(subject='pending') shows its "
                           "outcome and inspect(subject='character').spouses[].matrilineal the "
@@ -9193,41 +9923,37 @@ async def heir_plan_impl(gw, character_id: int = 0, max_results: int = 12) -> di
             },
             "designate_heir": {
                 "today": ("do(intent='interact', args={'interaction': 'designate_heir_interaction', "
-                          "'target_id': <your child>}) — needs a realm law that allows it "
-                          "(succession_plan levers.designate_heir says whether you have one); "
+                          "'target_id': <your child>}) — succession_plan "
+                          "levers.designate_heir has the game's answer for each child; "
                           "read back with inspect(subject='character', character_id=<you>)"
                           ".designated_heir_id."),
             },
         },
     }
-    if not rows:
+    if family > len(ordered):
+        warnings.append({"code": "truncated", "is_known_limitation": False,
+                         "detail": f"{len(ordered)} of {family} heirs and children listed (max_results)"})
+    if not rows and not ordered:
         warnings.append({"code": "no_heirs_or_children", "is_known_limitation": False,
-                         "detail": "no eligible heirs or children resolved — childless ruler "
-                                   "or a read that returned no family; nothing to groom"})
-    if rows and not has_conqueror_heir and groomable:
-        warnings.append({"code": "no_conqueror_heir", "is_known_limitation": False,
-                         "detail": f"{len(groomable)} groomable child(ren) but NO conqueror heir yet — "
-                                   "set education_martial focus + a high-martial guardian YEARS before "
-                                   "the trough (coming-of-age fixes the adult martial trait at age 16)"})
+                         "detail": "the heirs and children read name nobody"})
     return envelope("heir_plan", result=result, actor=actor, game=gw.game(),
                     warnings=warnings or None, bridge_health=gw.health)
 
 
 async def good_guardian_candidates_impl(gw, character_id: int = 0,
                                         max_results: int = 10) -> dict[str, Any]:
-    """High-martial guardian candidates for a child of the ruler. The education score
-    weights the guardian's matching skill at 0.4x and learning at 0.2x per event
-    (re_heir_guardian_mechanic.md §1), so candidates rank by that score.
+    """Guardian candidates for a child of the ruler, each with his skills and traits, by martial then
+    learning; no score of ours ranks them.
 
-    A guardian must share the ward's court. in_court_candidates are the council, the
+    None of them can be appointed from here (assign_lever_status). in_court_candidates are the council, the
     ruler's spouses and the courtiers search_characters returns for court_of=<ruler>;
-    aspirational_global is the global high-martial list, who must be invited into the
-    court before they can be assigned."""
+    aspirational_global is the global high-martial list."""
     actor, err = await _resolve_actor(gw, character_id, "good_guardian_candidates")
     if err:
         return err
 
     cand: dict[int, dict] = {}
+    _rank = lambda r: tuple(-1 if r[k] is None else r[k] for k in ("martial", "learning"))  # noqa: E731
 
     def _add(sect: dict, source: str):
         # query_character and search_characters rows both carry `id`, and their
@@ -9236,39 +9962,28 @@ async def good_guardian_candidates_impl(gw, character_id: int = 0,
         cid = _as_int(sect.get("id"))
         if not cid or cid == _as_int(actor.get("id")):
             return
-        martial = _skill(sect, "martial")
+        # what the row does not carry is null, never a 0
+        has = sect.get("skills") if isinstance(sect.get("skills"), dict) else {}
+        martial = _skill(sect, "martial") if has.get("martial") is not None else None
         traits = _trait_names(sect)
-        learning = _skill(sect, "learning")
-        # education score proxy (re_heir_guardian_mechanic.md §1c): 0.4*martial + 0.2*learning
-        # + intellect-trait nudge. We only score what we can read.
-        intellect_bonus = 5 if (traits & {"intellect_good_3", "intellect_good_2",
-                                          "intellect_good_1", "shrewd"}) else 0
-        intellect_penalty = 5 if (traits & {"dull", "intellect_bad_1", "intellect_bad_2",
-                                            "intellect_bad_3"}) else 0
-        score = 0.4 * martial + 0.2 * learning + intellect_bonus - intellect_penalty
-        age = _f(sect.get("age"))
+        learning = _skill(sect, "learning") if has.get("learning") is not None else None
+        age = _f(sect.get("age"), None)
         row = {
             "id": cid,
             "name": sect.get("name"),
             "martial": martial,
             "learning": learning,
             "age": age,
-            "is_adult": (age >= 16) if age else None,
-            "good_intellect": bool(intellect_bonus),
-            "bad_intellect": bool(intellect_penalty),
-            "guardian_score": round(score, 2),
+            "is_adult": (age >= 16) if age is not None else None,
+            "skills": has or None,
+            "traits": sorted(traits) if "traits" in sect else None,
             "in_court": source != "global",
             "source": source,
-            "assignable_note": ("in your court: assign as a guardian with "
-                                "do(intent='interact', args={'interaction': "
-                                "'educate_child_interaction', 'target_id': <ward's liege>, "
-                                "'secondary_actor_id': <this id>, 'secondary_recipient_id': "
-                                "<ward>})" if source != "global" else
-                                "GLOBAL high-martial — must be recruited/invited into court "
-                                "before guardianship is possible"),
+            "assignable_note": (("in your court" if source != "global" else "of the whole world, not seen in your court")
+                                + "; appointing a guardian is not open to you, whoever is at court"),
         }
         prev = cand.get(cid)
-        if prev is None or row["guardian_score"] > prev["guardian_score"] or (not prev["in_court"] and row["in_court"]):
+        if prev is None or _rank(row) > _rank(prev) or (not prev["in_court"] and row["in_court"]):
             cand[cid] = row
 
     # (a) In-court reachable: council members (real courtiers) + ruler's spouse(s).
@@ -9301,7 +10016,7 @@ async def good_guardian_candidates_impl(gw, character_id: int = 0,
     if ruler_id:
         court = await gw.read("search_characters",
                               {"filter": "alive", "sort": "martial", "sort_order": "desc",
-                               "max_results": max(10, max_results), "court_of": ruler_id})
+                               "max_results": max(10, max_results), "court_of": ruler_id, "verbose": True})
         court = court if isinstance(court, dict) else {}
         for ch in (court.get("characters") or []):
             if isinstance(ch, dict):
@@ -9310,22 +10025,23 @@ async def good_guardian_candidates_impl(gw, character_id: int = 0,
     # (b) Global high-martial pool (aspirational — recruit-first). sort=martial.
     glob = await gw.read("search_characters",
                          {"filter": "alive", "sort": "martial", "sort_order": "desc",
-                          "max_results": max(10, max_results)})
+                          "max_results": max(10, max_results), "verbose": True})
     glob = glob if isinstance(glob, dict) else {}
     for ch in (glob.get("characters") or []):
         if isinstance(ch, dict):
             _add(ch, "global")
 
     rows = sorted(cand.values(),
-                  key=lambda r: (r["in_court"], r["guardian_score"]), reverse=True)
-    in_court = [r for r in rows if r["in_court"]][: max_results]
+                  key=lambda r: (r["in_court"], _rank(r)), reverse=True)
+    here = [r for r in rows if r["in_court"]]
+    in_court = here[: max_results]
     aspirational = [r for r in rows if not r["in_court"]][: max_results]
 
     result = {
         "ruler_id": actor.get("id"),
-        "scoring": "guardian_score = 0.4*martial + 0.2*learning + intellect_nudge "
-                   "(the game's guardian score) — rank by martial first",
+        "order": "by martial, then by learning",
         "in_court_candidates": in_court,
+        **({"in_court_not_listed": len(here) - len(in_court)} if len(here) > len(in_court) else {}),
         "aspirational_global": aspirational,
         "court_roster_gap": {
             "issue": ("in-court candidates come from the council, the ruler's spouses and "
@@ -9333,19 +10049,34 @@ async def good_guardian_candidates_impl(gw, character_id: int = 0,
                       "over the character database (source='court')"),
             "built": "search_characters court_of=",
         },
-        "assign_lever_status": ("UNVALIDATED: appoint a candidate with do(intent=\"interact\", "
-                                "args={\"interaction\": \"educate_child_interaction\", \"target_id\": "
-                                "<the ward's liege>, \"secondary_actor_id\": <guardian>, "
-                                "\"secondary_recipient_id\": <ward>}). The bridge maps the two "
-                                "secondaries to the engine's slots in an order no readback has "
-                                "confirmed, and no read shows a ward's guardian: "
-                                "inspect(subject=\"pending\") says whether the engine took it."),
+        "assign_lever_status": GUARDIAN_CALL if _reopened.on(_reopened.ACTS) else (
+            "not open to you: the bridge does not send educate_child_interaction to a named "
+            "recipient; the game's AI appoints guardians for your children"),
     }
     return envelope("good_guardian_candidates", result=result, actor=actor,
                     game=gw.game(), bridge_health=gw.health)
 
 
 # --------------------------------------------------------------------------- set_phase
+#: What a call that names a posture is told
+NO_POSTURES = ("there are no named postures: name each axis and give it a value of your own, overrides={axis: value}, "
+               f"from {AXIS_MIN} to {AXIS_MAX} (greed at most {GREED_MAX}); the axes are {', '.join(AXES)}. "
+               "Nothing was written")
+
+
+async def _greed_held(gw, character_id: int, values: dict) -> dict:
+    """The axes to write: the seat's own and greed, held at its value now or at personality_axes.GREED_MAX if that is
+    lower (no other weight opens what greed holds shut)."""
+    written = dict(values)
+    if "greed" not in written:
+        own = await gw.read("get_ai_personality", {"character_id": character_id})
+        own = own if isinstance(own, dict) else {}
+        g = next((d["greed"] for d in (own.get("engine"), own.get("personality")) if isinstance(d, dict)
+                  and isinstance(d.get("greed"), int) and not isinstance(d["greed"], bool)), GREED_MAX)
+        written["greed"] = min(g, GREED_MAX)
+    return written
+
+
 async def steer_impl(gw, character_id: int = 0, personality: dict = None) -> dict[str, Any]:
     """steer: read the personality weights, or write some of them, in the write
     envelope every other write answers.
@@ -9367,6 +10098,10 @@ async def steer_impl(gw, character_id: int = 0, personality: dict = None) -> dic
                             blocked=why_blocked("invalid_argument", summary=refusal),
                             bridge_health=gw.health)
     if not personality:
+        if await foreign_character(gw, character_id):
+            return envelope("steer", ok=False, actor=actor, game=gw.game(), bridge_health=gw.health,
+                            blocked=why_blocked("not_a_player_action", raw_reason="foreign_personality_read",
+                                                summary=FOREIGN_MIND_NOTE + ". Nothing was read"))
         pers = await gw.read("get_ai_personality", {"character_id": character_id})
         if not isinstance(pers, dict) or not pers:
             return envelope("steer", ok=False, actor=actor, game=gw.game(),
@@ -9382,7 +10117,7 @@ async def steer_impl(gw, character_id: int = 0, personality: dict = None) -> dic
         return envelope("steer", result={"personality": pers}, actor=actor, game=gw.game(),
                         bridge_health=gw.health)
 
-    written = dict(personality)
+    written = await _greed_held(gw, character_id, personality)
     params = {"character_id": character_id, **written}
     submitted_on = gw.game().get("date")
     raw = await gw.write("set_ai_personality", params)
@@ -9404,6 +10139,7 @@ async def steer_impl(gw, character_id: int = 0, personality: dict = None) -> dic
     res = {"personality": raw, "written": written,
            "lever": {"shows": lever["shows"], "readback": lever["readback"]}}
     if conf.get("resolved") is not None:
+        _news.note_steer(_as_int(character_id) or _as_int((actor or {}).get("id")), written)
         return envelope("steer", verdict="applied", actor=actor, game=gw.game(),
                         result=dict(res, readback=conf["resolved"]), bridge_health=gw.health)
     if conf.get("refused"):
@@ -9425,20 +10161,6 @@ async def steer_impl(gw, character_id: int = 0, personality: dict = None) -> dic
                     pending=conf_pending(conf, expected_change=f"the axes {sorted(written)} read back as written",
                                          why_pending=why, verify_with="steer()"),
                     bridge_health=gw.health)
-
-
-def phase_of_genome(pers: dict) -> Optional[str]:
-    """The phase whose genome a get_ai_personality reply's engine bytes hold: the
-    one PHASE_GENOME entry that agrees with the engine on every axis the engine
-    reports (the lock map, `personality`, is the write's own record, not a read
-    of the game). None when the engine read is empty or no single phase matches."""
-    engine = (pers or {}).get("engine") or {}
-    if not isinstance(engine, dict) or not engine:
-        return None
-    hits = [name for name, genome in PHASE_GENOME.items()
-            if any(k in engine for k in genome)
-            and all(engine[k] == v for k, v in genome.items() if k in engine)]
-    return hits[0] if len(hits) == 1 else None
 
 
 #: The bridge's personality lock states (bridge/src/personality.cpp,
@@ -9463,47 +10185,38 @@ async def set_phase_impl(gw, phase: str = None, character_id: int = 0,
     if err:
         return err
 
-    if not phase:
-        # Read: the genome, and the phase whose genome the ENGINE holds now (the
-        # personality bytes get_ai_personality reports as `engine`). No phase is
-        # stored anywhere, so the name is derived from the bytes: None when no
-        # phase matches (a hand-tuned genome, or a phase with overrides).
+    if phase:
+        return envelope("set_phase", ok=False, verdict="rejected", actor=actor, game=gw.game(),
+                        blocked=why_blocked("invalid_argument", summary=NO_POSTURES),
+                        bridge_health=gw.health)
+    if not overrides:
+        # Read: the genome the ENGINE holds now (the personality bytes get_ai_personality reports as `engine`)
         pers = await gw.read("get_ai_personality", {"character_id": character_id})
         pers = dict(pers) if isinstance(pers, dict) else {}
         pers["lock_state"] = lock_state_of(pers)
-        return envelope("set_phase", result={"phase": phase_of_genome(pers), "phase_read_from": "engine",
-                                             "genome": pers, "lock_state": pers["lock_state"]},
+        return envelope("set_phase", result={"genome": pers, "lock_state": pers["lock_state"]},
                         actor=actor, game=gw.game(), bridge_health=gw.health)
 
-    if phase not in PHASE_GENOME:
+    refusal = personality_refusal(overrides)
+    if refusal:
         return envelope("set_phase", ok=False, actor=actor, game=gw.game(),
-                        blocked=why_blocked("invalid_argument", summary=f"unknown phase '{phase}'; valid: {', '.join(PHASES)}"),
+                        blocked=why_blocked("invalid_argument", summary=f"overrides: {refusal}"),
                         bridge_health=gw.health)
 
-    if overrides:
-        refusal = personality_refusal(overrides)
-        if refusal:
-            return envelope("set_phase", ok=False, actor=actor, game=gw.game(),
-                            blocked=why_blocked("invalid_argument",
-                                                summary=f"overrides: {refusal}"),
-                            bridge_health=gw.health)
-
     warnings = []
-    genome = dict(PHASE_GENOME[phase])
-    if overrides:
-        genome.update(overrides)
+    genome = await _greed_held(gw, character_id, overrides)
 
     p = dict(genome)
     p["character_id"] = character_id
     pres = await gw.write("set_ai_personality", p)
-    # The personality write IS the phase. Its refusal (a
+    # The personality write is the call. Its refusal (a
     # `success: false`, the bridge's {"error":"memory_access_fault"} from
     # set_ai_personality, the hung gateway's bridge_disconnected) is the verdict,
     # and nothing more is written; it does not become a warning beside "applied".
     refused = reply_refusal(pres)
     if refused:
         return envelope("set_phase", ok=False, verdict="rejected", actor=actor, game=gw.game(),
-                        result={"phase": phase, "genome": genome, "raw": pres},
+                        result={"genome": genome, "raw": pres},
                         blocked=write_blocked(refused, raw=pres if isinstance(pres, dict) else None),
                         bridge_health=gw.health)
 
@@ -9580,7 +10293,7 @@ async def set_phase_impl(gw, phase: str = None, character_id: int = 0,
     # enabled=true).
     # The lock the write left, from the bridge's own reply
     # (set_ai_personality says lock_state and the world_epoch it wrote in). The
-    # In one recorded series the first set_phase reverted in 12 of 32 seats while the reply
+    # In recorded games the first set_phase reverted while the reply
     # returned the declared genome, so `applied` alone could not show it.
     lock_state = lock_state_of(pres)
     if lock_state in ("quarantined", "none"):     # the bridge SAID it is not held
@@ -9589,12 +10302,12 @@ async def set_phase_impl(gw, phase: str = None, character_id: int = 0,
                                     "the genome is not being held against the AI's own "
                                     "rewrites. observe's posture.genome.lock_state reads it "
                                     "again; call set_phase once more if it stays so.")})
-    result = {"phase": phase, "genome": genome,
+    result = {"genome": genome,
               "lock_state": lock_state,
               "world_epoch": (pres.get("world_epoch") if isinstance(pres, dict) else None),
-              # Nothing re-applies the phase after a succession
-              # (the server has no such path); this said True.
-              "auto_repin": False, "repinned_this_reign": True,
+              # The news writes the same axes for the heir once, at the
+              # ruler change (news.carry_posture); steer's axes are not carried.
+              "auto_repin": True, "repinned_this_reign": True,
               # What the per-character AI re-assert did,
               # read from its reply rather than assumed.
               "ai_gate": {"character_id": ai_gate_cid,
@@ -9605,6 +10318,8 @@ async def set_phase_impl(gw, phase: str = None, character_id: int = 0,
                                      (ai_gate.get("reason") or ai_gate.get("error")
                                       if isinstance(ai_gate, dict) else "no_reply")
                                      or "no_confirmation")}}
+    # The seat's axes, carried to the heir at the ruler change (news.carry_posture)
+    _news.note_posture(_as_int(character_id) or _as_int((actor or {}).get("id")), overrides)
     # A personality write the bridge did not confirm (sent_no_confirmation) is
     # not applied either: the session guard's one rule says what it is.
     return unwitnessed_applied(
@@ -9625,10 +10340,20 @@ def _build_refusal_summary(raw: dict) -> str:
     construction validity's reasons, as the game's tooltip shows them."""
     given = [x for x in (raw.get("engine_reasons") or []) if x]
     lines = [x for x in (engine_text(y) for y in given) if x]
+    # a condition that holds is no reason: said only when the game names nothing else
+    lines = [x for x in ("; ".join(p for p in y.split("; ") if not p.startswith("met: ")) for y in lines) if x] or lines
     if given and not lines:
         return "the game refuses: " + NO_GAME_DETAIL
+    if len(lines) == 1 and re.fullmatch(r"Missing gold \d+", lines[0]):
+        return f"the game refuses: {lines[0]}{_buildings_read.GOLD_SO_FAR}"
     return ("the game refuses: " + "; ".join(lines)) if lines else ""
 
+
+#: A guardian for a child of your court (00_education_interactions.txt; the bridge checks both are of your court)
+GUARDIAN_CALL = ("do(intent='interact', args={'interaction': 'educate_child_interaction', 'target_id': <yourself>, "
+                 "'secondary_actor_id': <guardian: you or an adult of your court with fewer than two wards>, "
+                 "'secondary_recipient_id': <the child, of your court, without a guardian>}). "
+                 "The game's AI also appoints guardians for your children")
 
 #: The game's imprison interaction. imprison_rows is its one builder: the
 #: imprison_targets enumeration and discover(what='targets', action='imprison')
@@ -9650,12 +10375,12 @@ IMPRISON_INTERACTION = "imprison_interaction"
 #: (is_ai = no: no grounds needed) is never the agent's.
 _SEND_CHECK_SENTENCES: dict = {
     "interaction_not_valid_for_target": "the game does not allow this imprisonment now",
-    "send_conditions_not_met": "the game will not let you send it (your ruler is run by the game's AI, so "
-                               "it needs grounds to imprison him or a struggle you are involved in, and no "
+    "send_conditions_not_met": "the game will not let you send it now (of a ruler its AI runs, as yours is, it asks grounds to "
+                               "imprison him or a struggle you are involved in, where a player pays with tyranny; and that you did no "
                                "hostile act in the last 10 days)",
     "target_would_reject": "the game says he would refuse",
     "send_cost_unaffordable": "you cannot pay what it costs",
-    "target_not_found": "this character no longer exists",
+    "target_not_found": "this character was not found",
 }
 
 
@@ -9686,11 +10411,18 @@ def _send_check_blocked(chk: Optional[dict]) -> Optional[dict]:
 #: The send pipeline's refusal codes for any interaction, as a player reads
 #: them (imprisonment has its own sentences above).
 _SEND_CHECK_WORDS: dict = {
+    "secondary_actor_required": "its send names a second character, args.secondary_actor_id; the send runs the game's check with him",
+    "secondary_recipient_required": "its send names args.secondary_recipient_id; the send runs the game's check with him",
+    "war_id_required": "its send names the war, args.war_id; the send runs the game's check with it",
+    "title_id_required": "its send names a title, args.title_id; the send runs the game's check with it",
+    "target_must_be_yourself": "target_id must be your own ruler",
+    "asked_as_played_unavailable": "this build cannot ask it as for a played ruler, so it is not asked",
+    **_scheme_window.SEDUCE_REFUSED,
     "interaction_not_valid_for_target": "the game does not allow this interaction between you and him now",
     "send_conditions_not_met": "the game will not let you send it now",
     "target_would_reject": "the game says he would refuse",
     "send_cost_unaffordable": "you cannot pay what it costs",
-    "target_not_found": "this character no longer exists",
+    "target_not_found": "this character was not found",
 }
 
 #: What discover(what="acceptance") does NOT check when the send pipeline cannot
@@ -9699,8 +10431,8 @@ _SEND_CHECK_WORDS: dict = {
 #: interaction (ai_eval_hook.cpp process_acceptance_query), and
 #: `would_accept` is the actor's own AI choosing to send it to the forced target.
 ACCEPTANCE_NOT_CHECKED = ("the game's validity check for this actor and recipient (the one the send runs) "
-                          "was not run: valid is the interaction type's own flag, true for every "
-                          "interaction, and your_ai_would_send is your AI's choice to send it, not his answer")
+                          "was not run, nor was his answer read: interaction_known is the interaction type's own flag, "
+                          "true for every interaction")
 
 
 #: The interactions whose send names the war it is about (the bridge's war_id, the window's target war):
@@ -9714,19 +10446,34 @@ WAR_ACCEPTANCE_MAX = 8
 #: head of faith's claim). The bridge's check takes no title, so for these its verdict is not the send's.
 TITLE_SCOPED_INTERACTIONS = frozenset({"revoke_title_interaction", GRANT_TITLES_INTERACTION,
                                        "buy_claim_interaction", "hof_ask_for_claim_interaction"})
-TITLE_NOT_CHECKED = ("the game's check ran without a title (the check takes none), and this interaction's send "
-                     "names one: the verdict here is not the send's; the send runs the game's check again "
-                     "with its title")
+TITLE_NOT_CHECKED = ("the game's check ran without a title, and this interaction's send names one: the verdict here is "
+                     "not the send's. Pass title_id, the title it is about")
+#: The library that answered took no title: its row does not name the one it was asked with
+TITLE_NOT_TAKEN = ("the game's check here takes no title, and this interaction's send names one: the verdict here is not the "
+                   "send's; the send runs the game's check again with its title")
 #: A marriage's send names the two to be married (the pair); acceptance takes no pair
 PAIR_NOT_CHECKED = ("the game's check ran without the two to be married, and a marriage's send names them: the "
                     "verdict here is not the send's. query(domain='marriage_candidates') checks each row with "
                     "its own pair")
-#: War 0 is a real war id, but the bridge's check reads a war id of 0 as none
+#: Ending an entrenched regency: the game asks a player, not an AI ruler, for a parting gift
+GIFT_NOT_CHECKED = ("the send names one parting gift, which the check does not ask for: send_options with one of "
+                    + ", ".join(_diarchy.PARTING_GIFTS) + "; the send runs the game's check of the one you name")
+#: War 0 is a real war id, which an older library's check reads as none (its row does not name the war)
 WAR_ZERO_NOT_CHECKED = ("this war's id is 0, which the game's check reads as no war: the verdict here is not "
                         "the send's")
 
 
-def _acceptance_fields(chk: dict) -> dict[str, Any]:
+#: An interaction's cost block is all the check returns; what its effect takes as it lands (pay_short_term_gold, add_piety
+#: in common/character_interactions) is not in it, and a gift's sum moves with the recipient's greed, a hidden number
+PRICE_NOT_READ = ("the game's check names no price before the send; some acts take one as they land, which this read does not "
+                  "have: a gift takes gold from your spending money, buying a claim takes piety, recruiting a guest gold")
+
+
+#: What the game's window says of an interaction whose title, pair or war is not named yet: no refusal of the send
+NO_TARGET_NAMED = "No target selected"
+
+
+def _acceptance_fields(chk: dict, interaction_type: str = "") -> dict[str, Any]:
     """One query_interaction_check row as discover(what="acceptance") gives it: sendable, his answer and score,
     would_accept, the chance of a maybe, the game's price, and the refusal in the game's words."""
     sendable = chk.get("sendable") is True
@@ -9738,11 +10485,15 @@ def _acceptance_fields(chk: dict) -> dict[str, Any]:
     if out["would_accept"] is None and sendable:
         out["he_decides"] = maybe_words(chk)
     if isinstance(chk.get("engine_cost"), dict):
-        out["price"] = chk["engine_cost"]     # The game's own price for this actor and recipient
+        cost = chk["engine_cost"]             # The game's own price for this actor and recipient
+        out.update({"price": cost} if cost else {"price_not_read": PRICE_NOT_READ})
     if not sendable:
         code = str(chk.get("refused_by") or "unknown")
-        said = _SEND_CHECK_WORDS.get(code, f"the game's check refused it ({code})")
+        words = _SEND_CHECK_SENTENCES if interaction_type == IMPRISON_INTERACTION else _SEND_CHECK_WORDS
+        said = words.get(code, f"the game's check refused it ({code})")
         out["refused"] = map_raw_reason(code, summary=f"{said}: {chk.get('engine_reason') or NO_GAME_DETAIL}")
+    if (plain := _so.plain_only(interaction_type, chk)):
+        out["asked_plain"] = plain
     return out
 
 
@@ -9756,9 +10507,18 @@ def _check_row(res: Any, target_id: int) -> Optional[dict]:
 def _scope_not_checked(out: dict, note: str) -> None:
     """A verdict the check gave without the send's own scope: said so, and a refusal is not final."""
     out["not_checked"] = note
+    if out.get("sendable") is True:
+        out.update(sendable=None, would_accept=None)      # a yes to less than the send names is no yes to the send
+    if isinstance(out.get("refused"), dict) and str(out["refused"].get("summary") or "").endswith(NO_TARGET_NAMED):
+        out.pop("refused")                                # only what the check was not told is missing: no refusal
+        out.update(sendable=None, would_accept=None)
     if isinstance(out.get("refused"), dict):
         out["refused"]["retry"] = "the send runs the game's check again with what it names"
         out["refused"]["not_checked"] = note
+
+
+#: What the bridge's door keeps back in words of its own (mcp_server._send_and_wait: `detail` is a sentence for the seat)
+_DOOR_SAYS = ("not_a_player_action", "invalid_argument", "read_timeout")
 
 
 async def _war_acceptance(gw, interaction_type: str, target_id: int, actor_id: int, base: dict) -> dict[str, Any]:
@@ -9767,7 +10527,11 @@ async def _war_acceptance(gw, interaction_type: str, target_id: int, actor_id: i
     as the send makes it, nothing sent. One war: its verdict at the top; several: one row per war in by_war."""
     intent = WAR_SCOPED_INTERACTIONS[interaction_type]
     leader = actor_id if intent == "call_ally" else target_id
-    wars = await _all_wars(gw)
+    try:
+        wars = await _all_wars(gw)
+    except WarsUnread:
+        return envelope("discover", ok=False, game=gw.game(), bridge_health=gw.health,
+                        blocked=why_blocked("read_timeout", raw_reason="wars_unread", summary="the war list did not read; nothing was checked"))
     led = [w for w in wars if leader in (w.get("attacker_id"), w.get("defender_id"))]
     if not led:
         fights = [w for w in wars if leader in (w.get("attackers") or []) + (w.get("defenders") or [])]
@@ -9777,7 +10541,7 @@ async def _war_acceptance(gw, interaction_type: str, target_id: int, actor_id: i
                    f"{'' if intent == 'call_ally' else 's'} none"
                    + (f" (fights in {', '.join(str(w.get('war_id')) for w in fights)} without leading it)"
                       if fights else "")
-                   + ": nothing was checked (the game's check needs the war)")
+                   + " in the wars read now: nothing was checked (the game's check needs the war)")
         return envelope("discover", ok=False, game=gw.game(), bridge_health=gw.health,
                         result=dict(base, wars_checked=0), blocked=why_blocked(gate, summary=summary))
     rows: list = []
@@ -9794,8 +10558,10 @@ async def _war_acceptance(gw, interaction_type: str, target_id: int, actor_id: i
             row["unread"] = ("the game's check did not answer: "
                              + str(raw.get("reason") or raw.get("error") or "no reply"))
         else:
-            row.update(_acceptance_fields(chk))
-            if wid == 0:
+            row.update(_acceptance_fields(chk, interaction_type))
+            if intent == "call_ally" and row.pop("price_not_read", None):
+                row["price"] = await call_ally_price(gw, target_id, side)      # taken as he joins: not in the check's cost
+            if wid == 0 and "war_id" not in chk:
                 _scope_not_checked(row, WAR_ZERO_NOT_CHECKED)
             elif row["sendable"]:
                 row["do_call"] = {"intent": intent, "args": {"war_id": wid, ("ally_id" if intent == "call_ally"
@@ -9804,6 +10570,8 @@ async def _war_acceptance(gw, interaction_type: str, target_id: int, actor_id: i
     out = dict(base, checked=("the send's own checks with the war it names (the game's validity, the send "
                               "conditions, his refusal, the cost) and his pre-answer; nothing was sent"),
                wars_checked=len(rows))
+    if (wl := _oe.told("interaction", interaction_type, _oe.tier_now(actor_id), traits=_oe.traits_now(actor_id))):
+        out["window_lists"] = wl
     if len(led) > len(rows):
         out["wars_not_checked"] = [_as_int(w.get("war_id")) for w in led[len(rows):]]
     if len(rows) == 1:
@@ -9817,7 +10585,7 @@ async def _war_acceptance(gw, interaction_type: str, target_id: int, actor_id: i
     return envelope("discover", result=out, game=gw.game(), bridge_health=gw.health)
 
 
-async def acceptance_impl(gw, interaction_type: str, target_id: int, actor_id: int) -> dict[str, Any]:
+async def acceptance_impl(gw, interaction_type: str, target_id: int, actor_id: int, title_id: int = 0) -> dict[str, Any]:
     """discover(what="acceptance"): the send's own checks for one recipient, nothing sent.
 
     The old read said
@@ -9826,8 +10594,8 @@ async def acceptance_impl(gw, interaction_type: str, target_id: int, actor_id: i
     ACCEPTANCE_NOT_CHECKED). This runs query_interaction_check, the send pipeline's own
     steps (the game's validity with its sentence, the send conditions, the recipient's
     refusal, the cost) and the recipient's pre-answer, with what the send names (the war of a
-    call to arms: WAR_SCOPED_INTERACTIONS), so the two cannot disagree. An interaction whose send names
-    what the check cannot take (a title, a marriage's pair) says so beside its verdict. An interaction
+    call to arms: WAR_SCOPED_INTERACTIONS; the title, `title_id`), so the two cannot disagree. Checked
+    without what its send names (no title given, a marriage's pair), it says so beside its verdict. An interaction
     the pipeline cannot check falls back to the old read, which then says what it did not check."""
     if not interaction_type or not _as_int(target_id):
         return envelope("discover", ok=False, game=gw.game(), bridge_health=gw.health,
@@ -9840,25 +10608,45 @@ async def acceptance_impl(gw, interaction_type: str, target_id: int, actor_id: i
     actor_id = _as_int(actor_id) or _as_int((actor or {}).get("id"))
     base = {"interaction_type": interaction_type, "actor_id": actor_id or None,
             "target_id": _as_int(target_id)}
+    title_id = _as_int(title_id)
+    if title_id and interaction_type not in TITLE_SCOPED_INTERACTIONS:
+        return envelope("discover", ok=False, game=gw.game(), bridge_health=gw.health, result=base,
+                        blocked=window_args_refused({"interaction": interaction_type, "title_id": title_id}))
     if interaction_type in WAR_SCOPED_INTERACTIONS:
         return await _war_acceptance(gw, interaction_type, _as_int(target_id), actor_id, base)
     res = await gw.read("query_interaction_check",
                         {"actor_id": actor_id, "interaction_type": interaction_type,
-                         "candidates": [_as_int(target_id)]})
+                         "candidates": [_as_int(target_id)], **({"title_id": title_id} if title_id else {})})
     res = res if isinstance(res, dict) else {}
     chk = _check_row(res, target_id)
     if chk is not None:
-        fields = _acceptance_fields(chk)
+        fields = _acceptance_fields(chk, interaction_type)
+        titled = bool(title_id) and _as_int(chk.get("title_id")) & 0xFFFFFF == title_id & 0xFFFFFF
         sendable = fields["sendable"]
         out = dict(base, checked="the send's own checks (the game's validity, the send conditions, "
                                  "his refusal, the cost) and his pre-answer; nothing was sent", **fields)
-        if interaction_type in TITLE_SCOPED_INTERACTIONS:
-            _scope_not_checked(out, TITLE_NOT_CHECKED)
+        if title_id:
+            out["title_id"] = title_id
+        if interaction_type in (*TITLE_SCOPED_INTERACTIONS, CLAIM_LIEGE_TITLE) and not titled:
+            _scope_not_checked(out, TITLE_NOT_TAKEN if title_id else TITLE_NOT_CHECKED)
         elif interaction_type == MARRIAGE_INTERACTION:
             _scope_not_checked(out, PAIR_NOT_CHECKED)
-        if interaction_type == HOF_GOLD_INTERACTION:
-            # The score's terms from the file, with the ones read here put in
-            out["acceptance_terms"] = await hof_gold_terms(gw, actor_id, _as_int(target_id))
+        elif interaction_type == _diarchy.DISMISS_ENTRENCHED:
+            _scope_not_checked(out, GIFT_NOT_CHECKED)
+        elif sendable and (kin := await _kin_guard(gw, interaction_type, actor_id, _as_int(target_id))
+                           or await _execution_guard(gw, actor_id, {"interaction": interaction_type})
+                           or (await _convert_at_war_guard(gw, actor_id, _as_int(target_id))
+                               if interaction_type == CONVERT_AT_WAR else None)) is not None:
+            sendable = False                                     # the guards the send itself has
+            out.update(sendable=False, would_accept=False, refused=kin)
+        if out["sendable"] is True and interaction_type in _reopened.schemes():
+            # what the window shows a player before he starts; without it the send is refused, so the check is not a yes
+            shown, why = await _read_scheme_window(gw, actor_id, _as_int(target_id), interaction_type)
+            if shown is None:
+                sendable = False
+                out.update(sendable=False, would_accept=False, refused=scheme_window_refusal(why))
+            else:
+                out["before_you_start"] = shown
         if interaction_type == GRANT_TITLES_INTERACTION:
             # The reason the game gives no words for (a landed recipient outside your realm), and what the
             # grant changes in a later price
@@ -9868,24 +10656,30 @@ async def acceptance_impl(gw, interaction_type: str, target_id: int, actor_id: i
             fx = await grant_price_effects(gw, actor_id, _as_int(target_id))
             if fx is not None:
                 out["changes_later_prices"] = fx
+        if (wl := _oe.told("interaction", interaction_type, _oe.tier_now(actor_id), traits=_oe.traits_now(actor_id))):
+            out["window_lists"] = wl
         # the idle hint re-arms on any answer but a no (a maybe is worth sending); not a claim of acceptance
         _news.note_acceptance(actor_id, interaction_type, sendable and chk.get("answer") != "no",
                               chk.get("accept_score"), (gw.game() or {}).get("date"))
-        if sendable:
+        if out["sendable"] is True:
             out["do_call"] = {"intent": "interact",
-                              "args": {"interaction": interaction_type, "target_id": _as_int(target_id)}}
+                              "args": {"interaction": interaction_type, "target_id": _as_int(target_id),
+                                       **({"title_id": title_id} if titled else {}),
+                                       **({"confirm_ends_scheme": True} if _scheme_window.may_end_one(out.get("before_you_start")) else {})}}
         return envelope("discover", result=out, game=gw.game(), bridge_health=gw.health)
     code = str(res.get("reason") or res.get("error") or "")
     if code and code != "interaction_not_checkable":
         return envelope("discover", ok=False, game=gw.game(), bridge_health=gw.health,
                         result=dict(base, raw=res),
-                        blocked=map_raw_reason(code, summary=f"the send check did not run: {code}"))
+                        blocked=map_raw_reason(code, summary=str(res.get("detail") if code in _DOOR_SAYS and res.get("detail")
+                                                                 else f"the send check did not run: {code}")))
     old = await gw.read("query_interaction_acceptance",
                         {"interaction_type": interaction_type, "target_id": _as_int(target_id),
                          "actor_id": actor_id})
     old = old if isinstance(old, dict) else {}
     # The old read's `would_accept` is the actor's own AI choosing to send it, not the recipient's answer
-    out = dict(base, interaction_known=old.get("valid"), your_ai_would_send=old.get("would_accept"),
+    # (its script can read what no screen shows of the recipient), so it is not served
+    out = dict(base, interaction_known=old.get("valid"),
                not_checked=ACCEPTANCE_NOT_CHECKED,
                checked_by=("the send pipeline cannot check this interaction (interaction_not_checkable)"
                            if code else "the send check did not answer"))
@@ -9963,7 +10757,7 @@ async def imprison_rows(gw, actor_id: int, target_ids: list) -> list:
         row: dict[str, Any] = {
             "do_call": {"intent": "interact",
                         "args": {"interaction": IMPRISON_INTERACTION, "target_id": t}},
-            "grounds": ann.get("reasons") or [],
+            "grounds": ann["reasons"] if isinstance(ann.get("reasons"), list) else "unread",
             "blocked": _send_check_blocked(chk),
         }
         if isinstance(chk, dict):
@@ -9975,8 +10769,17 @@ async def imprison_rows(gw, actor_id: int, target_ids: list) -> list:
                 chance = _maybe_chance_pct(chk)
                 if chance is not None:
                     row["chance_pct"] = chance
+            if (plain := _so.plain_only(IMPRISON_INTERACTION, chk)):
+                row["asked_plain"] = plain
         rows.append(row)
     return rows
+
+
+#: How many of the ruler's vassals imprison_target_rows puts to the game's check when no one is named
+IMPRISON_LISTED = 40
+#: Whom that list covers, said beside it
+IMPRISON_COVERS = (f"this tool puts your first {IMPRISON_LISTED} direct vassals to the game's check; anyone else, a courtier too: "
+                   "candidates=[<character ids>]")
 
 
 async def imprison_target_rows(gw, actor_id: int,
@@ -10002,7 +10805,7 @@ async def imprison_target_rows(gw, actor_id: int,
             # a read that did not come back, never "no vassal".
             return [], [], why_blocked("read_timeout", raw_reason="query_realm_unread",
                                        summary="the realm read did not come back, so no vassal was checked")
-        vassals = [v for v in (realm.get("vassals") or [])[:40] if isinstance(v, dict)]
+        vassals = [v for v in (realm.get("vassals") or [])[:IMPRISON_LISTED] if isinstance(v, dict)]
         ids = [v.get("id") for v in vassals]
         names = {v.get("id"): v.get("name") for v in vassals}
     available, unavailable = [], []
@@ -10030,20 +10833,28 @@ def decision_eval_rows(res, requested) -> tuple[list, Optional[dict]]:
     the rows that were asked for. Returns (rows, blocked|None)."""
     res = res if isinstance(res, dict) else {}
     if res.get("error"):
-        return [], map_raw_reason(str(res.get("error")), summary=str(res.get("hint") or res.get("error")))
+        return [], map_raw_reason(str(res.get("error")), summary=str(res.get("error")))
+    if not res:
+        return [], why_blocked("read_timeout", summary="the decisions did not read: ask again")
     if "valid_only" not in res and "considered" not in res:
         n = len(res.get("decisions") or []) if isinstance(res.get("decisions"), list) else 0
         return [], why_blocked(
             "not_evaluated",
             summary=(f"the bridge answered with its unevaluated list of {n} decision names, "
-                     f"not an evaluation of the {len(requested or [])} asked for; this build "
-                     "cannot evaluate decisions (re-check after a bridge update)"),
+                     f"not an evaluation of the {len(requested or [])} asked for"),
             measured={"requested": len(requested or []), "listed_unevaluated": n})
     want = {str(x) for x in (requested or [])}
-    rows = [d for d in (res.get("decisions") or []) if isinstance(d, dict)
+    rows = [hidden_decision(d) if d.get("shown") is False else d
+            for d in (res.get("decisions") or []) if isinstance(d, dict)
             and (not want or str(d.get("id") or d.get("name")) in want
                  or str(d.get("hash")) in want)]
     return rows, None
+
+
+def hidden_decision(d: dict) -> dict:
+    """The row of a decision the game does not show him: that, and nothing a window would say only of a shown one (its
+    conditions, its price, whether he could pay it)."""
+    return {**{k: d[k] for k in ("id", "name", "hash") if k in d}, "shown": False, "available": False}
 
 
 def decision_unmatched(res) -> Optional[list]:
@@ -10057,7 +10868,7 @@ def decision_unmatched(res) -> Optional[list]:
 
 
 #: Modifiers that cut a ruler's income, each with the decision whose is_shown holds only while he has it (so the
-#: game's own decision list says whether he has it) and what it costs (common/modifiers, 1.18)
+#: game's own decision list says whether he has it) and what it costs (common/modifiers)
 INCOME_MODIFIERS = {"vow_of_poverty_modifier": ("renounce_vow_of_poverty_decision", "monthly income -20%")}
 INCOME_MODIFIER_READ = "the game's own decision list: its removing decision is shown only while you have it"
 
@@ -10077,36 +10888,94 @@ async def income_modifiers(gw, me: Optional[int]) -> list:
         d = next((r for r in rows if str(r.get("name") or r.get("id")) == dec), None)
         if not isinstance(d, dict) or d.get("shown") is not True:
             continue
+        row = _decision_row(d)
         out.append({"modifier": mod, "effect": eff, "removed_by": dec, "read": INCOME_MODIFIER_READ,
-                    "blocked": _decision_row(d).get("blocked")})
+                    "blocked": row.get("blocked"), **({"not_checked": row["not_checked"]} if "not_checked" in row else {})})
     return out
 
 
-def ai_potential_words(name: Any) -> str:
-    """Why the game refuses the seat's take of decision `name` on its ai_potential, with that block's conditions
-    from the game's files (one of them is false now)."""
-    import event_prices as _ep  # noqa: PLC0415
-    conds = _ep.decision_ai_potential(name)
-    return (f"{name}: the game refuses your take until its ai_potential holds (your take runs the game's AI check); "
-            + ("one of these is false now: " + "; ".join(conds) if conds else
-               "its conditions were not read from the game's files"))
+def ai_potential_words(name: Any, holds: bool = False, price_read: bool = True, unasked: str = "") -> str:
+    """Why the seat's take of decision `name` was refused on ai_potential: said, not explained. The conditions are how
+    the game's AI decides, and no window shows them. `holds`: the listing read the decision's own conditions and price
+    too, and they pass, so what refuses is this toolkit's way to it and not the decision (a take does not read them).
+    `unasked`: what that verdict leaves out (event_prices.decision_unasked), said with it."""
+    if holds:
+        return (f"{name}: the game shows it, and its own conditions hold for your ruler, "
+                + (f"but not asked: {unasked}" if unasked else "so a player could take it now"
+                   + ("" if price_read else " if he can pay it (the price was not read)")) + ". This toolkit "
+                "takes a decision through your ruler's AI, which does not take this one now; why is not told")
+    return f"{name}: the game does not take this decision now for a ruler its AI runs, as yours is; why is not told"
 
 
-def _decision_row(d: dict) -> dict:
+#: The refusals a wait still running gives, among other causes
+WAIT_REFUSALS = {"decision_unavailable", "interaction_not_valid_for_target"}
+
+
+def wait_words(intent: str, args: dict) -> str:
+    """The wait between two uses that the window of a refused decision or interaction lists, and that no read says whether it
+    is what refused; "" for one that lists none."""
+    fam, key = (("decision", args.get("decision")) if intent == "take_decision" else
+                ("interaction", args.get("interaction") or args.get("interaction_type")))
+    wl = _oe.told(fam, key) or {}
+    waits = [f"{wl[k]}{end}" for k, end in (("again_after", ""), ("again_after_with_him", " with the same person")) if wl.get(k)]
+    return (f"its window lists a wait before it can be used again: {', '.join(waits)}. Whether that is what refuses it now "
+            "is not read") if waits else ""
+
+
+async def _decision_hidden(gw, name: Any, character_id: Any) -> bool:
+    """Whether the game does not show the ruler this decision now: asked after a refused take, whose own order of tests
+    names a price or the AI's own check first. False too when it did not read."""
+    res = await gw.read("list_decisions_annotated", {"character_id": _as_int(character_id), "decisions": [str(name)]})
+    rows, _refused = decision_eval_rows(res, [str(name)])
+    return any(d.get("shown") is False for d in rows if isinstance(d, dict))
+
+
+#: a choice the bridge has no list of: sent all the same, the game would pick for the ruler and charge it
+CHOICE_UNLISTED = "its window has you choose a person, title or place, and this toolkit cannot list or send that choice"
+
+#: a listed choice while the switch that sends it is off: the game's own AI would make it
+OPTION_OFF = "its window has a choice, and this toolkit was started without the switch that sends one"
+
+#: a listed choice of a decision he may take: whether any of the list is open is not in this row
+OPTIONS_UNASKED = ("its window has a list, and perhaps none of it is open now: take_decision with option='list' takes nothing and names "
+                   "the options open to you, or those shown and shut. Without `option` it is taken at once when just one is open")
+
+
+def _decision_row(d: dict, tier: Any = None, traits: Any = None) -> dict:
     """One evaluated decision as do(action_class="decisions") lists it: the engine's
     verdict and its reasons (the failed requirement keys), or the fault that kept
     the engine from reaching one."""
     name = d.get("id") or d.get("name") or d.get("hash")
     row = {"label": name,
            "do_call": {"intent": "take_decision", "args": {"decision": name}}}
-    if d.get("eval_error") or d.get("eval_wedged") or d.get("eval_skipped"):
+    if (wl := _oe.told("decision", name, tier, traits=traits)):
+        row["window_lists"] = wl
+    if ai_terms.closed_decision(name):
+        row.pop("window_lists", None)
+        row["blocked"] = why_blocked("not_a_player_action", raw_reason="decision_terms_for_ai",
+                                     summary=ai_terms.closed_decision(name))
+    elif d.get("shown") is False:              # before any condition or price: a window has neither of it
+        row.pop("window_lists", None)
+        row["blocked"] = why_blocked("decision_not_shown",
+                                     summary=f"{name}: the game does not show it to this ruler now",
+                                     measured={"shown": False})
+    elif d.get("eval_error") or d.get("eval_wedged") or d.get("eval_skipped"):
         how = ("skip-listed (its evaluation hangs the engine)" if d.get("eval_skipped")
                else "the engine's evaluation faulted")
         row["blocked"] = why_blocked(
             "decision_eval_faulted", summary=f"{name}: {how}; no verdict was reached",
             measured={k: d[k] for k in ("eval_wedged", "eval_skipped", "skip_origin") if k in d})
+    elif d.get("choice") == "unlisted" and d.get("available") is not False:
+        row["blocked"] = why_blocked("engine_unreachable", raw_reason="decision_choice_unlisted", summary=f"{name}: {CHOICE_UNLISTED}")
+    elif d.get("choice") == "option" and d.get("available") is not False and not _reopened.on(_reopened.ACTS):
+        row["blocked"] = why_blocked("engine_unreachable", raw_reason="decision_option_unavailable", summary=f"{name}: {OPTION_OFF}")
     elif d.get("available"):
+        import event_prices as _ep  # noqa: PLC0415
         row["blocked"] = None
+        if unasked := _ep.decision_unasked(name):
+            row["not_checked"] = unasked
+        if d.get("choice") == "option":        # the game's check of a decision does not ask its options
+            row["options"] = OPTIONS_UNASKED
     else:
         fails = [str(f) for f in (d.get("failures") or [])]
         if d.get("failure_key_unwitnessed") and (d.get("valid") is False or d.get("cost_ok") is False):
@@ -10116,25 +10985,70 @@ def _decision_row(d: dict) -> dict:
                 "decision_reason_unwitnessed",
                 summary=f"{name}: not available; the failed requirement's name was not read",
                 measured={"failures": fails, "failure_key_unwitnessed": True})
+        elif "asked_as_played_unavailable" in fails:
+            row["blocked"] = why_blocked("engine_unreachable", raw_reason="asked_as_played_unavailable",
+                                         summary=f"{name}: the game gives a ruler its AI runs other terms for it than a player's, "
+                                                 "and this build cannot ask it as for a player")
         elif "ai_potential_not_met" in fails:
-            # A recorded game read renounce_vow_of_poverty_decision available and valid, and the take was
-            # refused "Does not fulfill ai_potential" twice: the seat's take runs the game's AI check; its conditions
-            row["blocked"] = why_blocked("ai_potential_not_met", summary=ai_potential_words(name),
-                                         measured={"failures": fails, "ai_potential": False})
+            # valid, and refused all the same: the seat's take runs the check the game keeps for its own AI
+            import event_prices as _ep  # noqa: PLC0415
+            row["blocked"] = why_blocked("ai_potential_not_met", summary=ai_potential_words(
+                name, holds=fails == ["ai_potential_not_met"] and d.get("afford_ok") is not False,
+                price_read=d.get("afford_ok") is True, unasked=_ep.decision_unasked(name)), measured={"failures": fails})
         elif fails == ["cannot_afford_decision"]:
             row["blocked"] = why_blocked("cannot_afford", summary=f"{name}: cannot afford it now",
                                          measured={"cost": d.get("cost")})
         elif fails:
             row["blocked"] = why_blocked("decision_unavailable", summary=f"{name}: " + ", ".join(fails),
                                          measured={"failures": fails})
-        elif d.get("shown") is False:
-            row["blocked"] = why_blocked("decision_not_shown",
-                                         summary=f"{name}: the game does not show it to this ruler (is_shown is false)",
-                                         measured={"shown": False})
         else:
             row["blocked"] = why_blocked("gate_introspection_unavailable",
                                          summary=f"{name}: not available and the engine gave no reason")
     return row
+
+
+async def decision_why_impl(gw, decision: Any, character_id: int = 0) -> dict[str, Any]:
+    """discover(what="decision_why_blocked"): one decision, by its key, put to the game: what do(action_class="decisions")
+    says of it (_decision_row), so one the game does not show him gets that word and nothing of its conditions."""
+    actor, err = await _resolve_actor(gw, character_id, "discover")
+    if err:
+        return err
+    me = _as_int(character_id) or _as_int((actor or {}).get("id"))
+
+    def no(blocked: dict) -> dict:
+        return envelope("discover", ok=False, actor=actor, game=gw.game(), blocked=blocked, bridge_health=gw.health)
+    name = str(decision or "").strip()
+    if not name:
+        return no(why_blocked("missing_required_argument", summary="decision_why_blocked needs decision_type, the decision's key",
+                              fix={"rejected_fields": ["decision_type"]}))
+    asked = [name] if name.endswith("_decision") or ai_terms.closed_decision(name) else [name, name + "_decision"]
+    res = await gw.read("list_decisions_annotated", {"character_id": me, "decisions": asked})
+    rows, refused = decision_eval_rows(res, asked)
+    if refused is not None:
+        return no(refused)
+    if not rows:
+        if decision_unmatched(res) and not res.get("partial"):
+            return no(why_blocked("unknown_decision", summary=f"the game has no decision named {name[:80]}; "
+                                                              "discover(what='decisions') lists the names",
+                                  measured={"unknown": [name[:80]]}))
+        return no(why_blocked("read_timeout", summary=f"{name[:80]} did not read: ask again"))
+    row = _decision_row(rows[0], _oe.tier_now(me), _oe.traits_now(me))
+    return envelope("discover", actor=actor, game=gw.game(), bridge_health=gw.health,
+                    result={"decision": row["label"], "available": row["blocked"] is None,
+                            **{k: row[k] for k in ("blocked", "not_checked", "window_lists") if row.get(k)},
+                            **({"do_call": row["do_call"]} if row["blocked"] is None else {})})
+
+
+def names_not_found(asked: Any, have: Any, what: str) -> list:
+    """The warning for the names a caller asked about that the read does not list; [] when it lists all."""
+    gone = [str(c) for c in asked or [] if str(c) not in {str(h) for h in have}]
+    return [{"code": "names_not_found", "names": gone,
+             "detail": f"not among the {what} read: {', '.join(gone)}"}] if gone else []
+
+
+def list_unread(what: str) -> dict:
+    return {"code": "list_unread", "is_known_limitation": False, "retryable": True,
+            "detail": f"the {what} did not read, so this empty list is no answer: ask again"}
 
 
 async def _do_enumerate(gw, action_class: str, character_id: int, candidates: list,
@@ -10169,7 +11083,7 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
             return envelope("do", ok=False, actor=actor, game=gw.game(), blocked=refused,
                             bridge_health=gw.health)
         for d in rows:
-            row = _decision_row(d)
+            row = _decision_row(d, _oe.tier_now(character_id), _oe.traits_now(character_id))
             (available if row["blocked"] is None else unavailable).append(row)
         unknown = decision_unmatched(res)
         if unknown and res.get("partial"):
@@ -10200,7 +11114,18 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
         names = [i.get("name") or i.get("type") for i in ((res or {}).get("interactions", [])
                                                           if isinstance(res, dict) else [])
                  if isinstance(i, dict)]
-        names, more = filter_names([n for n in names if isinstance(n, str)], candidates)
+        if not names:
+            warnings.append(list_unread("interactions"))
+        _all = [n for n in names if n]
+        names, more = filter_names([n for n in _all if n in _pr_open_interactions()], candidates)
+        _shut, _ = filter_names([n for n in _all if n not in _pr_open_interactions()], candidates) if candidates else ([], 0)
+        if _shut:
+            warnings.append({"code": "interactions_not_open", "is_known_limitation": True,
+                             "detail": f"this toolkit does not send {len(_shut)} more the game has by such a name"})
+        rest = []
+        if _reopened.on(_reopened.ACTS):                # more than one list holds: the rest by name
+            every, more = filter_names([n for n in _all if n in _pr_open_interactions()], candidates, cap=10 ** 6)
+            names, rest, more = every[:INTERACTION_LIST_CAP], every[INTERACTION_LIST_CAP:], 0
         for name in names:
             row = {"label": name, "do_call": {"intent": "interact", "args": {"interaction": name}}}
             if name in INTERACTION_ROW_UNKNOWN:
@@ -10216,6 +11141,9 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
         if more:
             warnings.append({"code": "truncated", "truncated": more,
                              "detail": f"{more} more interactions; pass candidates=[<name fragment>, ...]"})
+        if rest:
+            warnings.append({"code": "truncated", "truncated": len(rest), "names": rest,
+                             "detail": f"{len(rest)} more interactions, by name; pass candidates=[<name fragment>, ...] for their calls"})
     elif action_class == "council_tasks":
         # `seat` goes to the bridge, which evaluates the
         # targets on that seat's version of the task (council_task_family.h) and
@@ -10233,7 +11161,7 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
         row_seat = (_short_seat(r["task_seat"]) if isinstance(r.get("task_seat"), str) and r["task_seat"]
                     else (want_seat or FABRICATE_CLAIM_SEAT))
         for t in r.get("targets", []) or []:
-            assignable = t.get("assignable")
+            assignable = t.get("assignable") and r.get("seat_vacant") is not True
             row = {"label": f"Fabricate claim on {t.get('title_key') or t.get('title') or t.get('title_id')}",
                    # This row does not say seat "chancellor".
                    # task_fabricate_claim is a COURT CHAPLAIN task (dump
@@ -10250,8 +11178,14 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
                 available.append(row)
             else:
                 row["blocked"] = why_blocked("target_not_assignable",
-                                             summary="target dropped off the eligible list this tick — re-enumerate, never reuse a stale target_id")
+                                             summary=f"nobody holds the {row_seat} seat, and this toolkit has no call that appoints one" if r.get("seat_vacant") is True
+                                             else "the game does not let this councillor take the task on it now")
                 unavailable.append(row)
+        if _reopened.on(_reopened.ACTS) and (not want_seat or "spymaster" in want_seat):
+            available.append({"label": ("Search another ruler's court for secrets (your spymaster): any ruler of county rank or higher within "
+                                        "diplomatic range; the game's own check answers when it is set"),
+                              "do_call": {"intent": "council_task", "args": {"task": "task_find_secrets", "target_character_id": "<his id>"}},
+                              "blocked": None})
         if available or unavailable:
             # Said once, not on each of up to 40 rows.
             warnings.append({"code": "may_revert_ai_reasserts", "is_known_limitation": True,
@@ -10284,8 +11218,9 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
                     "" if want_seat else
                     "A ruler with ministries (the minister_justice) passes args={\"seat\": ...}. ")
             w = {"code": "fabricate_targets_empty", "is_known_limitation": True,
-                 "detail": (f"no fabricate-claim target for this ruler on the "
-                            f"{row_seat} seat (task_fabricate_claim). " + hint +
+                 "detail": ("the counties a claim may be fabricated on did not read: ask again. " if not r or r.get("degraded") or r.get("error")
+                            else f"the bridge's list of counties holds none for the {row_seat} seat now (task_fabricate_claim); "
+                            "args={'within': '<k_ or d_ key>'} asks the game of the counties you name. " + hint +
                             "The bridge said: "
                             + (", ".join(f"{k}={said[k]}" for k in sorted(said)) if said else "nothing")),
                  "seat": row_seat, "bridge": said}
@@ -10304,6 +11239,7 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
         res = await gw.read("query_available_law_changes", {"character_id": character_id})
         res = res if isinstance(res, dict) else {}
         groups = res.get("groups") if isinstance(res.get("groups"), list) else []
+        unopened: set = set()
         for g in groups:
             if not isinstance(g, dict):
                 continue
@@ -10313,10 +11249,22 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
                 name = o.get("name") if isinstance(o, dict) else o
                 if not name:
                     continue
+                if not law_is_checked(name):
+                    unopened.add(gname)
+                    continue
                 available.append({"label": f"{gname}: {cur} -> {name}",
                                   "group": gname, "current_law": cur,
                                   "do_call": {"intent": "change_law", "args": {"law": name}},
+                                  **({"window_lists": wl} if (wl := _oe.told("law", name, _oe.tier_now(character_id))) else {}),
                                   "blocked": None})
+        gov = {"government": await government_read(gw, character_id)} if available else None
+        said = {law: await realm_succession_refused(gw, character_id, law, gov)
+                for law in (r["do_call"]["args"]["law"] for r in available)}
+        if gov and not gov["government"]:
+            warnings.append({"code": "government_unread", "is_known_limitation": False,
+                             "detail": "your government did not read, so no succession law is listed: ask again"})
+        unopened |= {r["group"] for r in available if said[r["do_call"]["args"]["law"]]}
+        available[:] = [r for r in available if not said[r["do_call"]["args"]["law"]]]
         # The succession laws the game would allow now or one step away, with what is missing
         succ = [r for r in available if r["group"] == "succession_order_laws"]
         if succ:
@@ -10342,28 +11290,33 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
         ca_up = [r for r in available if r["group"] == "crown_authority"
                  and str(r["do_call"]["args"]["law"]) > str(r.get("current_law") or "")]
         if ca_up:
-            # The game's rule
             import event_prices as _EP  # noqa: PLC0415
             rl = await gw.read("query_realm", {"character_id": character_id})
             ch = await gw.read("query_character", {"character_id": character_id})
             _sk = _char_section(ch).get("skills")
-            est = _EP.crown_authority_price(_char_section(rl).get("realm_total_counties"),
+            est = _EP.crown_authority_price(await priced_counties(gw, character_id, _char_section(rl), _char_section(ch)),
                                             _sk.get("learning") if isinstance(_sk, dict) else None)
             for r in ca_up:
                 r["prestige_price"] = est["prestige"] if est else "unread: the realm or the ruler's learning"
+                r["not_checked"] = CROWN_NOT_CHECKED
             if est:
                 warnings.append({"code": "law_price_rule", "is_known_limitation": True,
-                                 "detail": f"crown_authority prestige_price, each step up: {est['basis']}; "
-                                           "not read: " + "; ".join(est["not_read"])})
-        warnings.append({"code": "law_options_unvalidated", "is_known_limitation": True,
+                                 "detail": f"crown_authority prestige_price, each step up: {est['basis']}; your faith, "
+                                           "culture and modifiers can move it, and that part is not read here"})
+        warnings.append({"code": "law_options_not_all_checked", "is_known_limitation": True,
                          "detail": ("a row is another law in a group this ruler has; a succession row says "
                                     "`possible` or `missing` by the game's conditions; the game checks cost, war "
                                     "and the rest when change_law runs")})
+        if unopened:
+            warnings.append({"code": "law_groups_not_open", "is_known_limitation": True,
+                             "detail": (f"the toolkit does not change every law of these groups; those it does not are not listed: "
+                                        f"{', '.join(sorted(unopened))}")})
         if not available:
             _why = (res.get("error") or ("the ruler has no law groups with alternatives"
                                          if groups else "the bridge returned no law groups"))
             warnings.append({"code": "no_law_options", "is_known_limitation": False,
-                             "detail": f"no law changes listed: {_why}"})
+                             "detail": (f"the laws you may change to did not read ({_why}): ask again" if res.get("error") or not res
+                                        else f"no law changes listed: {_why}")})
     elif action_class == "fabricate_targets":
         if args.get("within") or candidates:
             return await fabricate_named_impl(gw, character_id, actor, str(args.get("within") or ""),
@@ -10380,11 +11333,14 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
             # candidates=[<company ids>]: those companies only (the rows a cut listing did not show)
             want = {_as_int(c) for c in candidates}
             rows = [r for r in rows if _as_int(r.get("company_id")) in want]
+            warnings += names_not_found(candidates, [r.get("company_id") for r in rows], "free companies in hire range")
         elif isinstance(n_in, int) and n_in > len(rows):
             warnings.append({"code": "truncated", "is_known_limitation": False,
                              "detail": (f"{len(rows)} of {n_in} companies in range shown, the cheapest first; "
                                         "do action_class=mercenaries candidates=[<company ids>] reads named ones")})
         available.extend(merc_listing_row(r) for r in rows)
+        if not isinstance((_MERC_LAST_READ.get("res") or {}).get("companies"), list):
+            warnings.append(list_unread("companies for hire"))
         merc_notes = {"months_basis": MERC_MONTHS_BASIS, "debt_after_hire": MERC_DEBT_ROW_NOTE,
                       "your_modifiers": _MERC_LAST_READ.get("your_modifiers")}
         # The purse the prices are read against, and the gold the realm's next title still needs
@@ -10409,19 +11365,25 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
         res = await seat_read(gw, "query_maa_types", {}, character_id)
         res = res if isinstance(res, dict) else {}
         types = [t for t in (res.get("types") or []) if isinstance(t, dict) and t.get("maa_type")]
+        if not types:
+            warnings.append(list_unread("types of men-at-arms"))
+        elif candidates:
+            warnings += names_not_found(candidates, [t["maa_type"] for t in types], "types of men-at-arms")
         # fielded first (known available), then cheapest first; a type with no
         # recruit cost read (0) sorts last. Capped: 109 rows were 47 KB live.
         types.sort(key=lambda t: (-(_as_int(t.get("fielded_regiments"))),
                                   _f(t.get("recruit_cost")) <= 0,
                                   _f(t.get("recruit_cost"))))
         cap = max(1, len(candidates)) if candidates else MAA_ENUMERATE_CAP
+        _said = await maa_verdicts(gw, character_id or _as_int((actor or {}).get("id")), [t["maa_type"] for t in types if not candidates or t["maa_type"] in candidates])
+        types.sort(key=lambda t: _said.get(t["maa_type"], (None,))[0] is not True)
         if candidates:
             want = {str(c) for c in candidates}
             types = [t for t in types if t.get("maa_type") in want]
         elif len(types) > cap:
             warnings.append({"code": "truncated", "is_known_limitation": False,
-                             "detail": (f"{cap} of {len(types)} MaA types shown (fielded first, "
-                                        "then cheapest); pass candidates=[<maa_type>, ...] "
+                             "detail": (f"{cap} of {len(types)} MaA types shown ({'those the game passes first, then the ' if _said else ''}fielded, "
+                                        "then the cheapest); pass candidates=[<maa_type>, ...] "
                                         "to look up specific types")})
             types = types[:cap]
         # The price in the currency his government buys regiments with (a tribal ruler: prestige,
@@ -10437,33 +11399,54 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
         elif cur == "prestige":
             warnings.append({"code": "maa_price_in_prestige", "is_known_limitation": False,
                              "detail": (res.get("price_basis") or "") + MAA_PRICE_BEFORE_MODIFIERS})
+        _in = await maa_inputs(gw, character_id or _as_int((actor or {}).get("id")), res)
+        _full = _in["cap"] is not None and _in["have"] is not None and _in["have"] >= _in["cap"]
         for t in types:
             mt = t.get("maa_type")
-            price = t.get("price") if t.get("price") is not None else t.get("recruit_cost")
-            unit = t.get("currency") or "gold"
+            paid = maa_price_of(t)
+            price, unit = paid.get("price", paid.get("recruit_cost")), paid["currency"]
             row = {"label": f"{mt} (recruit {price} {unit}{MAA_PRICE_LABEL_SUFFIX})",
                    "do_call": {"intent": "men_at_arms", "args": {"action": "recruit", "maa_type": mt}},
-                   "recruit_cost": t.get("recruit_cost"),
-                   **({"price": price, "currency": unit} if unit == "prestige" else {}),
-                   "upkeep_per_stack": t.get("upkeep_per_stack"),
+                   **paid,
                    "fielded_regiments": t.get("fielded_regiments")}
-            if t.get("affordable") is False:
-                have = res.get("prestige") if unit == "prestige" else res.get("gold")
-                row["blocked"] = why_blocked(
-                    f"insufficient_{unit}",
-                    summary=f"recruit price {price} {unit} > {unit} {have}",
-                    measured={"need": price, "have": have, "currency": unit})
+            _why = _maa.locked(str(mt), _in["government"], _in["known"])
+            _yes, _words = _said.get(mt, (None, ""))
+            if _yes is False:                                                # asked of the game, with his own price and purse
+                row["blocked"] = why_blocked("target_ineligible", raw_reason="refused_by_game", summary=maa_no(_words))
+                unavailable.append(row)
+            elif _yes is True:
+                row["blocked"] = why_blocked("not_a_player_action", raw_reason="maa_locked", summary=MAA_NOT_SENT) if _why == _maa.NOT_READ else None
+                (unavailable if row["blocked"] else available).append(row)
+            elif _why:
+                row["blocked"] = why_blocked("read_timeout" if "did not read" in _why else "target_ineligible",
+                                             raw_reason="maa_locked", summary=_why)
+                if _why == _maa.NOT_READ:        # what unlocks this type is read by no build of this toolkit
+                    row["blocked"].update(retry=RETRY_CLOSED, next=NOT_POSSIBLE)
                 unavailable.append(row)
             else:
                 row["blocked"] = None
+                have = res.get("prestige") if unit == "prestige" else res.get("gold")
+                over = t.get("affordable") is False
+                gaps = [w for w, bad in ((f"whether you can pay it: you hold {have} {unit}, less than the listed price, and what your own "
+                                          "modifiers take off it is not read; the recruit asks the game" if over else
+                                          "the price against what you hold", t.get("affordable") is not True),
+                                         ("how many regiments you have, or may have", None in (_in["have"], _in["cap"])),
+                                         (f"whether you may have more than your {_in['have']} regiments: this toolkit counts "
+                                          f"{_in['cap']}{MAA_CAP_LESS}, and the recruit asks the game", _full),
+                                         (_maa.ALSO_ASKED.get(str(mt)), str(mt) in _maa.ALSO_ASKED)) if bad]
+                if gaps:
+                    row["not_checked"] = "not read: " + "; ".join(gaps)
                 available.append(row)
-        if res.get("note"):
-            warnings.append({"code": "maa_unlock_not_checked", "is_known_limitation": True,
-                             "detail": res.get("note")})
+        warnings.append({"code": "maa_regiments", "is_known_limitation": False,
+                         "detail": (f"regiments {'not read' if _in['have'] is None else _in['have']}, at most "
+                                    f"{'not read' if _in['cap'] is None else _in['cap']}: your title's rank and four "
+                                    "innovations; a dynasty's fifth warfare legacy adds one that is not counted here")})
     elif action_class == "factions_to_join":
         # The game's own verdict on every create/join/leave/press, with its reason.
         cid = character_id or _as_int((actor or {}).get("id"))
         res = await _factions.options(gw, cid)
+        if _as_int(res.get("liege_id")) and any(t.get("can_create") is True for t in res.get("faction_types") or [] if isinstance(t, dict)):
+            res = {**res, "hook_blocked": await _factions._hook_bars(gw, cid, _as_int(res["liege_id"]))}
         available, unavailable, warnings = _factions.option_rows(res)
         return envelope("do", result={"action_class": action_class,
                                       "liege_id": res.get("liege_id"),
@@ -10478,7 +11461,12 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
         loc = _as_int(args.get("location_id"))
         res = await gw.read("query_building_types", {})
         res = res if isinstance(res, dict) else {}
-        rows = [b for b in (res.get("building_types") or []) if isinstance(b, dict) and b.get("name")]
+        rows = [b for b in (res.get("building_types") or []) if isinstance(b, dict) and b.get("name")
+                and b["name"] not in _buildings_read.BACKDROPS]
+        if not rows:
+            warnings.append(list_unread("building types"))
+        elif candidates:
+            warnings += names_not_found(candidates, [b["name"] for b in rows], "building types")
         if candidates:
             want = {str(c) for c in candidates}
             rows = [b for b in rows if b.get("name") in want]
@@ -10536,6 +11524,8 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
         if refused is not None:
             return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
                             blocked=refused, bridge_health=gw.health)
+        if not candidates:
+            warnings.append({"code": "imprison_list", "is_known_limitation": True, "detail": IMPRISON_COVERS})
     elif action_class == "activities":
         # The activities the ruler's AI may host, each with the game's verdict and gates
         return await _activities.enumerate_activities(
@@ -10544,13 +11534,15 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
         # No bridge read lists income levers; these are the writes on
         # this surface that change the realm's income, each with the enumerator
         # that gives its ready rows (checked against INTENTS and ACTION_CLASSES).
-        available.extend(dict(r) for r in INCOME_LEVERS)
-        unavailable.extend(dict(r) for r in INCOME_NOT_LEVERS)
+        available.extend(dict(r, not_checked="everything it needs: its `enumerate` call gives the rows asked now"
+                              if r.get("enumerate") else "that you hold a prisoner, and whether his liege (or he himself, when he is a ruler or has no liege) would pay")
+                         for r in INCOME_LEVERS)
+        unavailable.extend(income_not_levers())
         # A modifier that cuts income and the decision that removes it, as the game reads it now
         for im in await income_modifiers(gw, _as_int(character_id) or _as_int((actor or {}).get("id"))):
             lev = {"lever": "renounce", "label": f"Renounce {im['modifier']} ({im['effect']})",
                    "do_call": {"intent": "take_decision", "args": {"decision": im["removed_by"]}},
-                   "blocked": im.get("blocked")}
+                   "blocked": im.get("blocked"), **({"not_checked": im["not_checked"]} if "not_checked" in im else {})}
             (unavailable if lev["blocked"] else available).append(lev)
         # The head of faith's gold, priced for this ruler
         hg = hof_gold_lever(_dg.purse_of(await gw.read("query_character", {
@@ -10576,10 +11568,9 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
         warnings.append({"code": "control_requirements", "is_known_limitation": False,
                          "detail": ("Each row's requirements are the game's own verdict (the "
                                     "create-title command's validity, with its words, and its price "
-                                    "in gold, or piety or treasury for some governments) and the "
-                                    f"bridge's de-jure bar: {MINT_DEJURE_RULE}; a titular kingdom (no "
-                                    "de-jure counties, e.g. k_danelaw) is formed by its decision, not "
-                                    "minted.")})
+                                    "in gold, or piety or treasury for some governments). The land: "
+                                    f"{MINT_DEJURE_RULE}. This toolkit creates no kingdom or empire that has no de jure "
+                                    "counties (k_danelaw); do action_class=decisions asks the game of a decision")})
         for tkey in keys:
             row, blk = await title_requirements(gw, character_id, tkey,
                                                 news_actor=_as_int((actor or {}).get("id")))
@@ -10623,7 +11614,15 @@ async def _do_enumerate(gw, action_class: str, character_id: int, candidates: li
                             raw_reason=f"unknown_action_class:{action_class}"),
                         bridge_health=gw.health)
 
+    # `available` holds only what was read to be open now. A row with a condition that fails goes to `unavailable`, one with a
+    # condition nothing here checked to `unchecked`, each still with its call: the game answers when it is sent.
+    unchecked = [r for r in available if not _row_fails(r) and _row_unchecked(r, action_class)]
+    unavailable = unavailable + [r for r in available if _row_fails(r)]
+    available = [r for r in available if not _row_fails(r) and not _row_unchecked(r, action_class)]
     result = {"action_class": action_class, "available": available, "unavailable": unavailable}
+    if unchecked:
+        result["unchecked"] = unchecked
+        warnings.append({"code": "unchecked", "detail": UNCHECKED_ROWS})
     if task_used:
         result["task_used"] = task_used
     if merc_purse:
@@ -10661,9 +11660,8 @@ async def fabricate_named_impl(gw, character_id: int, actor: dict, within: str, 
     """do(action_class="fabricate_targets", args={"within": key} | candidates=[keys]):
     the counties the caller names, each judged by what the code can read:
     yours already, a claim you hold already (declare instead), or a target with the
-    ready council_task call. The game's own per-target check for a named county is not
-    read (no bridge read answers it for one county); the council_task write reads the
-    seat back, and a refusal comes back with the game's reason."""
+    council_task call when the game's own check of that county and of the councillor passed
+    (news.fabricate_check); a county whose check did not answer stands under `unchecked`."""
     import title_table as _tt
     keys = ([within] if within else []) + [str(c) for c in candidates if str(c).strip()]
     me = _as_int(character_id) or _as_int((actor or {}).get("id"))
@@ -10671,7 +11669,8 @@ async def fabricate_named_impl(gw, character_id: int, actor: dict, within: str, 
     errors: list = []
     seen: set = set()
     for key in keys:
-        res, errs, blk = await _tt.title_table(gw, character_id=me, title_key=key.strip(), next_calls=False)
+        res, errs, blk = await _tt.title_table(gw, character_id=me, next_calls=False,
+                                               **({"title_id": int(key)} if key.strip().isdigit() else {"title_key": key.strip()}))
         if blk is not None:
             return envelope("do", ok=False, actor=actor, game=gw.game(), blocked=blk, bridge_health=gw.health)
         errors += errs
@@ -10695,18 +11694,19 @@ async def fabricate_named_impl(gw, character_id: int, actor: dict, within: str, 
         if active and active.get("title_id") == tid:
             row["in_progress"] = {"since": active.get("since"), "eta": None,
                                   "eta_unread": FABRICATION_ETA_UNREAD}
-        if r.get("you_control") is True:
+        if me and _as_int(r.get("holder_id")) == me:
             row.pop("do_call")
-            row["blocked"] = why_blocked("already_in_that_state", summary=f"{key} is already in your realm")
+            row["blocked"] = why_blocked("already_in_that_state", summary=f"you hold {key} yourself")
             unavailable.append(row)
         elif r.get("your_claim"):
             row.pop("do_call")
+            _foe = _as_int(r.get("realm_ruler_id") or r.get("holder_id"))
             row["blocked"] = why_blocked(
                 "already_in_that_state", summary=f"you already hold a {r['your_claim']} claim on {key}",
-                fix={"tool": "cbs", "args": {"target_id": r.get("realm_ruler_id") or r.get("holder_id")}})
+                fix={"tool": "cbs", "args": {"target_id": _foe}} if _foe and _foe != me else None)
             unavailable.append(row)
         elif (chk := await _news.fabricate_check(gw, me, r.get("holder_id"), kin_cache,
-                                                 title_id=tid))["game_check"] == "refuses":
+                                                 title_id=tid))["game_check"] in ("refuses", "not_now"):
             row.pop("do_call")
             row["blocked"] = why_blocked("target_ineligible", summary=chk["why"])
             unavailable.append(row)
@@ -10729,9 +11729,7 @@ async def fabricate_named_impl(gw, character_id: int, actor: dict, within: str, 
     unchecked = [r for r in available if r.get("validity") == "unknown"]
     available = [r for r in available if r.get("validity") != "unknown"]
     warnings = ([{"code": "target_check_not_read", "is_known_limitation": True,
-                  "detail": ("the game's own fabricate check did not answer for these counties: a county a living "
-                             "parent of yours holds is blocked (the game refuses it); the "
-                             "rest are `unchecked`, validity unknown, each with its call")}]
+                  "detail": _news.FAB_UNREAD_KIN if _news.kin_rule_told() else _news.FAB_UNREAD}]
                 if unchecked else [])
     if len(rows) > FABRICATE_NAMED_CAP:
         warnings.append({"code": "truncated", "detail": f"{FABRICATE_NAMED_CAP} of {len(rows)} counties judged"})
@@ -10772,6 +11770,7 @@ FABRICATION_ETA_UNREAD = ("no read gives a fabrication's progress (the bridge re
 COUNTY_TASKS = ("task_fabricate_claim", "task_develop_county", "task_increase_control",
                 "task_integrate_title", "task_conversion", "task_promote_culture",
                 "task_accept_culture", "task_convince_dejure")
+COUNCIL_COURT_NOTE = "`target` with a character_id: the ruler whose court your councillor's task is set on"
 COUNCIL_TARGET_NOTE_GAME = (
     "target_province_id: a county task's target as the game stores it (a province of the county); "
     "`target` is the county the game derives from it, read by the bridge")
@@ -10826,8 +11825,17 @@ def council_task_seats(reply: Any) -> Optional[list]:
             else:
                 s.pop("target_province_id", None)
                 s["target_id_read"], s["target"] = prov, "unknown"
+        if "target_character_id" in s:                          # a court task of your own councillor
+            s["target"], s["target_read"] = {"character_id": s.pop("target_character_id"), "name": s.pop("target_character_name", None)}, "game"
         out.append(s)
     return out
+
+
+async def _task_county(gw, p: dict) -> Optional[int]:
+    """The county the ruler's council task `p["task"]` is set on, as the game stores it; None when it does not run or did not read."""
+    seats = council_task_seats(await gw.read("query_council_tasks", {"character_id": _as_int(p.get("actor_id"))}))
+    row = next((s for s in seats or [] if str(s.get("task_name") or "").startswith(str(p.get("task"))) and s.get("target_read") == "game"), None)
+    return _as_int(row["target"].get("title_id")) or None if row else None
 
 
 def council_task_rows(reply: Any, date: Optional[str]) -> Any:
@@ -10838,9 +11846,11 @@ def council_task_rows(reply: Any, date: Optional[str]) -> Any:
     if seats is None:
         return reply
     out = dict(reply, seats=seats)
-    if any(s.get("target_read") == "game" for s in seats):
+    if any(isinstance(s.get("target"), dict) and s["target"].get("character_id") for s in seats):
+        out["court_note"] = COUNCIL_COURT_NOTE
+    if any("target_province_id" in s and s.get("target_read") == "game" for s in seats):
         out["target_note"] = COUNCIL_TARGET_NOTE_GAME
-    elif any("target" in s for s in seats):
+    elif any("target" in s and s.get("target_read") != "game" for s in seats):
         out["target_note"] = COUNCIL_TARGET_NOTE
     fs = _news.fabrication_status(_as_int(reply.get("character_id")), seats, date)
     if fs is not None:
@@ -10850,6 +11860,8 @@ def council_task_rows(reply: Any, date: Optional[str]) -> Any:
 
 #: The most names an enumeration of interactions or decisions lists by default.
 NAME_LIST_CAP = 40
+#: The most interaction rows with their call where the list is longer; the rest are named (a row is some 170 characters)
+INTERACTION_LIST_CAP = 32
 
 
 def filter_names(names: list, fragments: Optional[list], cap: int = NAME_LIST_CAP) -> tuple[list, int]:
@@ -10885,7 +11897,7 @@ TIER_RULE_UNREAD = ("unknown: the game's own check gave no 'Titles Required' lin
                     "title, and no other read gives the tier rule; game_check applies the "
                     "game's rules and names the failing ones")
 
-TIER_RULE_DISAGREE = ("unknown: your held titles counted against the game's defines say unmet, and the game's own "
+TIER_RULE_DISAGREE = ("unknown: your held titles counted by tier say unmet, and the game's own "
                       "check listed no 'Titles Required' line; game_check names what fails")
 _TIER_NAME = {3: "Duchy", 4: "Kingdom", 5: "Empire", 6: "Hegemony"}
 
@@ -10911,8 +11923,8 @@ async def tier_rule_of_held(gw, character_id: int, tier: int) -> Optional[dict]:
     row, _rest = tier_rule_of_reasons(lines)
     if row is None:
         return None
-    row["source"] = (f"your {sum(have.values())} held titles by tier (query_title_hierarchy) against the game's "
-                     f"00_defines.txt CREATE_TITLE_OR_TIER_{_TIER_NAME[tier].upper()}, any one of which suffices")
+    row["source"] = (f"your {sum(have.values())} held titles by tier (query_title_hierarchy) against "
+                     f"the titles its creation asks for, any one of which suffices")
     return row
 
 
@@ -10938,6 +11950,24 @@ def game_counties_of_reasons(reasons: list) -> Optional[dict]:
         if m:
             return {"have": int(m.group(1)), "need": int(m.group(2))}
     return None
+
+
+#: What the game's check calls a title that has a holder (CREATE_TITLE_HAS_HOLDER)
+TITLE_OWNED = "Title already owned by "
+
+
+def usurp_words(tier: Optional[int]) -> str:
+    """What a player could do about a title another ruler holds (usurp_title_counties_percentage: over half of a duchy's
+    or a kingdom's de jure counties, over 80 % of an empire's), and that no call here does it."""
+    share = {3: "more than half", 4: "more than half", 5: "more than 80 %", 6: "more than 80 %"}.get(tier)
+    return ("a title of another ruler's a player could usurp"
+            + (f" with {share} of its de jure counties in his realm" if share else "")
+            + ", for a price and under the game's further conditions; this toolkit has no call for that")
+
+
+def with_usurp(reasons: list, tier: Optional[int]) -> list:
+    """The game's reasons, the one that names a holder followed by usurp_words."""
+    return [f"{x} ({usurp_words(tier)})" if str(x).startswith(TITLE_OWNED) else x for x in reasons]
 
 
 def tier_rule_of_reasons(reasons: list) -> tuple[Optional[dict], list]:
@@ -11056,6 +12086,8 @@ def chain_step(row: dict) -> dict:
         elif name == "de_jure_counties":
             if q.get("met") is False:
                 lacks.append(f"{q.get('have')} of {q.get('need')} de-jure counties")
+            elif q.get("met") is None:
+                lacks.append(f"de-jure counties unread: {q.get('unread')}")
         elif q.get("met") is not True:
             lacks.append(str(q.get("rule") or q.get("unread") or name))
     if not lacks and pr.get("met") is False:
@@ -11143,7 +12175,7 @@ async def goal_chain(gw, character_id: int, tkey: str) -> dict:
     except Exception:  # noqa: BLE001
         chk = None
     if not (isinstance(chk, dict) and chk.get("success") is True and isinstance(chk.get("engine_valid"), bool)):
-        return {"unread": "the game's own check (query_create_title_cost) did not answer"}
+        return {"unread": "the game's own price did not answer"}
     row, _rest = tier_rule_of_reasons([engine_text(str(x)) for x in (chk.get("engine_reasons") or [])])
     opt = chain_option(row, tier)
     if opt is None:
@@ -11188,7 +12220,7 @@ def months_to_target(short: float, net: Any) -> dict:
     stand = standing_down(short, m, net.get("armies_men"))
     if m <= 0:
         return {"short": short, "months": None, "net_monthly": m,
-                "why": (f"never at the last step's net ({m} gold a month"
+                "why": (f"no months at the last step's net ({m} gold a month"
                         + (", its one-offs left out" if extra else "") + "): the purse fell; income_levers raise it"),
                 **extra, **stand}
     return {"short": short, "months": math.ceil(short / m), "net_monthly": m,
@@ -11196,8 +12228,8 @@ def months_to_target(short: float, net: Any) -> dict:
 
 
 #: What the armies raised at the step's end cost a month (the levy upkeep: news.GOLD_COST_PER_SOLDIER)
-STAND_DOWN_BASIS = ("the men raised at the step's end x 0.003 gold a man a month (00_defines.txt "
-                    "GOLD_COST_PER_SOLDIER); men-at-arms' raised extra and war costs are not read")
+STAND_DOWN_BASIS = ("the men raised at the step's end x 0.003 gold a man a month (the levies' upkeep); men-at-arms' raised "
+                    "extra and war costs are not read")
 
 
 def standing_down(short: float, net_monthly: float, men: Any) -> dict:
@@ -11242,7 +12274,7 @@ async def title_requirements(gw, character_id: int, tkey: str, *, prog: Optional
                              chk: Optional[dict] = None, news_actor: int = 0) -> tuple[dict, Optional[dict]]:
     """THE creation requirements of one title for one ruler: (row, blocked).
     Every requirement at once, met or unmet: the de-jure counties held against needed
-    (the bridge's bar, tier >= MINT_DEJURE_MIN_TIER), the price against what the ruler
+    (what the game asks of this ruler, game_land; else the base share), the price against what the ruler
     holds (read whether or not the bar is met), the game's own check with its words,
     and what is not read (TIER_RULE_UNREAD) as met null. blocked is the first gate:
     title unknown, the de-jure bar, else mint_title_price's verdict.
@@ -11263,17 +12295,37 @@ async def title_requirements(gw, character_id: int, tkey: str, *, prog: Optional
     _nid = _as_int(character_id) or _as_int(news_actor)        # Whose step the realised net is
     short = mint_dejure_shortfall(tkey, held, total)
     tier = title_tier_of_key(tkey)
+    _need = dejure_need(total, tier)
     row: dict[str, Any] = {"label": f"Form {tkey} ({held}/{total} de-jure)", "title_key": tkey,
                            "do_call": {"intent": "mint_title", "args": {"title_key": tkey}},
-                           "measured": {"held": held, "total": total, "need": dejure_need(total, tier),
+                           "measured": {"held": held, "total": total, "need": _need if _need is not None else DEJURE_NEED_UNKNOWN,
                                         "fraction": round(_f(prog.get("fraction")), 3)}}
     reqs: list = []
     if tier is not None and tier >= MINT_DEJURE_MIN_TIER and total > 0:
-        reqs.append({"requirement": "de_jure_counties", "have": held, "need": dejure_need(total, tier),
-                     "of": total, "met": short is None})
+        reqs.append({"requirement": "de_jure_counties", "have": held, "need": _need if _need is not None else DEJURE_NEED_UNKNOWN,
+                     "of": total, "met": short is None if _need is not None else None})
+    # The game's own check passes a kingdom or an empire at no counties, so counties that did not read, and a title that has none,
+    # are gates of their own
+    no_counties = None
+    unread = None if total > 0 else (prog.get("error") or prog.get("reason") or ("degraded" if prog.get("degraded") else None)
+                                     or (None if "total" in prog else "no_reply"))
+    if unread:                                          # a duchy too: its counties are the game's own check's to judge, but not 0 of 0
+        row["label"] = f"Form {tkey} (de-jure counties unread)"
+        row["measured"] = {"held": None, "total": None, "need": None, "fraction": None}
+        if tier is None or tier < MINT_DEJURE_MIN_TIER:
+            reqs.append({"requirement": "de_jure_counties", "have": None, "need": None, "met": None, "unread": str(unread)})
+    if tier is not None and tier >= MINT_DEJURE_MIN_TIER and total <= 0:
+        reqs.append({"requirement": "de_jure_counties", "have": None, "need": None, "met": None, "unread": str(unread)} if unread else
+                    {"requirement": "has_de_jure_counties", "met": False, "rule": "it has no de jure counties, and this toolkit creates none without"})
+        no_counties = (why_blocked("read_timeout", raw_reason="dejure_counties_unread",
+                                   summary=f"the de jure counties of {tkey} did not read ({unread}), so whether it can be created is not known. Ask again")
+                       if unread else
+                       why_blocked("target_not_assignable", raw_reason="titular_title",
+                                   summary=f"{tkey} has no de jure counties, and this toolkit creates no such title; a decision of the game may form it"))
     # The game's verdict and price (mint_title_price, the same check do(intent=
     # "mint_title") makes before it sends), read whether or not the bar is met.
     pre, chk = chk, {}
+    _inc = None
     blk, price = await mint_title_price(gw, character_id, tkey, chk_out=chk, chk=pre, ruler_id=_nid)
     if price is not None:
         row["price"] = price
@@ -11283,11 +12335,13 @@ async def title_requirements(gw, character_id: int, tkey: str, *, prog: Optional
             row["price_basis"] = await creation_price_basis(gw, character_id, tkey, price.get("cost"), ruler_id=_nid)
         reqs.append({"requirement": "price", "currency": cur, "cost": price.get("cost"),
                      "have": price.get(cur), "met": _f(price.get(cur)) >= _f(price.get("cost"))})
+        if cur == "gold":
+            # The monthly income read, for the months to the price (price_in_hand, and the row below)
+            _inc = (_dg.purse_of(await gw.read("query_character", {"character_id": character_id})) or {}
+                    ).get("monthly_income")
         if cur == "gold" and tier is not None and tier >= 4 and not reqs[-1]["met"]:
             # A recorded case (gold never above 108 of the kingdom's 425; 39 of 64 steps in debt): the
             # gold short in months of income, so turn one shows whether gold or counties is the long pole
-            _p = _dg.purse_of(await gw.read("query_character", {"character_id": character_id})) or {}
-            _inc = _p.get("monthly_income")
             _short = round(_f(price.get("cost")) - _f(price.get(cur)), 2)
             reqs[-1]["months_of_income"] = (round(_short / _inc) if isinstance(_inc, (int, float)) and _inc > 0
                                             else "unknown: no positive income read")
@@ -11312,20 +12366,42 @@ async def title_requirements(gw, character_id: int, tkey: str, *, prog: Optional
     if chk.get("success") is True and isinstance(chk.get("engine_valid"), bool):
         # The tier lines are one requirement (any one of them), not one each
         tier_row, rest = tier_rule_of_reasons([engine_text(str(x)) for x in (chk.get("engine_reasons") or [])])
+        rest = with_usurp(rest, tier)
         reqs.append({"requirement": "game_check", "met": chk["engine_valid"], "reasons": rest})
         gc_c = game_counties_of_reasons(rest)
+        land = game_land(chk) if total > 0 else None
+        if land is not None:
+            # What the game asks of THIS ruler takes the base share's place. Its yes covers the land; its no without a
+            # counties line may have come before the land was counted, so then the counties read decide (for a government
+            # whose tributaries count, they are too few to say no).
+            met = True if chk["engine_valid"] or held >= land["need"] else None if land["tributaries"] else False
+            row["measured"]["need"] = land["need"]
+            dj = next((q for q in reqs if q.get("requirement") == "de_jure_counties"), None)
+            if dj is not None:
+                dj.update(need=land["need"], met=met, **({"basis": land_basis(land)} if land_basis(land) else {}),
+                          **({"unread": "your tributaries' counties"} if met is None else {}))
+                short = {"held": held, "need": land["need"], "total": total} if met is False else None
         if gc_c is not None:
             #
             # the counties row is the game's own count when its check names one
             dj = next((q for q in reqs if q.get("requirement") == "de_jure_counties"), None)
             if dj is not None:
                 dj.update(have=gc_c["have"], need=gc_c["need"], met=False, source=GAME_COUNTIES_SOURCE)
-            row["measured"]["need"] = gc_c["need"]
+                dj.pop("unread", None)
+                short = short or {"total": total}
+            row["measured"].update(held=gc_c["have"], need=gc_c["need"],
+                                   **({"fraction": round(gc_c["have"] / total, 3)} if total > 0 else {}))
             if short is not None:
                 short = dict(short, need=gc_c["need"], held=gc_c["have"])
     else:
         reqs.append({"requirement": "game_check", "met": None,
                      "unread": str(chk.get("reason") or chk.get("error") or "no_reply")})
+    if short is not None and game_land(chk) is None:
+        # Held to the base share, and neither the game's count nor its number for this ruler is here to say it is right
+        dj = next((q for q in reqs if q.get("requirement") == "de_jure_counties"), None)
+        if dj is not None and "source" not in dj:
+            dj["basis"] = LAND_BASE_ONLY
+            short = dict(short, basis=LAND_BASE_ONLY)
     held_row = (await tier_rule_of_held(gw, character_id, tier)
                 if tier_row is None and tier is not None and tier >= TIER_RULE_MIN_TIER else None)
     check_ran = chk.get("success") is True and isinstance(chk.get("engine_valid"), bool)
@@ -11353,7 +12429,15 @@ async def title_requirements(gw, character_id: int, tkey: str, *, prog: Optional
         reqs.append({"requirement": "tier_rule", "met": True, "rule": TIER_RULE_PASSED})
     elif tier is not None and tier >= MINT_DEJURE_MIN_TIER:
         reqs.append({"requirement": "tier_rule", "met": None, "unread": TIER_RULE_UNREAD})
+    if tkey in ai_terms.AI_CREATE and not any(q.get("requirement") == "game_check" and q.get("met") is True for q in reqs):
+        ar = ai_terms.creation_rule(tkey, _char_section(await gw.read("query_character", {"character_id": character_id})))
+        if ar is not None:
+            reqs.append({"requirement": "ruler_rule", **ar})
     row["requirements"] = reqs
+    # The price beside the land, the gold, the income and the months to the price (succession_reads.price_in_hand)
+    pih = _sreads.price_in_hand_of_row(row, _inc)
+    if pih is not None:
+        row["price_in_hand"] = pih
     pr = next((q for q in reqs if q.get("requirement") == "price"), {})
     gc = next((q for q in reqs if q.get("requirement") == "game_check"), {})
     if gc.get("met") is True and pr.get("met") is False and short is None:
@@ -11363,8 +12447,13 @@ async def title_requirements(gw, character_id: int, tkey: str, *, prog: Optional
         return row, why_blocked(
             "de_jure_control",
             summary=(f"hold {short.get('held', held)}/{short['need']} de-jure counties of {tkey} "
-                     f"({MINT_DEJURE_RULE}; counted via transitive vassals, NOT personal demesne)"),
+                     f"({MINT_DEJURE_BASE}; counted via transitive vassals, NOT personal demesne)"
+                     + (f"; {short['basis']}" if short.get("basis") else "")),
             measured=dict(row["measured"], requirements=reqs))
+    if blk is None and no_counties is None and gc.get("met") is None:
+        blk = why_blocked("read_timeout", raw_reason="create_check_unread",
+                          summary=f"the game's own check of creating {tkey} did not read ({gc.get('unread')}). Ask again")
+    blk = no_counties or blk
     if blk is not None:
         blk = dict(blk, measured=dict(blk.get("measured") or {}, requirements=reqs))
     return row, blk
@@ -11386,11 +12475,17 @@ async def creation_price_basis(gw, character_id: int, tkey: str, cost: Any, rule
     base_t = _ep.title_cost_base()
     base = (base_t or {}).get("by_tier", {}).get(tier) if tier is not None else None
     if not base or not isinstance(cost, (int, float)):
-        return {"unread": "the base price by tier (00_defines.txt CREATE_TITLE_GOLD_COST) was not read"}
+        return {"unread": "the base price by tier was not read"}
     me = _as_int(character_id)
     total = round(float(cost) / base - 1.0, 4)
-    out: dict = {"base": base, "base_source": f"00_defines.txt CREATE_TITLE_GOLD_COST ({_TIER_WORD.get(tier, tier)})",
+    out: dict = {"base": base, "base_source": f"the price of a {_TIER_WORD.get(tier, tier)} before any discount",
                  "discount": round(-total, 4)}
+
+    async def his_traits(cid: int) -> tuple[Optional[list], dict]:
+        # his perks are not shown to a player: only his traits' discounts are counted
+        ch = _char_section(await gw.read("query_character", {"character_id": cid}))
+        traits = [t.get("name") for t in ch.get("traits") or [] if isinstance(t, dict) and t.get("name")]
+        return (_ep.personal_creation_mults([], traits) if ch else None), ch
 
     async def own(cid: int) -> tuple[Optional[list], dict]:
         ch = _char_section(await gw.read("query_character", {"character_id": cid}))
@@ -11419,9 +12514,9 @@ async def creation_price_basis(gw, character_id: int, tkey: str, cost: Any, rule
     if not heir:
         out["at_succession"] = {"unread": "query_succession named no primary heir"}
         return out
-    his, hch = await own(heir)
+    his, hch = await his_traits(heir)
     if his is None:
-        out["at_succession"] = {"heir_id": heir, "unread": "his perks and traits were not read"}
+        out["at_succession"] = {"heir_id": heir, "unread": "his traits were not read"}
         return out
     if hch.get("culture_key") != ch.get("culture_key"):
         out["at_succession"] = {"heir_id": heir, "unread": f"his culture ({hch.get('culture_key')}) is not yours: "
@@ -11430,7 +12525,7 @@ async def creation_price_basis(gw, character_id: int, tkey: str, cost: Any, rule
     floor = (base_t or {}).get("min_factor") or 0.0
     f = 1.0 + total - sum(x["mult"] for x in mine) + sum(x["mult"] for x in his)
     price = round(base * max(f, floor), 2)
-    at = {"heir_id": heir, "price": price, "his_own": [dict(x, gold=round(base * x["mult"], 2)) for x in his]}
+    at = {"heir_id": heir, "price": price, "at_most": True, "his_own": [dict(x, gold=round(base * x["mult"], 2)) for x in his]}
     lost = [x["key"] for x in mine if x["key"] not in {y["key"] for y in his}]
     if price > float(cost) + 0.005:
         at["rises"] = round(price - float(cost), 2)
@@ -11440,8 +12535,8 @@ async def creation_price_basis(gw, character_id: int, tkey: str, cost: Any, rule
     elif price < float(cost) - 0.005:
         at["falls"] = round(float(cost) - price, 2)
     else:
-        at["same"] = True
-    at["assumes"] = "the same culture, faith and dynasty discounts (the same culture read); his own as read now"
+        at["same"] = True       # at most: a perk of his would make it less
+    at["assumes"] = "the same culture, faith and dynasty discounts (the same culture read); his traits as read now. His perks are not shown to you: one with a discount would make it less"
     out["at_succession"] = at
     return out
 
@@ -11471,32 +12566,27 @@ async def goal_death_forecast(gw, me: int, row: dict) -> Optional[dict]:
     at = (row.get("price_basis") or {}).get("at_succession") if isinstance(row.get("price_basis"), dict) else None
     rises = isinstance(at, dict) and _dg._num(at.get("rises")) is not None and _dg._num(at.get("price")) is not None
     got = [await gw.read(a, {"character_id": me}) for a in
-           ("query_character", "query_realm_laws", "query_succession_simulation", "query_succession",
-            "query_title_succession_map")]
-    chr_raw, laws_raw, sim, succ, sp_raw = [x if isinstance(x, dict) else {} for x in got]
+           ("query_character", "query_realm_laws", "query_succession_simulation", "query_title_succession_map")]
+    chr_raw, laws_raw, sim, sp_raw = [x if isinstance(x, dict) else {} for x in got]
     ruler = dict(_char_section(chr_raw), id=me)
     msum = succession_verdict.map_summary(sp_raw)
-    sv = succession_verdict.verdict(sim, succ, msum)
     names = _law_names(laws_raw)
-    fc, kids = await partition_forecast_for(gw, ruler, names, sv, sim, map_titles=msum.get("titles"))
-    age, health = ruler.get("age"), ruler.get("health")
-    est = _rd.estimate(age, health)
-    out: dict = {"ruler": {"age": age, "health": round(health, 2) if _dg._num(health) is not None else None,
-                           "act_now": _rd.poor(age, health),
-                           **({"dies_within_years": {"p25": est["years"]["p25"], "p50": est["years"]["p50"]}}
-                              if est else {})}}
+    fc, kids = await partition_forecast_for(gw, ruler, names, sim)
+    out: dict = {"ruler": {"age": ruler.get("age"), "health_in_words": _rd.health_view(ruler)["health_in_words"]}}
     if rises:
-        out["price_after"] = {"price": at["price"], "rises": at["rises"],
+        out["price_after"] = {"price": at["price"], "rises": at["rises"], "at_most": True,
                               "why": str(at.get("why") or "").split(";", 1)[0].strip()}
     if fc.get("refused"):
+        # unread is a state the goal line says, never a death that takes nothing
         out["partition_unread"] = fc["refused"]
-        return out if rises else None
+        out["retry"] = fc["retry"]
+        out["source"] = AT_DEATH_SOURCE
+        return out
     dj = await gw.read("query_de_jure", {"title_key": tkey})
     chain = {str(k.get("key")) for k in (dj or {}).get("de_jure_children") or [] if isinstance(k, dict)} \
         if isinstance(dj, dict) else set()
     if not chain:
         out["goal_land_unread"] = f"query_de_jure {tkey} did not answer: every leaving share is listed"
-    keys = {t.get("title_id"): t.get("title_key") for t in msum.get("titles") or [] if isinstance(t, dict)}
 
     async def in_goal(title: str, tid: Any) -> bool:
         if not chain or title in chain:
@@ -11508,32 +12598,46 @@ async def goal_death_forecast(gw, me: int, row: dict) -> Optional[dict]:
         p = _char_section(await gw.read("query_title_hierarchy", {"title_id": pid})).get("title") if pid else None
         return isinstance(p, dict) and p.get("key") in chain       # a county of one of the goal's de jure duchies
     leaves = []
+    unsure: dict = {}          # the open goal titles -> the one row naming every heir one of them may go to
     for s in fc.get("younger_shares") or []:
-        if not isinstance(s, dict) or s.get("fate") != "leaves_realm":
+        # an heir whose fate is open is named too, as unread: silence reads as "nothing leaves"
+        if s["fate"] not in ("leaves_realm", _pf.FATE_UNREAD):
             continue
-        tt = s.get("takes_title") if isinstance(s.get("takes_title"), dict) else {}
-        tid = tt.get("title_id") or next((t for t in s.get("takes") or [] if keys.get(t)), None)
-        title = tt.get("title") or keys.get(tid)
-        if not title or not await in_goal(str(title), tid):
-            continue                     # a share outside the goal title's de jure land: not the goal chain's
-        r = {"to": s.get("id"), **({"name": s["name"]} if s.get("name") else {}), "takes": title}
-        if tt.get("created"):
-            r["created_by_the_law"] = True
-        cn = tt.get("counties") if isinstance(tt.get("counties"), dict) else None
-        if cn:
-            r["counties"] = cn
-            if cn.get("in_your_realm") and cn.get("in_your_realm") == cn.get("of") and str(title).startswith("d_"):
-                ck = _county_keys(await gw.read("query_de_jure", {"title_key": title}))
-                if len(ck) == cn["of"]:
-                    r["county_keys"] = ck
-        leaves.append(r)
-        if len(leaves) >= AT_DEATH_MAX:
-            break
+        may = s["fate"] == _pf.FATE_UNREAD
+        named = {"to": s["id"], **({"name": s["name"]} if s.get("name") else {})}
+        mine = [k for k in _pf.gets(s) if await in_goal(k, fc["_ids"].get(k))]
+        if mine:
+            if len(leaves) >= AT_DEATH_MAX:
+                break
+            r = {**named, "takes": ", ".join(mine[:AT_DEATH_MAX]) + (f" and {len(mine) - AT_DEATH_MAX} more"
+                                                                     if len(mine) > AT_DEATH_MAX else ""),
+                 **({"fate_unread": True} if may else {})}
+            made = {t["title"]: t.get("counties") for t in s.get("created_for_him") or []}
+            cn = made.get(mine[0]) if len(mine) == 1 else None
+            if cn:
+                r["counties"] = cn
+                if cn.get("in_your_realm") == cn.get("of") and mine[0].startswith("d_"):
+                    ck = _county_keys(await gw.read("query_de_jure", {"title_key": mine[0]}))
+                    if len(ck) == cn["of"]:
+                        r["county_keys"] = ck
+            leaves.append(r)
+            continue
+        opened = [k for k in s.get("may_take") or [] if await in_goal(k, None)]
+        if not may or not opened:
+            continue                     # what he gets, or may, lies outside the goal title's de jure land
+        heir = {k: v for k, v in (("id", s["id"]), ("name", s.get("name"))) if v}
+        key = tuple(opened)
+        if key in unsure:
+            unsure[key]["heirs"].append(heir)
+        elif len(leaves) < AT_DEATH_MAX:
+            unsure[key] = {**named, "takes": None, "may_take": opened, "fate_unread": True, "heirs": [heir]}
+            leaves.append(unsure[key])
     if not leaves and not rises:
         return None
     if leaves:
         out["leaves_realm"] = leaves
-        out["levers"] = await _death_levers(gw, ruler, fc, kids, msum, names, {x["to"] for x in leaves})
+        out["levers"] = await _death_levers(gw, ruler, fc, kids, msum, names,
+                                            {h.get("id") for x in leaves for h in x.get("heirs") or [{"id": x["to"]}]})
     out["source"] = AT_DEATH_SOURCE
     return out
 
@@ -11552,9 +12656,8 @@ async def _death_levers(gw, ruler: dict, fc: dict, kids: list, msum: dict, law_n
     dyn_id = _as_int(ruler.get("dynasty_id"))
     dyn = await gw.read("query_dynasty", {"dynasty_id": dyn_id, "character_id": me}) if dyn_id else None
     heirs_of = {_as_int(t.get("projected_heir_id")) for t in msum.get("titles") or [] if isinstance(t, dict)}
-    heirs_of |= {_as_int(x.get("id")) for x in fc.get("younger_shares") or []
-                 if x.get("takes") or x.get("fate") in ("leaves_realm", "stays_vassal")}
-    rows = _pf.lever_rows(fc, fc.get("_inputs") or {}, ruler=ruler, dynasty=dyn, children=kids, checks=checks,
+    heirs_of |= {_as_int(x.get("id")) for x in fc.get("younger_shares") or [] if x.get("takes") or x.get("may_take")}
+    rows = _pf.lever_rows(fc, ruler=ruler, dynasty=dyn, children=kids, checks=checks,
                           title_heirs=heirs_of) or {}
     out = []
     for lever in ("disinherit", "vows"):
@@ -11566,7 +12669,7 @@ async def _death_levers(gw, ruler: dict, fc: dict, kids: list, msum: dict, law_n
                         # The son's own answer decides a vows ask; the send check's pre-answer when read
                         **({"he_decides": True} if r.get("he_decides") else {}),
                         **{k: r[k] for k in ("answer", "accept_score", "chance_pct") if k in r},
-                        "price": r.get("price"), "call": r.get("call")})
+                        "price": r.get("price"), "also_costs": r.get("also_costs"), "call": r.get("call")})
     law = await _succession_law_lever(gw, ruler, law_names)
     if law:
         #
@@ -11585,29 +12688,18 @@ async def ai_may_create(gw, character_id: int, tkey: str, price_req: dict) -> di
     me = _as_int(character_id)
     realm = await gw.read("query_realm", {"character_id": me}) if me else None
     realm = realm if isinstance(realm, dict) else {}
-    chr_ = _char_section(await gw.read("query_character", {"character_id": me})) if me else {}
     size, limit = _as_int(realm.get("domain_size")), _as_int(realm.get("domain_limit"))
-    tier = chr_.get("ruler_tier") if isinstance(chr_.get("ruler_tier"), int) else None
-    cond = {"title_is_duchy": title_tier_of_key(tkey) == 3,
-            "your_highest_tier_is_county": (tier == 2) if tier is not None else None,
-            "over_domain_limit": (size > limit) if realm.get("domain_size") is not None
-            and realm.get("domain_limit") is not None else None}
-    out: dict = {"why": _news.AI_CREATE_RULE, "conditions": cond,
+    out: dict = {"why": _news.AI_CREATE_RULE,
                  "domain": {"counties_you_hold": size if realm.get("domain_size") is not None else None,
                             "limit": limit if realm.get("domain_limit") is not None else None}}
-    if all(v is True for v in cond.values()):
-        out["matches"] = True
-    elif any(v is None for v in cond.values()):
-        out["matches"] = None
-        out["unread"] = [k for k, v in cond.items() if v is None]
-    else:
-        out["matches"] = False
-        out["note"] = ("the game's check passed while the price is not covered, and the reads do not show "
-                       "the rule above holding: the reason is not read")
     cost, have = _f(price_req.get("cost")), _f(price_req.get("have"))
     out["debt_if_created"] = round(have - cost, 2)
-    out["lever"] = _news.ai_create_lever(tkey)
+    out["lever"] = _news.ai_create_lever(tkey, me)
     return out
+
+
+#: The ways a price read is lost on the way (the game thread, the wire, a fault), not refused
+PRICE_READ_LOST = frozenset({"game_thread_timeout", "timeout", "memory_access_fault", "bridge_disconnected", "no_reply", "check_crashed"})
 
 
 async def mint_title_price(gw, character_id: int, tkey: str, chk_out: Optional[dict] = None,
@@ -11652,7 +12744,8 @@ async def mint_title_price(gw, character_id: int, tkey: str, chk_out: Optional[d
                                summary=f"creating {tkey} costs {cost:.2f} {cur}; you have {have:.2f}",
                                measured=measured, raw_reason="create_title_cannot_afford"), measured
     if ok and chk.get("engine_valid") is False:
-        why = engine_text("\n".join(str(x) for x in (chk.get("engine_reasons") or [])))
+        why = "; ".join(with_usurp([x for x in engine_text("\n".join(str(x) for x in (chk.get("engine_reasons") or []))).split("; ") if x],
+                                   title_tier_of_key(tkey)))
         return why_blocked("create_title_engine_gate",
                            summary=f"the game refuses creating {tkey}: {why or NO_GAME_DETAIL}",
                            measured=measured, raw_reason="create_title_refused_by_engine_gate"), measured
@@ -11669,7 +12762,9 @@ async def mint_title_price(gw, character_id: int, tkey: str, chk_out: Optional[d
     if ok and chk.get("engine_valid") is True:
         cause = (f"{price.get('reason') or 'price_unknown'}; the game's check skips the cost "
                  "for a duchy, so its yes does not stand in for the price")
-    return why_blocked("mint_cost_unverified",
+    # A price read that was lost comes back when asked again; only one the bridge cannot make is out of reach
+    lost = not ok and cause in PRICE_READ_LOST
+    return why_blocked("read_timeout" if lost else "mint_cost_unverified",
                        summary=(f"the game's price for {tkey} could not be read ({cause}); "
                                 "the mint was not sent"),
                        raw_reason=cause), measured
@@ -11697,7 +12792,7 @@ async def _confirm_intent_write(gw, intent: str, bridge_action: str, bridge_para
             # create_title reply names. Never de-jure control: holding every de-jure
             # county is the mint's PRECONDITION, not its product. Never
             # query_realm's primary title: a king who mints a duchy keeps his kingdom
-            # primary, and query_realm carries no titles list (l14h geval, 2026-10-31:
+            # primary, and query_realm carries no titles list (a recorded case:
             # Lothaire II minted d_bar, the drain ran it, his gold fell by the price, and
             # that readback saw nothing -> "rejected"). A reading that could not be made
             # is UNREAD, never "not held" (the same defect by another
@@ -11790,15 +12885,41 @@ def _scheme_brief(row: dict) -> dict:
     return {k: row.get(k) for k in SCHEME_IDENTITY_KEYS + ("target_name",) if k in row}
 
 
+#: scheme -> the interaction whose button starts it (common/character_interactions; each is in OPEN_INTERACTIONS)
+SCHEME_START_INTERACTIONS = {
+    "sway": "sway_interaction", "murder": "start_murder_interaction", "abduct": "start_abduct",
+    "fabricate_hook": "fabricate_hook_interaction", "learn_language": "learn_language_interaction",
+    "elope": "elope_interaction"}
+
+
+#: The wait before another scheme of the type against the same target, once one ends (each type's `cooldown` in
+#: common/schemes/scheme_types); the window's "Abandon Scheme" confirmation names it. None: the type has no such line
+SCHEME_COOLDOWNS = {"murder": "10 years", "abduct": "10 years", "elope": "10 years", "fabricate_hook": "2 years",
+                    "learn_language": "2 months", "sway": None}
+
+
+def scheme_finished(row: dict) -> bool:
+    """Whether the scheme's bar is full: the window greys "Abandon Scheme" out then (gui/window_intrigue.gui CanCancelScheme,
+    "You cannot abandon Schemes which are finished")."""
+    have, need = row.get("progress"), row.get("max_progress")
+    return isinstance(have, (int, float)) and isinstance(need, (int, float)) and need > 0 and have >= need
+
+
+def scheme_wait(row: dict) -> str:
+    """What the window's confirmation says of abandoning this scheme."""
+    t, who = str(row.get("type") or ""), row.get("target_name") or f"character {row.get('target_id')}"
+    if t not in SCHEME_COOLDOWNS:
+        return (f"most schemes leave a wait before another of the same type on the same target; the length for {t or 'this type'} "
+                "is not read here")
+    if SCHEME_COOLDOWNS[t] is None:
+        return f"{t} has no wait of its own in the game's files before another against {who}"
+    return f"you cannot start another {t} scheme against {who} for {SCHEME_COOLDOWNS[t]} from the day it is abandoned"
+
+
 async def _do_scheme(gw, bridge_action: str, bridge_params: dict, actor: dict,
                      warnings: list) -> dict[str, Any]:
-    """do(intent="scheme"): start or cancel, each confirmed by a second read.
-
-    The bridge answers a start only after the game thread ran it: CanStartScheme
-    (whose refusal carries engine_reasons), then CreateActiveScheme, then its own
-    walk of the owner's list. The verdict here comes from a different read,
-    inspect's query_schemes: `applied` means that list now holds the new scheme
-    (start) or no longer holds it (cancel).
+    """do(intent="scheme", action="cancel"), confirmed by a second read (a start goes by its interaction, do_impl).
+    `applied` means inspect's query_schemes no longer holds the scheme.
 
     A cancel whose id the game handed to a new scheme of the same owner between
     the bridge's cancel and the read after it is `applied`, with that scheme under
@@ -11810,6 +12931,8 @@ async def _do_scheme(gw, bridge_action: str, bridge_params: dict, actor: dict,
     that cancels, starts a second scheme that takes the freed id, and cancels again
     sees two ordinary cancels, because its own start comes after the first call's
     read and before the second call's first read."""
+    bridge_params = dict(bridge_params)
+    check = bridge_params.pop("check", None) is True
     action = str(bridge_params.get("action") or "start")
     owner = _as_int(bridge_params.get("actor_id"))
 
@@ -11833,7 +12956,9 @@ async def _do_scheme(gw, bridge_action: str, bridge_params: dict, actor: dict,
                            "the characters each can target",
                            fix={"rejected_fields": missing,
                                 "retry_with": {"scheme": "<key>", "target_id": "<id>"}})
-    elif not bridge_params.get("scheme_id"):
+        # do_impl has sent every start that may go by its button; none is made here
+        return _refuse("not_a_player_action", "a scheme starts by its own interaction", raw_reason="scheme_start_closed")
+    elif bridge_params.get("scheme_id") in (None, ""):      # 0 is a scheme: the first of a world
         return _refuse("missing_required_argument",
                        "a scheme cancel needs scheme_id (inspect(subject='schemes') lists them)",
                        fix={"rejected_fields": ["scheme_id"], "retry_with": {"scheme_id": "<id>"}})
@@ -11845,7 +12970,7 @@ async def _do_scheme(gw, bridge_action: str, bridge_params: dict, actor: dict,
     if action == "cancel":
         cancel_id = _as_int(bridge_params.get("scheme_id"))
         before = await gw.read("query_schemes", {"character_id": owner})
-        if not (isinstance(before, dict) and isinstance(before.get("schemes"), list)):
+        if not (isinstance(before, dict) and isinstance(before.get("schemes"), list)) or before.get("degraded"):
             return _refuse("read_timeout",
                            f"inspect(subject='schemes') for {owner} could not be read, so "
                            f"the cancel of scheme {cancel_id} could not be checked after it; "
@@ -11859,6 +12984,14 @@ async def _do_scheme(gw, bridge_action: str, bridge_params: dict, actor: dict,
                            raw_reason="scheme_not_found",
                            measured={"scheme_id": cancel_id, "owner_id": owner})
         cancelled = rows[0]
+        if scheme_finished(cancelled):
+            return _refuse("not_a_player_action", "this scheme is finished, and its window lets nobody abandon a finished one; "
+                           "nothing was sent", raw_reason="scheme_finished",
+                           measured={"progress": cancelled.get("progress"), "max_progress": cancelled.get("max_progress")})
+        if check:
+            return envelope("do", actor=actor, game=gw.game(), warnings=warnings, bridge_health=gw.health,
+                            result={"intent": "scheme", "action": action, "check": True, "sent": False,
+                                    "scheme": _scheme_brief(cancelled), "wait": scheme_wait(cancelled)})
 
     submitted_on = gw.game().get("date")
     raw = await gw.write(bridge_action, bridge_params)
@@ -11921,8 +13054,7 @@ async def _do_scheme(gw, bridge_action: str, bridge_params: dict, actor: dict,
                         result={"intent": "scheme", "raw": raw_out}, blocked=blk,
                         warnings=warnings, bridge_health=gw.health)
 
-    scheme_id = _as_int(result.get("scheme_id") if action == "start"
-                        else bridge_params.get("scheme_id"))
+    scheme_id = _as_int(bridge_params.get("scheme_id"))
     after = await gw.read("query_schemes", {"character_id": owner})
     readable = isinstance(after, dict) and isinstance(after.get("schemes"), list)
     if not readable:
@@ -11940,34 +13072,19 @@ async def _do_scheme(gw, bridge_action: str, bridge_params: dict, actor: dict,
                                 "scheme_id": scheme_id},
                         warnings=warnings, bridge_health=gw.health)
     same_id = _scheme_rows(after, scheme_id)
-    reused = None
-    if action == "start":
-        # The new scheme: this id, of the type asked, on the target asked (any id
-        # when the drain, not the reply, said it ran).
-        want_type = bridge_params.get("scheme")
-        want_target = _as_int(bridge_params.get("target_id"))
-        if not scheme_id and drained and readable:
-            same_id = [r for r in after["schemes"] if isinstance(r, dict)]
-        row = next((r for r in same_id if r.get("type") == want_type
-                    and _as_int(r.get("target_id")) == want_target), None)
-    else:
-        row = next((r for r in same_id
-                    if scheme_identity(r) == scheme_identity(cancelled)), None)
-        reused = next((r for r in same_id if r is not row), None)
-    if readable and ((action == "start") == (row is not None)):
+    row = next((r for r in same_id if scheme_identity(r) == scheme_identity(cancelled)), None)
+    reused = next((r for r in same_id if r is not row), None)
+    if row is None:
         out = {"intent": "scheme", "action": action, "scheme_id": scheme_id,
                "readback": "inspect(subject='schemes')"}
-        if action == "start":
-            out["scheme"] = row
-            out["scheme_id"] = scheme_id or _as_int(row.get("scheme_id"))
-        else:
-            out["cancelled"] = _scheme_brief(cancelled)
-            if reused is not None:
-                out["id_reused_by"] = _scheme_brief(reused)
-                out["note"] = (f"the game gave id {scheme_id} to a new scheme "
-                               f"({reused.get('type')} on {reused.get('target_id')}, started "
-                               f"{reused.get('start_date')}); the scheme you cancelled is gone, "
-                               "and a cancel of this id now cancels the new one")
+        out["cancelled"] = _scheme_brief(cancelled)
+        out["wait"] = scheme_wait(cancelled)
+        if reused is not None:
+            out["id_reused_by"] = _scheme_brief(reused)
+            out["note"] = (f"the game gave id {scheme_id} to a new scheme "
+                           f"({reused.get('type')} on {reused.get('target_id')}, started "
+                           f"{reused.get('start_date')}); the scheme you cancelled is gone, "
+                           "and a cancel of this id now cancels the new one")
         return envelope("do", verdict="applied", result=out, actor=actor, game=gw.game(),
                         warnings=warnings, bridge_health=gw.health)
     return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
@@ -11975,11 +13092,8 @@ async def _do_scheme(gw, bridge_action: str, bridge_params: dict, actor: dict,
                     blocked=write_blocked(gate=
                         "write_unconfirmed",
                         summary=(f"the bridge reported the {action} of scheme {scheme_id} done, and "
-                                 f"inspect(subject='schemes') for {owner} "
-                                 + ("could not be read" if not readable else
-                                    "does not list it with that type and target"
-                                    if action == "start" else
-                                    "still lists it: the same type, target and start date")),
+                                 f"inspect(subject='schemes') for {owner} still lists it: the same type, target "
+                                 "and start date"),
                         measured={"scheme_id": scheme_id, "owner_id": owner,
                                   "listed": row is not None, "list_readable": readable}),
                     warnings=warnings, bridge_health=gw.health)
@@ -12011,18 +13125,21 @@ async def _scheme_target_pool(gw, owner: int) -> tuple[list, list]:
     pool: list = []
     sources: list = []
 
-    def _add(rows, label):
+    def _add(rows, label, cap):
         n = 0
+        listed = rows.get("characters") if isinstance(rows, dict) else None
         for c in (rows or {}).get("characters") or [] if isinstance(rows, dict) else []:
             cid = _as_int((c or {}).get("id"))      # search_characters rows: id (:11346)
             if cid > 0 and cid not in pool:
                 pool.append(cid)
                 n += 1
-        sources.append({"from": label, "count": n})
+        sources.append({"from": label, "count": n, **(
+            {"unread": "the search did not answer: nobody of it was asked about"} if not isinstance(listed, list) else
+            {"cut_at": cap} if len(listed) >= cap else {})})
 
     _add(await gw.read("search_characters", {"filter": "alive", "court_of": owner,
                                              "max_results": SCHEME_POOL_COURT}),
-         f"court_of:{owner}")
+         f"court_of:{owner}", SCHEME_POOL_COURT)
     me = await gw.read("query_character", {"character_id": owner})
     me = _char_section(me)
     liege = _as_int(me.get("liege_id"))
@@ -12031,7 +13148,7 @@ async def _scheme_target_pool(gw, owner: int) -> tuple[list, list]:
         sources.append({"from": "liege", "count": 1})
         _add(await gw.read("search_characters", {"filter": "alive", "court_of": liege,
                                                  "max_results": SCHEME_POOL_LIEGE_COURT}),
-             f"court_of:{liege}")
+             f"court_of:{liege}", SCHEME_POOL_LIEGE_COURT)
     # The holders of the titles he claims, and their courts: the rivals a hostile
     # scheme is usually aimed at.
     claims = await gw.read("query_claims", {"character_id": owner})
@@ -12045,10 +13162,58 @@ async def _scheme_target_pool(gw, owner: int) -> tuple[list, list]:
             pool.append(h)
         _add(await gw.read("search_characters", {"filter": "alive", "court_of": h,
                                                  "max_results": SCHEME_POOL_LIEGE_COURT}),
-             f"court_of:{h}")
+             f"court_of:{h}", SCHEME_POOL_LIEGE_COURT)
     if holders:
-        sources.append({"from": "claim_holders", "count": len(holders[:SCHEME_POOL_CLAIM_HOLDERS])})
+        sources.append({"from": "claim_holders", "count": len(holders[:SCHEME_POOL_CLAIM_HOLDERS]),
+                        **({"of": len(holders)} if len(holders) > SCHEME_POOL_CLAIM_HOLDERS else {})})
+    elif not isinstance(claims, dict) or not isinstance(claims.get("claims"), list):
+        sources.append({"from": "claim_holders", "count": 0, "unread": "your claims did not read"})
     return pool, sources
+
+
+#: common/schemes/scheme_types/sway_scheme.txt, allow, "AI blockers" (is_ai = yes) and sway_interaction's is_shown: what the game asks of a ruler its
+#: AI runs and of no player. Its words for it are not read, so the rule and the opinion read stand beside the refusal
+SWAY_OPINION_MAX = 50
+SWAY_AI_RULE = ("a ruler the game's AI runs, as yours is, starts a sway only on one whose opinion of him is 50 or lower, or on "
+                "a vassal of his who is in a faction; never on an independent king or higher, on a landless man but his court chaplain, spymaster or a clan's tax collector, on a herder, "
+                "on a baron off his council, or on his rival unless he is forgiving")
+#: How many refused sway targets the reply reads the opinion of
+SWAY_OPINIONS_MAX = 8
+
+
+async def sway_opinion(gw, me: int, target: Any) -> Optional[int]:
+    """The target's opinion of `me`, None when it did not read."""
+    if not me or not _as_int(target):
+        return None
+    r = await gw.read("query_opinion", {"actor_id": me, "target_id": _as_int(target)})
+    v = r.get("reverse_opinion") if isinstance(r, dict) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+async def _explain_sway_refusals(gw, out: dict, owner: int) -> None:
+    """discover(what="scheme_targets", scheme="sway"): beside each refused target whose opinion of the ruler reads above
+    50, that opinion; and the game's rule on it, once."""
+    rows = [r for r in out.get("refused") or [] if isinstance(r, dict)] if isinstance(out.get("refused"), list) else []
+    if out.get("valid") is False and _as_int(out.get("target_id")):
+        rows = [out]
+    said = False
+    for r in rows[:SWAY_OPINIONS_MAX]:
+        op = await sway_opinion(gw, owner, r.get("target_id") or r.get("id"))
+        if op is not None and op > SWAY_OPINION_MAX:
+            r["his_opinion_of_you"], said = op, True
+    if said:
+        out["sway_rule"] = SWAY_AI_RULE
+
+
+async def _explain_sway_refusal(gw, env: dict, args: dict, me: int) -> None:
+    """The same beside a refused start of a sway."""
+    b = env.get("blocked")
+    name = str(args.get("scheme") or args.get("interaction") or args.get("interaction_type") or "").strip().lower()
+    if env.get("verdict") != "rejected" or not isinstance(b, dict) or name not in ("sway", "sway_scheme", "sway_interaction"):
+        return
+    op = await sway_opinion(gw, me, args.get("target_id"))
+    if op is not None and op > SWAY_OPINION_MAX:
+        b["his_opinion_of_you"], b["sway_rule"] = op, SWAY_AI_RULE
 
 
 def scheme_reasons(reasons) -> list:
@@ -12100,6 +13265,16 @@ async def scheme_targets_impl(gw, scheme: str, character_id: int = 0, target_id:
     owner = _as_int(character_id) or _as_int((actor or {}).get("id"))
     params: dict[str, Any] = {"actor_id": owner, "action": "check", "scheme": scheme}
     pool_from = None
+    door = SCHEME_START_INTERACTIONS.get(str(scheme).strip().lower().removesuffix("_scheme"))
+    if door is None:
+        # no call here starts it, so the game is asked nothing of anyone about it: its answers would tell of the person
+        if str(scheme).strip().lower() == "generate_claim":
+            blocked = title_scheme_blocked(scheme)
+        else:
+            blocked = why_blocked("not_a_player_action", raw_reason="scheme_start_closed",
+                                  summary=(f"no call here starts {str(scheme)[:60]}, so no target is checked for it. Open: "
+                                           f"{', '.join(SCHEME_START_INTERACTIONS)}; a claim: do(action_class='fabricate_targets')"))
+        return envelope("discover", ok=False, actor=actor, game=gw.game(), bridge_health=gw.health, blocked=blocked)
     if target_id:
         params["target_id"] = _as_int(target_id)
     else:
@@ -12119,6 +13294,9 @@ async def scheme_targets_impl(gw, scheme: str, character_id: int = 0, target_id:
                               if isinstance(row, dict) else row for row in out["refused"]]
         if pool_from:
             out["candidates_from"] = pool_from
+        await _scheme_button(gw, out, door, owner)
+        if door == SCHEME_START_INTERACTIONS["sway"]:
+            await _explain_sway_refusals(gw, out, owner)
         return envelope("discover", result=out, actor=actor, game=gw.game(),
                         bridge_health=gw.health)
     reason = str(raw.get("reason") or raw.get("status") or "")
@@ -12127,6 +13305,40 @@ async def scheme_targets_impl(gw, scheme: str, character_id: int = 0, target_id:
                         blocked=title_scheme_blocked(scheme, reason))
     return envelope("discover", ok=False, actor=actor, game=gw.game(), bridge_health=gw.health,
                     blocked=map_raw_reason(reason or "unmapped_refusal", summary=reason))
+
+
+async def _scheme_button(gw, out: dict, door: str, owner: int) -> None:
+    """The scheme's own start check is half of a start: the interaction whose button starts it asks more. Each target the
+    first passed is put to that too; one it refuses is refused, one not answered is not called valid."""
+    one = out.get("valid") is True
+    yes = [{"id": out.get("target_id")}] if one else [t for t in out.get("targets") or [] if isinstance(t, dict)]
+    if not yes:
+        return
+    res = await gw.read("query_interaction_check", {"actor_id": owner, "interaction_type": door,
+                                                    "candidates": [t.get("id") for t in yes]})
+    good, unread, refused = [], [], []
+    for t in yes:
+        chk = _check_row(res, t.get("id"))
+        if chk is None or not isinstance(chk.get("sendable"), bool):
+            unread.append(t)
+        elif chk["sendable"]:
+            good.append(t)
+        else:
+            f = _acceptance_fields(chk).get("refused") or {}
+            refused.append({**t, "reasons": [{"check": door, "summary": f.get("summary")}]})
+    out["started_by"] = door
+    if (wl := _oe.told("interaction", door, _oe.tier_now(owner), traits=_oe.traits_now(owner))):
+        out["window_lists"] = wl
+    if one:
+        out["valid"] = True if good else False if refused else None
+        if refused:
+            out["reasons"] = refused[0]["reasons"]
+    else:
+        out.update(targets=good, valid_count=len(good), refused=[*(out.get("refused") or []), *refused])
+        if unread:
+            out["unchecked"] = unread
+    if unread:
+        out["not_checked"] = f"{door}'s own conditions did not answer"
 
 
 #: The door for a claim on a TITLE. 23 pilot calls of
@@ -12219,7 +13431,7 @@ async def _do_cancel_pending(gw, a: dict, actor: dict) -> dict[str, Any]:
 #: (common/character_interactions/00_war.txt): a DEFENDER who surrenders sends
 #: end_war_attacker_victory_interaction, a defender enforcing his demands sends
 #: end_war_attacker_defeat_interaction. The recipient is always the enemy war
-#: leader, and the engine finds the war from the pair (re/findings/re_war.md §1).
+#: leader, and the engine finds the war from the pair.
 PEACE_TERMS: dict[str, dict[str, str]] = {
     "white_peace":     {"attacker": "end_war_attacker_white_peace_interaction",
                         "defender": "end_war_attacker_white_peace_interaction"},
@@ -12257,8 +13469,8 @@ WAR_INTENTS: frozenset = frozenset({"make_peace", "call_ally", "join_war"})
 #:   shows "days": the answer comes on a later day: stage 2, polled while the
 #:       clock runs, pending clock_advances paused (result.sent), never a refusal.
 #:   readback None: the server reads nothing back; the write is pending
-#:       clock_advances with result.sent once the drain ran it. "unproven" in
-#:       `evidence` marks a row nobody has measured: treated as days.
+#:       clock_advances with result.sent once the drain ran it. "no read
+#:       made" in `evidence` marks a row nobody has measured: taken as days.
 #: The synchronous handlers (set_council_task, set_obligation, construct_building,
 #: change_realm_law, set_lifestyle_focus, ...) run on the game thread and answer
 #: with their own verdict and readback in the reply; they are not queued and
@@ -12277,7 +13489,7 @@ LEVERS: dict[tuple, dict] = {
                     "the war white_peace, and the stage-2 poll can see it applied within seconds"},
     ("make_peace", "enforce_demands"): {
         "shows": "days", "readback": "the war-end ledger (query_war_history)",
-        "evidence": "unproven, treated as days (at 100 war score the game's auto_accept applies it in "
+        "evidence": "the wait is in days (with the war score full the game's auto_accept applies it in "
                     "the call; no in-call refusal is known past the pre-check)"},
     ("call_ally", ""): {
         "shows": "days",
@@ -12287,7 +13499,7 @@ LEVERS: dict[tuple, dict] = {
                     "pass: sent is pending, never a refusal"},
     ("join_war", ""): {
         "shows": "days", "readback": "the joiner on the leader's side of the war",
-        "evidence": "unproven, treated as days"},
+        "evidence": "no read made: taken as days"},
     ("mint_title", ""): {
         "shows": "on_execute", "absent": "unconfirmed",
         "readback": "the title held (query_title_succession current_holder_id of the title the reply names)",
@@ -12297,7 +13509,7 @@ LEVERS: dict[tuple, dict] = {
         "shows": "on_execute", "absent": "unconfirmed",
         "readback": "the title's own laws (query_title_succession title_laws)",
         "evidence": "set_title_law queues the title-law window's command, executed on the next "
-                    "pass (action_handlers.cpp do_set_title_law); title_laws reads it within "
+                    "pass; title_laws reads it within "
                     "passes, no advance"},
     ("interact", "gift_interaction"): {
         "shows": "on_execute", "absent": "unconfirmed",
@@ -12323,14 +13535,18 @@ LEVERS: dict[tuple, dict] = {
         "readback": ("the spouse-to-be among the secondary actor's spouses, or his betrothed "
                      "(query_character of secondary_actor_id)"),
         "evidence": "own-court, applied on a daily tick (the bride's spouses list the groom, a "
-                    "child's betrothed names the partner); another court's ruler answers in days, "
+                    "child's betrothed names the partner); another court's ruler answers later, "
                     "and the spouse can take more than a year to arrive at your court"},
+    ("interact", "convert_at_war_interaction"): {
+        "shows": "days",
+        "readback": "your ruler's own faith is another than before (query_character faith_key)",
+        "evidence": "the recipient always accepts; his answer comes later"},
     ("interact", "revoke_title_interaction"): {
         "shows": "days", "readback": None,
-        "evidence": "a vassal's AI answers in 4-9 days (ai_min/max_reply_days)"},
+        "evidence": "a vassal's answer comes later: the news names the title once it is yours"},
     ("interact", "negotiate_alliance_interaction"): {
         "shows": "days", "readback": None,
-        "evidence": "the AI answers in 4-9 days, so the alliance reads back over days"},
+        "evidence": "the other ruler's answer comes later: query(domain='alliances') lists the alliance once he agrees"},
     ("faction", "*"): {
         "shows": "on_execute", "absent": "unconfirmed",
         "readback": "the faction's member list on its liege, or the leader's demand row "
@@ -12349,10 +13565,10 @@ LEVERS: dict[tuple, dict] = {
                     "the call and reads the axes back into its reply, paused or running"},
     ("interact", "*"): {
         "shows": "days", "readback": None,
-        "evidence": "unproven, treated as days"},
+        "evidence": "no read made: taken as days"},
     ("*", "*"): {
         "shows": "days", "readback": None,
-        "evidence": "unproven, treated as days (a queued write of an intent not named here)"},
+        "evidence": "no read made: taken as days (a queued write of an intent not named here)"},
 }
 
 
@@ -12408,6 +13624,9 @@ async def _gift_before(gw, p: dict) -> dict:
 
 #: Gold the two purses may disagree by in a pure transfer (the game rounds).
 GIFT_TOLERANCE = 0.05
+#: Another ruler's purse is read in whole coins, as his window prints it: two such readings differ from the exact fall of
+#: the sender's by less than one.
+GIFT_TOLERANCE_WHOLE = 1.0
 
 
 async def _gift_landed(gw, p: dict, before: dict) -> Optional[dict]:
@@ -12433,7 +13652,8 @@ async def _gift_landed(gw, p: dict, before: dict) -> Optional[dict]:
         return UNREAD
     paid = b["sender"] - now["sender"]
     got = now["recipient"] - b["recipient"]
-    if paid > 0.5 and abs(paid - got) <= GIFT_TOLERANCE:
+    whole = all(float(x).is_integer() for x in (b["recipient"], now["recipient"]))
+    if paid > 0.5 and got > 0 and (abs(paid - got) <= GIFT_TOLERANCE or (whole and abs(paid - got) < GIFT_TOLERANCE_WHOLE)):
         return {"gold_before": b["sender"], "gold_after": now["sender"], "amount": round(paid, 3),
                 "recipient_before": b["recipient"], "recipient_after": now["recipient"]}
     return None
@@ -12487,7 +13707,7 @@ async def _marriage_allied(gw, p: dict) -> Optional[bool]:
     al = await _read_dict(gw, "query_alliances", {"character_id": me})
     if not isinstance(al, dict) or not isinstance(al.get("alliances"), list):
         return None
-    return any(_as_int(x.get("ally_id")) == them for x in al["alliances"] + (al.get("forced_allies") or [])
+    return any(_as_int(x.get("ally_id")) == them for x in al["alliances"] + (al.get("spouse_allies") or [])
                if isinstance(x, dict))
 
 
@@ -12533,6 +13753,19 @@ async def _marriage_landed(gw, p: dict, before: dict) -> Optional[dict]:
     return out
 
 
+async def _faith_before(gw, p: dict) -> dict:
+    return {"faith": _char_section(await _read_dict(gw, "query_character", {"character_id": _as_int(p.get("actor_id"))})).get("faith_key")}
+
+
+async def _faith_landed(gw, p: dict, before: dict) -> Optional[dict]:
+    """The ruler's own faith, read back: it is another than before the send."""
+    now = _char_section(await _read_dict(gw, "query_character", {"character_id": _as_int(p.get("actor_id"))})).get("faith_key")
+    was = (before or {}).get("faith")
+    if not now or not was:
+        return UNREAD
+    return {"your_faith": now, "before": was} if now != was else None
+
+
 #: The do() tail's readbacks, by LEVERS key: (read before the send or None, the
 #: readback). Every do() row of LEVERS with a readback has one here (checked by
 #: test_queued_is_not_applied); the war intents and mint_title read back in
@@ -12542,6 +13775,7 @@ LEVER_READBACKS: dict[tuple, tuple] = {
     ("change_law", "title"): (None, _title_law_landed),
     ("interact", "grant_titles_interaction"): (None, _grant_landed),
     ("interact", "arrange_marriage_interaction"): (_marriage_before, _marriage_landed),
+    ("interact", "convert_at_war_interaction"): (_faith_before, _faith_landed),
 }
 
 
@@ -12566,13 +13800,14 @@ def _war_view(w: dict) -> dict:
 #: declare steps where an ally joined the seat's war): calling an ally into a war you ATTACK
 #: in costs you prestige by his primary title's tier when he accepts
 #: (common/scripted_effects/00_interaction_effects.txt call_ally_interaction_event_effect:
-#: barony 10, county minor_prestige_loss 75, duchy medium 150, kingdom major 350, empire
-#: massive 750; 00_basic_values.txt; the effect has no branch for a hegemon, so 0); a call to a war you defend
-#: costs nothing.
-CALL_ALLY_PRESTIGE = {1: 10, 2: 75, 3: 150, 4: 350, 5: 750, 6: 0}
-CALL_ALLY_SOURCE = ("the game's call_ally_interaction_event_effect (00_interaction_effects.txt): charged "
-                    "to the war's attacker when the ally joins, by his primary title's tier (none for a hegemon); "
-                    "a blood brother costs nothing, and a mandala ruler's tributary costs piety instead")
+#: his tier_scaled_prestige_value: barony 35, county 75, duchy 150, kingdom 350, empire 750, hegemony 1500;
+#: 00_basic_values.txt); half for a caller of a culture with the Binding Oaths tradition, or with the Peace of God as his
+#: own tenet against a hostile faith; a call to a war you defend costs nothing.
+CALL_ALLY_PRESTIGE = {1: 35, 2: 75, 3: 150, 4: 350, 5: 750, 6: 1500}
+CALL_ALLY_SOURCE = ("what the call's window names: charged to the war's attacker when the ally joins, by his primary title's "
+                    "tier (half if your culture has the Binding Oaths tradition, or if the Peace of God is your own tenet and "
+                    "the war is on a hostile faith: neither is read here); a blood brother costs nothing, and a mandala "
+                    "ruler's tributary costs piety instead")
 
 
 def call_ally_cost(tier: Any, side: Optional[str]) -> Optional[int]:
@@ -12596,10 +13831,17 @@ async def call_ally_price(gw, ally_id: int, side: Optional[str]) -> dict:
             "source": CALL_ALLY_SOURCE}
 
 
+class WarsUnread(Exception):
+    """The war list did not read: not the same as no war."""
+
+
 async def _all_wars(gw) -> list:
     """Every active war (query_wars all=true, verbose: leaders + participants). A
     character's own war list can miss a war he fights, so wars are found here."""
-    return [_war_view(w) for w in _war_rows(await gw.read("query_wars", {"all": True, "verbose": True}))]
+    raw = await gw.read("query_wars", {"all": True, "verbose": True})
+    if not (isinstance(raw, dict) and isinstance(raw.get("wars"), list)) or raw.get("degraded"):
+        raise WarsUnread("the war list did not read")
+    return [_war_view(w) for w in _war_rows(raw)]
 
 
 def _intent_outcome(results_raw, rid: str) -> Optional[dict]:
@@ -12610,10 +13852,9 @@ def _intent_outcome(results_raw, rid: str) -> Optional[dict]:
 
 
 #: The bridge's maa_disband
-#: (the game's CDestroyMAARegimentCommand, re/findings/re_maa_disband.md), built, not proven live
-MAA_DISBAND_UNPROVEN = "built, not proven live: the game's own regiment disband (CDestroyMAARegimentCommand)"
-MAA_DISBAND_REFUSALS = {"regiment_id_required": "missing_required_argument", "regiment_not_found": "name_not_found",
-                        "regiment_not_owned": "invalid_argument", "refused_by_game": "engine_refused"}
+#: (the game's CDestroyMAARegimentCommand)
+MAA_DISBAND_REFUSALS = {"regiment_id_required": "missing_required_argument", "regiment_not_yours": "name_not_found",
+                        "refused_by_game": "engine_refused"}
 
 
 async def _maa_regiments_of_type(gw, actor_id: Any, maa_type: str) -> tuple[Optional[list], list]:
@@ -12623,7 +13864,7 @@ async def _maa_regiments_of_type(gw, actor_id: Any, maa_type: str) -> tuple[Opti
     regs = raw.get("regiments") if isinstance(raw, dict) else None
     if not isinstance(regs, list):
         return None, []
-    mine = [r for r in regs if isinstance(r, dict) and r.get("type") not in (None, "levy") and _as_int(r.get("regiment_id"))]
+    mine = [r for r in own_men_at_arms(regs) if _as_int(r.get("regiment_id"))]
     return ([_as_int(r["regiment_id"]) for r in mine if r.get("type") == maa_type],
             sorted({str(r["type"]) for r in mine}))
 
@@ -12647,7 +13888,7 @@ async def _do_maa_disband(gw, params: dict, actor) -> dict[str, Any]:
         each = [await _do_maa_disband(gw, dict(params, regiment_id=i), actor) for i in ids]
         rows = [dict((e.get("result") or {}), ok=e.get("ok"), **({"blocked": e["blocked"]} if e.get("blocked") else {}))
                 for e in each]
-        rows = [{k: v for k, v in r.items() if k not in ("raw", "proven", "intent", "action")} for r in rows]
+        rows = [{k: v for k, v in r.items() if k not in ("raw", "intent", "action")} for r in rows]
         ok = all(e.get("ok") for e in each)
         res = {"intent": "men_at_arms", "action": "disband", "maa_type": mt, "regiments": rows}
         if ok:
@@ -12659,10 +13900,13 @@ async def _do_maa_disband(gw, params: dict, actor) -> dict[str, Any]:
     raw = _unwrap_reply(await gw.write("maa_disband", params))
     raw = raw if isinstance(raw, dict) else {}
     res = {"intent": "men_at_arms", "action": "disband", "regiment_id": params.get("regiment_id"),
-           "proven": MAA_DISBAND_UNPROVEN, "raw": raw}
+           "raw": raw}
     if raw.get("success") is not True:
         code = str(raw.get("reason") or raw.get("error") or "no_reply")
+        if code in ("regiment_not_found", "regiment_not_owned"):      # one answer: whether another's regiment exists is not said
+            code, res["raw"] = "regiment_not_yours", {"success": False, "reason": "regiment_not_yours"}
         why = (f"the game refused: {raw.get('game_reason') or NO_GAME_DETAIL}" if code == "refused_by_game" else
+               "none of your regiments has that id: nothing was sent" if code == "regiment_not_yours" else
                "this bridge has no maa_disband (an older build): nothing was sent" if "unknown" in code else
                f"the bridge refused: {code}")
         return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), result=res,
@@ -12695,35 +13939,39 @@ CALL_ALLY_AI_NO_LEVER = ("the game's AI for your ruler also calls allies into yo
                          "joins costs you prestige; news allies_joined names who called him")
 #: call_ally_interaction's is_shown (common/character_interactions/00_alliance.txt), the parts the
 #: reads here can test
-CALL_ALLY_SHOWN = ("call_ally_interaction is shown only towards an ally (or your liege under a contract "
-                   "that lets you, a diarch, a suzerain or tributary under theirs), and not when you can "
-                   "call him as a member of your house instead (call_house_member_to_war_interaction)")
+CALL_ALLY_SHOWN = ("call_ally_interaction is shown towards an ally, your diarch in a war inside your realm, a liege or "
+                   "suzerain whose contract lets you, a tributary where your law lets you, a ruler of your side of the Guelphs and "
+                   "Ghibellines in a war on the other side, or a member of your trade league in its war (150 prestige to "
+                   "send, when he is not your ally); not while you can call him as "
+                   "a member of your house instead (call_house_member_to_war_interaction). The game asks more of the war "
+                   "itself, which its own check answers")
 
 
-#: The game's words when call_ally names a vassal of the caller (its acceptance check: engine text, in no script
-#: file), and what the alliance rows say of a vassal and of the liege
+#: The game's words when call_ally names a vassal of the caller (cannot_call_vassal_to_war), and what the alliance rows
+#: say of a vassal and of the liege. can_potentially_call_ally_trigger (00_war_and_peace_triggers.txt) lets two vassals
+#: through: the caller's diarch, and a member of his confederation
 CALL_ALLY_VASSAL_WORDS = "You cannot call Vassals as Allies in war"
-ALLY_VASSAL_WHY = ("he is your vassal: the game's acceptance check refuses call_ally to a vassal (\""
-                   + CALL_ALLY_VASSAL_WORDS + "\"); a vassal's troops come as his levies")
-ALLY_LIEGE_WHY = ("he is your liege: call_ally_interaction is shown towards your liege only under a contract with "
-                  "vassal_contract_liege_forced_war_override (00_alliance.txt is_shown)")
+ALLY_VASSAL_WHY = ("he is your vassal: the game takes a call to a vassal only when he is your diarch or in your "
+                   "confederation (else \"" + CALL_ALLY_VASSAL_WORDS + "\")")
+ALLY_VASSAL_CALLABLE = "only as your diarch or in your confederation"
+ALLY_LIEGE_WHY = ("he is your liege: call_ally_interaction is open towards your liege only under a contract that "
+                  "obliges him")
 ALLY_REALM_NOTE = "in your realm: a vassal of one of your vassals"
-#: The game's words when call_ally names a character who holds no realm (its acceptance check: engine text, in no
-#: script file), and the other conditions of the check its words name that a character read can test
+#: The game's words when call_ally names a character who holds no realm, and the other conditions of the interaction
+#: (is_valid_showing_failures_only) that a character read can test
 CALL_ALLY_NOT_RULER_WORDS = "is not a ruler"
-ALLY_NOT_RULER_WHY = ("he holds no realm (a courtier, a family member at court): the game's acceptance check refuses "
-                      "call_ally to a character who \"" + CALL_ALLY_NOT_RULER_WORDS + "\"; an alliance can come "
-                      "through him (a marriage), but only a ruler is called")
+ALLY_NOT_RULER_WHY = ("he holds no realm (a courtier, a family member at court): the game refuses call_ally to a "
+                      "character who \"" + CALL_ALLY_NOT_RULER_WORDS + "\"")
 CALL_ALLY_HEGEMON_WORDS = "You have to be of Emperor Rank or above to call a Hegemon into Wars"
-ALLY_HEGEMON_WHY = ("he is a hegemon and your rank is below emperor: the game's acceptance check refuses the call (\""
+ALLY_HEGEMON_WHY = ("he is a hegemon and your rank is below emperor: the game refuses the call (\""
                     + CALL_ALLY_HEGEMON_WORDS + "\")")
 #: call_ally_interaction's is_shown (00_alliance.txt): an actor its AI runs (yours is, in this view) sees the call only
 #: towards a recipient of 100 military strength or more (current_military_strength >= 100)
 CALL_ALLY_MIN_STRENGTH = 100
-ALLY_WEAK_WHY = ("his military strength {st} is under 100: the game shows call_ally to an ally that weak only to a "
-                 "player, and your ruler is an AI ruler in the game (00_alliance.txt is_shown)")
+ALLY_WEAK_WHY = ("his military strength is {st} as read now: from a ruler its AI runs, as yours is, the game takes a call "
+                 "only to one of 100 or more")
 ALLY_HOUSE_NOTE = ("he is of your house: where call_house_member_to_war_interaction is valid for him the game hides "
-                   "call_ally and the house call is the one to send (00_alliance.txt is_shown)")
+                   "call_ally, and this toolkit does not send that call")
 #: The ruler tiers (query_character ruler_tier): emperor 5, hegemon 6
 TIER_EMPEROR, TIER_HEGEMON = 5, 6
 
@@ -12766,7 +14014,7 @@ async def ally_relation(read, me: int, ally: int, mine: Optional[dict] = None, r
     if hard is not None:
         return {"relation": hard[0], "callable": False, "why": hard[1], **notes}
     if _as_int(b.get("liege_id")) == _as_int(me) and _as_int(me):
-        return {"relation": "your vassal", "callable": False, "why": ALLY_VASSAL_WHY, **notes}
+        return {"relation": "your vassal", "callable": ALLY_VASSAL_CALLABLE, "why": ALLY_VASSAL_WHY, **notes}
     st = (row or {}).get("military_strength")
     if isinstance(st, int) and not isinstance(st, bool) and st < CALL_ALLY_MIN_STRENGTH:
         return {"relation": "an ally under 100 strength", "callable": False, "why": ALLY_WEAK_WHY.format(st=st),
@@ -12778,15 +14026,10 @@ async def ally_relation(read, me: int, ally: int, mine: Optional[dict] = None, r
     return notes or None
 
 
-#: An alliance row whose own flag read false for an ally the forced-allies list holds
-ALLY_FORCED_READ = "listed under forced_allies in the same reply; the alliance row's own flag read false"
-
-
 async def alliance_rows(reply: Any, read) -> Any:
     """query_alliances' rows, each ally who is your vassal, your liege or inside your realm marked so (in a seated
     game a vassal listed among the alliances took three call_ally calls the game refused, "You cannot call Vassals
-    as Allies in war"), and the totals' share that comes from allies who cannot be called. An ally the reply's
-    forced_allies list holds is is_forced in his alliance row too (the two lists of one reply never disagree)."""
+    as Allies in war"), and the totals' share that comes from allies who cannot be called."""
     if not isinstance(reply, dict) or not isinstance(reply.get("alliances"), list):
         return reply
     me = _as_int(reply.get("character_id"))
@@ -12797,12 +14040,7 @@ async def alliance_rows(reply: Any, read) -> Any:
     except Exception:                                   # noqa: BLE001
         mine = {}
     rows, off = [], []
-    forced = {_as_int(f.get("ally_id")) for f in reply.get("forced_allies") or []
-              if isinstance(f, dict) and f.get("is_forced") is True}
     for x in reply["alliances"]:
-        if isinstance(x, dict) and _as_int(x.get("ally_id")) in forced and x.get("is_forced") is not True:
-            # One reply, one answer: the game's list of forced allies holds him, so his alliance row says so too
-            x = dict(x, is_forced=True, forced_read=ALLY_FORCED_READ)
         if isinstance(x, dict) and _as_int(x.get("ally_id")):
             rel = await ally_relation(read, me, _as_int(x.get("ally_id")), mine, x)
             if rel:
@@ -12821,7 +14059,8 @@ async def alliance_rows(reply: Any, read) -> Any:
 async def call_ally_why(gw, me: int, recipient: int, war_id: Any, war: Optional[dict] = None) -> dict:
     """The game's own check of call_ally_interaction for this war (query_interaction_check
     with the war as its target, nothing sent): sendable, refused_by and the game's words; beside it
-    the reads of its conditions (in the alliance list, your liege, a house member)."""
+    the reads of its conditions (in the alliance list, your liege, a house member; for one of your house, the
+    game's check of the house call, since the game hides call_ally only while that one is valid)."""
     out: dict = {}
     chk = await gw.read("query_interaction_check", {"actor_id": me, "interaction_type": "call_ally_interaction",
                                                     "target_id": recipient, "war_id": war_id})
@@ -12837,13 +14076,18 @@ async def call_ally_why(gw, me: int, recipient: int, war_id: Any, war: Optional[
     al = await gw.read("query_alliances", {"character_id": me})
     if isinstance(al, dict) and isinstance(al.get("alliances"), list):
         out["in_your_alliances"] = any(_as_int(x.get("ally_id")) == _as_int(recipient)
-                                       for x in al["alliances"] if isinstance(x, dict))
+                                       for x in al["alliances"] + (al.get("spouse_allies") or []) if isinstance(x, dict))
     a = _char_section(await gw.read("query_character", {"character_id": me}))
     b = _char_section(await gw.read("query_character", {"character_id": recipient}))
     if a and b:
         out["your_liege"] = _as_int(a.get("liege_id")) == _as_int(recipient) and bool(_as_int(recipient))
         if a.get("house_id") is not None and b.get("house_id") is not None:
             out["same_house"] = a.get("house_id") == b.get("house_id")
+            if out["same_house"] and out.get("sendable") is not True:
+                hc = _check_row(await gw.read("query_interaction_check", {
+                    "actor_id": me, "interaction_type": "call_house_member_to_war_interaction",
+                    "target_id": recipient, "war_id": war_id}), recipient)
+                out["house_call_open"] = hc.get("sendable") is True if hc else "unread"
     out["rule"] = CALL_ALLY_SHOWN
     if war is not None or row is not None:
         causes = await call_ally_causes(gw, me, recipient, war, out, a, b)
@@ -12852,19 +14096,16 @@ async def call_ally_why(gw, me: int, recipient: int, war_id: Any, war: Optional[
     return out
 
 
-#: The game's conditions a read can test (common/character_interactions/00_alliance.txt call_ally_interaction; joining:
-#: can_be_picked, 00_war_and_peace_triggers.txt can_join_war_liege_vassal_check_trigger), each named only when read
+#: The game's conditions a read can test (common/character_interactions/00_alliance.txt call_ally_interaction: is_shown,
+#: is_valid_showing_failures_only, can_be_picked), each named only when a read shows it
 CALL_ALLY_CAUSES = {
-    "not_an_ally": "he is not in your alliances: is_shown needs him allied to you (or your liege, diarch, suzerain "
+    "not_an_ally": "he is not in your alliances: the call needs him allied to you (or your liege, diarch, suzerain "
                    "or tributary under a contract that lets you)",
-    "under_100_strength": ("his military strength {st} is under 100: the game hides call_ally from a ruler its AI "
-                           "runs (yours is, in this view) towards an ally that weak (is_shown)"),
-    "house_member": ("he is of your house: when call_house_member_to_war_interaction is valid for him the game "
-                     "hides call_ally (is_shown)"),
-    "already_in_war": "he is already in this war, on the {side} side (can_be_picked: not already in the target war)",
-    "truce_with_enemy": ("he has a truce with {enemy}, this war's enemy leader, until {until}: a truce bars joining "
-                         "a war against him"),
-    "not_war_leader": "you are not this war's leader: only a war leader calls allies (is_valid)",
+    "under_100_strength": ALLY_WEAK_WHY,
+    "house_member": ("he is of your house and the call to a house member is open for him: while it is, the game "
+                     "does not offer call_ally, and this toolkit does not send that call"),
+    "already_in_war": "he is already in this war, on the {side} side",
+    "not_war_leader": "you are not this war's leader: only a war leader calls allies",
 }
 
 
@@ -12874,11 +14115,11 @@ async def call_ally_causes(gw, me: int, recipient: int, war: Optional[dict], chk
     out: list = []
     if chk.get("in_your_alliances") is False:
         out.append({"cause": "not_an_ally", "why": CALL_ALLY_CAUSES["not_an_ally"]})
-    st = _as_int((b or {}).get("military_strength"))
-    if st is not None and st < CALL_TO_ARMS_MIN_STRENGTH and (a or {}).get("is_ai") is not False:
+    st = (b or {}).get("military_strength")             # None is unread, never 0
+    if isinstance(st, int) and not isinstance(st, bool) and st < CALL_ALLY_MIN_STRENGTH and (a or {}).get("is_ai") is not False:
         out.append({"cause": "under_100_strength", "strength": st,
                     "why": CALL_ALLY_CAUSES["under_100_strength"].format(st=st)})
-    if chk.get("same_house") is True:
+    if chk.get("house_call_open") is True:
         out.append({"cause": "house_member", "why": CALL_ALLY_CAUSES["house_member"]})
     if isinstance(war, dict):
         rid = _as_int(recipient)
@@ -12888,22 +14129,14 @@ async def call_ally_causes(gw, me: int, recipient: int, war: Optional[dict], chk
                             "why": CALL_ALLY_CAUSES["already_in_war"].format(side=side[:-1])})
         mine = "attackers" if _as_int(me) in [_as_int(x) for x in war.get("attackers") or []] else "defenders"
         leader = _as_int(war.get("attacker_id") if mine == "attackers" else war.get("defender_id"))
-        enemy = _as_int(war.get("defender_id") if mine == "attackers" else war.get("attacker_id"))
         if leader is not None and leader != _as_int(me):
             out.append({"cause": "not_war_leader", "leader": leader, "why": CALL_ALLY_CAUSES["not_war_leader"]})
-        if enemy:
-            tm = await _truces.truce_map(gw, rid)
-            t = (tm or {}).get(enemy) if isinstance(tm, dict) else None
-            if isinstance(t, dict):
-                out.append({"cause": "truce_with_enemy", "enemy": enemy,
-                            "why": CALL_ALLY_CAUSES["truce_with_enemy"].format(enemy=enemy,
-                                                                               until=t.get("until") or "unread")})
     return out
 
 
 async def peace_answer(gw, me: int, interaction: str, recipient: Any, war_id: Any) -> dict:
     """The game's check of a peace offer to its recipient (query_interaction_check with the war, nothing
-    sent): his answer, his acceptance score, and what it lacks (he takes it above 0). Built, not proven live."""
+    sent): his answer, his acceptance score, and what it lacks (he takes it above 0)."""
     chk = await gw.read("query_interaction_check", {"actor_id": me, "interaction_type": interaction,
                                                     "target_id": recipient, "war_id": war_id})
     res = ((chk.get("result") or {}).get("results") or []) if isinstance(chk, dict) else []
@@ -12915,58 +14148,33 @@ async def peace_answer(gw, me: int, interaction: str, recipient: Any, war_id: An
     sc = row.get("accept_score")
     if isinstance(sc, (int, float)) and not isinstance(sc, bool):
         out["missing"] = round(max(0.0, 1 - float(sc)), 1)
-        out["rule"] = "he takes the offer when his score is above 0; resending it unchanged gets the same answer"
-    out["proven"] = "built, not proven live"
+        out["rule"] = "he takes the offer when his score is above 0; the score moves as the war goes on and as it lasts, so a later offer can be answered otherwise"
     return out
 
 
-#: (enforce_demands refused recipient_refuses four times at war score 11-37,
-#: nothing saying what score it needs): each peace term's acceptance as the game's interaction states it
-#: (common/character_interactions/00_war.txt), from the sender's side.
-PEACE_ACCEPT_SOURCE = "common/character_interactions/00_war.txt (the end_war_attacker_* interactions)"
+#: Where the enemy's answer to a peace offer is read, for the war at hand
+PEACE_ANSWER_READ = "do make_peace with check=true reads his answer, and its sum as the offer's window shows it"
 
 
-def _war_days(w: dict, gw) -> Optional[int]:
-    """Days since the war's start date (a war-list row's start_date, Y.M.D), or None."""
-    import news as _n  # noqa: PLC0415
-    a, b = _n._ordinal_of(w.get("start_date")), _n._ordinal_of((gw.game() or {}).get("date"))
-    return (b - a) if a is not None and b is not None and b >= a else None
+#: Both routes to a surrender (make_peace terms=surrender, end_war terms=we_yield)
+SURRENDER_NEEDS = ("neither a war score nor the enemy's yes; the game asks only that the war's casus belli still holds, which "
+                   "is not read here: it checks that as the surrender is sent")
 
 
-def peace_term_needs(terms: str, my_score: Optional[int], war_days: Optional[int] = None) -> dict:
-    """What the game needs for the enemy AI to take `terms` from you, with the current score put in.
+def peace_term_needs(terms: str, my_score: Optional[int]) -> dict:
+    """What the enemy's yes to `terms` asks for, as far as a peace offer's window shows it.
     `my_score` is YOUR side's war score (positive: you lead), None when it was not read."""
     s = my_score if isinstance(my_score, int) else None
     if terms == "surrender":
-        return {"needs": "nothing: the enemy AI takes your surrender always (auto_accept)",
-                "source": PEACE_ACCEPT_SOURCE}
+        return {"needs": SURRENDER_NEEDS}
     if terms == "enforce_demands":
-        out = {"needs": ("your side's war score 100: then it is taken at once (auto_accept); below 100 the enemy "
-                         "AI's acceptance is -99 + your war score (+ a peacemaker perk, hostages), taken above 0"),
-               "your_war_score": s, "source": PEACE_ACCEPT_SOURCE}
-        if s is not None:
-            out["acceptance_from_score"] = -99 + s
-        return out
-    out = {"needs": ("the enemy AI's acceptance above 0: -30 + your war score + the war's days / 91 once it has "
-                     "run a year + 20 per debt level of the defender after 182 days, less the recipient's "
-                     "vengefulness, greed and zeal terms (not read)"),
-           "your_war_score": s, "source": PEACE_ACCEPT_SOURCE}
-    if s is not None:
-        part = -30 + s + ((war_days // 91) if isinstance(war_days, int) and war_days >= 365 else 0)
-        out["acceptance_from_score_and_length"] = part
-        if war_days is None:
-            out["war_days"] = "not read: the length term is left out"
-    return out
+        return {"needs": "your side's war score at 100: then it is taken at once; below it his answer is the enemy's own",
+                "your_war_score": s, "his_answer": PEACE_ANSWER_READ}
+    return {"needs": "the enemy's yes", "your_war_score": s, "his_answer": PEACE_ANSWER_READ}
 
-
-#: Why a refused surrender interaction is sent as end_war we_yield
-SURRENDER_ROUTED = ("the game refused the surrender's interaction for this war; a surrender needs no answer from "
-                    "the enemy, so the same defeat was sent by the game's end_war effect (end_war terms=we_yield): "
-                    "the casus belli's loser's price applies as for any defeat")
 
 #: make_peace's terms as end_war's price table names them
 MAKE_PEACE_AS_END_WAR = {"surrender": "we_yield", "white_peace": "white_peace", "enforce_demands": "we_win"}
-MAKE_PEACE_CHECK_PROOF = "built, not proven live"
 
 
 def takes_all_words(cb: Any, side: Optional[str], terms: str) -> Optional[str]:
@@ -12979,6 +14187,57 @@ def takes_all_words(cb: Any, side: Optional[str], terms: str) -> Optional[str]:
         return None
     return ("THIS WAR'S DEFEAT TAKES EVERYTHING: " + PEACE_PRICE[str(cb)][row[side]]
             + f" ({PEACE_PRICE[str(cb)]['file']} {cb})")
+
+
+#: The send pipeline's refusals that mean the war does not allow these terms at all: the game's validity
+#: (CTX_VALIDATE: the interaction's is_valid, for a white peace the casus belli's is_white_peace_possible) and
+#: the send conditions. The recipient's refusal and the price are not the war's: those leave the term open.
+PEACE_NOT_POSSIBLE_CODES = frozenset({"interaction_not_valid_for_target", "send_conditions_not_met"})
+#: What a check says when the game's validity of the terms was not read
+PEACE_VALIDITY_UNREAD = ("validity unread: {why}. Whether this war allows these terms at all (the casus belli's own "
+                         "condition, e.g. is_white_peace_possible) was not checked; this check does not say the "
+                         "term is open, and the send runs the game's check")
+
+
+async def peace_validity(gw, me: int, interaction: str, recipient: Any) -> dict:
+    """The game's own validity of a peace interaction, nothing sent: query_interaction_check with the exact
+    actor, interaction and recipient the send names (no war: the send names none, and the game finds the war
+    between the two itself). The bridge runs the send pipeline's steps up to the send (CTX_VALIDATE with the
+    game's sentence, the send conditions, the recipient's refusal) and stops before it is built.
+
+    Returns {"possible": False, "not_possible": ..., "game_words": ...} when the game would refuse the terms
+    for this war; {"possible": True, ...} with his answer and score when the validity passed; and
+    {"possible": None, "validity": "validity unread: ..."} when the check gave no row. Built, not proven live
+    for the end-war interactions."""
+    res = await gw.read("query_interaction_check", {"actor_id": me, "interaction_type": interaction,
+                                                    "target_id": _as_int(recipient)})
+    row = _check_row(res, recipient)
+    if row is None:
+        raw = res if isinstance(res, dict) else {}
+        why = ("the game's check did not answer: "
+               + str(raw.get("reason") or raw.get("error") or ((raw.get("result") or {}).get("error")
+                                                               if isinstance(raw.get("result"), dict) else None)
+                     or "no reply"))
+        return {"possible": None, "validity": PEACE_VALIDITY_UNREAD.format(why=why)}
+    out: dict = {"interaction": interaction,
+                 "checked": "the game's own check of the send (validity, send conditions, his answer); nothing sent"}
+    if row.get("sendable") is not True:
+        code = str(row.get("refused_by") or "unknown")
+        words = row.get("engine_reason") or row.get("failed_check") or NO_GAME_DETAIL
+        if code in PEACE_NOT_POSSIBLE_CODES:
+            out.update({"possible": False, "refused_by": code, "game_words": words,
+                        "not_possible": f"not possible in this war as it stands: the game refuses these terms now ({words})"})
+            return out
+        if code not in ("target_would_reject", "send_cost_unaffordable"):     # the two asked after the validity passed
+            return {"possible": None, "refused_by": code, "validity": PEACE_VALIDITY_UNREAD.format(
+                why=f"the game's check broke off ({code})")}
+        out.update({"possible": True, "validity": "passed", "send_refused_by": code,
+                    "game_words": words,
+                    "refused": _SEND_CHECK_WORDS.get(code, f"the game's check refused it ({code})") + f": {words}"})
+    else:
+        out.update({"possible": True, "validity": "passed"})
+    out.update({k: row[k] for k in ("answer", "accept_score", "answer_text") if k in row})
+    return out
 
 
 async def make_peace_check(gw, me: int, w: dict, side: str, terms: str, recipient: int, actor) -> dict:
@@ -12995,7 +14254,8 @@ async def make_peace_check(gw, me: int, w: dict, side: str, terms: str, recipien
     cb = (row or {}).get("cb_type")
     purse = _dg.purse_of(await gw.read("query_character", {"character_id": me})) or {}
     et = MAKE_PEACE_AS_END_WAR[terms]
-    price = peace_prices(cb, side, purse.get("monthly_income"), [et], today=(gw.game() or {}).get("date")).get(et)
+    price = peace_prices(cb, side, [et], today=(gw.game() or {}).get("date"),
+                         tier=_oe.tier_now(me)).get(et)
     wsb = await gw.read("query_war_score_breakdown", {"character_id": me, "war_id": war_id})
     view = war_score_view(wsb, is_attacker=(side == "attacker"), enemy_id=_as_int(recipient))
     total = view.get("war_score")
@@ -13006,15 +14266,32 @@ async def make_peace_check(gw, me: int, w: dict, side: str, terms: str, recipien
                  "target_titles": (row or {}).get("target_titles") if row is not None else "unread",
                  "gives_up": price, "purse_now": {k: purse.get(k) for k in ("gold", "prestige")},
                  "your_war_score": mine if mine is not None else view.get("war_score_unread", "unread"),
-                 "term_needs": peace_term_needs(terms, mine, _war_days(w, gw)),
-                 "not_read": "prestige amounts that scale with the war's prestige factor; the defender culture's "
+                 "term_needs": peace_term_needs(terms, mine),
+                 "not_read": "prestige amounts the war's window shows; the defender culture's "
                              "reparations doubling",
-                 "proof": MAKE_PEACE_CHECK_PROOF,
                  "send": {"tool": "do", "args": {"intent": "make_peace", "args": {"war_id": war_id, "terms": terms}}}}
     words = takes_all_words(cb, side, terms)
     if words:
         res["takes_everything"] = words
-    return envelope("do", result=res, actor=actor, game=gw.game(), bridge_health=gw.health)
+    # (a seated run: seven white-peace checks in a claimant faction's war read only the acceptance, and the
+    # send was refused "Does not have a valid Casus Belli; NOT_is_white_peace_possible_trigger"): the game's
+    # own validity of the terms, as the send would run it, nothing sent
+    val = await peace_validity(gw, me, PEACE_TERMS[terms][side], recipient)
+    res["validity"] = val
+    warnings: list = []
+    if val.get("possible") is False:
+        res["possible"] = False
+        res["not_possible"] = val["not_possible"]
+        res["send"] = None
+        warnings.append({"code": "peace_terms_not_possible", "is_known_limitation": False,
+                         "detail": val["not_possible"] + "; sending these terms is refused. Nothing was sent"})
+    elif val.get("possible") is None:
+        res["possible"] = "unread"
+        warnings.append({"code": "peace_validity_unread", "is_known_limitation": True,
+                         "detail": val["validity"]})
+    else:
+        res["possible"] = True
+    return envelope("do", result=res, actor=actor, game=gw.game(), warnings=warnings, bridge_health=gw.health)
 
 
 async def _do_war_intent(gw, intent: str, p: dict, me: int, actor: dict) -> dict[str, Any]:
@@ -13028,7 +14305,10 @@ async def _do_war_intent(gw, intent: str, p: dict, me: int, actor: dict) -> dict
         return _war_refused("missing_required_argument",
                             f"{intent} needs args.war_id (inspect(subject='wars') lists them)",
                             actor, gw, fix={"rejected_fields": ["war_id"]})
-    wars = await _all_wars(gw)
+    try:
+        wars = await _all_wars(gw)
+    except WarsUnread:
+        return _war_refused("read_timeout", "the war list did not read; nothing was sent", actor, gw, raw_reason="wars_unread")
     w = _war_pick(wars, war_id)
     if w is None:
         return _war_refused("war_not_found", f"no active war {war_id}", actor, gw)
@@ -13039,17 +14319,27 @@ async def _do_war_intent(gw, intent: str, p: dict, me: int, actor: dict) -> dict
     if intent == "join_war":
         leader = _as_int(p.get("target_id"))
         if not leader:
-            # the war leader you are allied to
+            # the war leader you are allied to; with none read, the game's check says which side takes you
             al = await gw.read("query_alliances", {"character_id": me})
             al = al if isinstance(al, dict) else {}
             allies = {_as_int(x.get("ally_id")) for x in (al.get("alliances") or [])
-                      + (al.get("forced_allies") or []) if isinstance(x, dict)}
+                      + (al.get("spouse_allies") or []) if isinstance(x, dict)}
             leader = next((x for x in (atk, dfn) if x in allies), 0)
         if not leader:
+            asked: dict = {}
+            for x in (atk, dfn):
+                if not x or x == me:
+                    continue
+                row = _check_row(await gw.read("query_interaction_check", {
+                    "actor_id": me, "interaction_type": "join_war_interaction", "target_id": x, "war_id": war_id}), x)
+                asked[str(x)] = "unread: the game's check did not answer" if row is None else \
+                    "open to you now" if row.get("sendable") is True else \
+                    f"refused now: {row.get('engine_reason') or row.get('refused_by') or NO_GAME_DETAIL}"
             return _war_refused("missing_required_argument",
-                                "join_war needs args.leader_id: neither leader of that war is your ally",
+                                "join_war needs args.leader_id: no ally of yours was read among this war's leaders "
+                                f"({atk} attacker, {dfn} defender); the game's check of joining each is in measured",
                                 actor, gw, fix={"rejected_fields": ["leader_id"]},
-                                measured={"attacker_id": atk, "defender_id": dfn})
+                                measured={"attacker_id": atk, "defender_id": dfn, "game_check": asked})
         if leader not in (atk, dfn):
             return _war_refused("not_war_leader", f"{leader} does not lead a side of war {war_id}",
                                 actor, gw, measured={"attacker_id": atk, "defender_id": dfn})
@@ -13075,18 +14365,16 @@ async def _do_war_intent(gw, intent: str, p: dict, me: int, actor: dict) -> dict
             interaction = PEACE_TERMS[terms][side]
             expected = PEACE_OUTCOME[interaction]
             if terms == "surrender":
-                # 6 of 12 budget-pilot seats surrendered right after a refused white
-                # peace believing it free ("surrendering costs me nothing", Eung-ryeom e2/s4
-                # 0869.05.30); each paid 15-350 prestige and up to 590 gold. The engine's
+                # In recorded games rulers surrendered right after a refused white
+                # peace believing it free ("surrendering costs me nothing"); each paid 15-350 prestige and up to 590 gold. The engine's
                 # CB penalty is script (on_defeat effects), not a value the bridge reads, so
                 # the reply says what a surrender is instead of a number.
                 warnings.append({"code": "surrender_is_your_defeat", "is_known_limitation": False,
                                  "detail": ("a surrender ends the war as your defeat: the game charges "
                                             "the loser's penalty of the war's casus belli (prestige, "
-                                            "often gold; the war's goal is lost). The bridge cannot read "
-                                            "the amount before the send; result.before/after show what "
-                                            "it took. A stalled war that costs nothing is cheaper "
-                                            "left open. args.check=true previews it.")})
+                                            "often gold; the war's goal is lost). args.check=true gives the "
+                                            "part of the price that is read before the send, and says "
+                                            "what is not; result.before/after show what it took")})
                 _aw = await gw.read("get_active_wars", {"character_id": me})
                 _cb = next((x.get("cb_type") for x in ((_aw or {}).get("wars") or []) if isinstance(x, dict)
                             and _as_int(x.get("war_id")) == _as_int(war_id)), None) if isinstance(_aw, dict) else None
@@ -13109,28 +14397,27 @@ async def _do_war_intent(gw, intent: str, p: dict, me: int, actor: dict) -> dict
                                     "call_ally needs args.ally_id (inspect(subject='diplomacy') lists your allies)",
                                     actor, gw, fix={"rejected_fields": ["ally_id"]})
             interaction = "call_ally_interaction"
-            # The ally read first: a dead one, or a vassal of yours (the game refuses both), is refused here with
-            # the reason, nothing sent
+            # The ally read first: a dead one is refused here. One the game's rules turn away (no realm, a hegemon, a
+            # vassal) is put to the game's own check of this call, and refused here only when it says no
             _ally = _char_section(await gw.read("query_character", {"character_id": recipient}))
             if _ally.get("alive") is False:
                 return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
                                 blocked=dead_character_blocked(recipient, _ally, "args.ally_id"),
                                 bridge_health=gw.health)
             _hard = ally_not_callable(_ally, _char_section(await gw.read("query_character", {"character_id": me})))
+            if _hard is None and _as_int(_ally.get("liege_id")) == _as_int(me) and _as_int(me):
+                _hard = ("your vassal", ALLY_VASSAL_WHY, CALL_ALLY_VASSAL_WORDS)
             if _hard is not None:
-                return _war_refused("interaction_invalid",
-                                    f"{recipient} is {_hard[0]}: {_hard[1]}. Nothing was sent",
-                                    actor, gw, fix={"rejected_fields": ["ally_id"]},
-                                    measured={"ally_id": recipient, "has_realm": _ally.get("has_realm"),
-                                              "ruler_tier": _ally.get("ruler_tier"), "relation": _hard[0],
-                                              "callable": False, "game_words": _hard[2]})
-            if _as_int(_ally.get("liege_id")) == _as_int(me) and _as_int(me):
-                return _war_refused("interaction_invalid",
-                                    f"{recipient} is your vassal: {ALLY_VASSAL_WHY}. Nothing was sent",
-                                    actor, gw, fix={"rejected_fields": ["ally_id"]},
-                                    measured={"ally_id": recipient, "his_liege_id": _as_int(_ally.get("liege_id")),
-                                              "relation": "your vassal", "callable": False,
-                                              "game_words": CALL_ALLY_VASSAL_WORDS})
+                _chk = _check_row(await gw.read("query_interaction_check", {
+                    "actor_id": me, "interaction_type": interaction, "target_id": recipient, "war_id": war_id}), recipient)
+                if _chk is not None and _chk.get("sendable") is not True:
+                    return _war_refused("interaction_invalid",
+                                        f"{recipient} is {_hard[0]}: the game's check refuses this call "
+                                        f"({_chk.get('engine_reason') or NO_GAME_DETAIL}). Nothing was sent",
+                                        actor, gw, fix={"rejected_fields": ["ally_id"]},
+                                        measured={"ally_id": recipient, "has_realm": _ally.get("has_realm"),
+                                                  "ruler_tier": _ally.get("ruler_tier"), "relation": _hard[0],
+                                                  "callable": False, "why": _hard[1]})
 
     params = {"interaction_type": interaction, "actor_id": me, "target_id": recipient}
     if intent in ("call_ally", "join_war"):
@@ -13165,7 +14452,10 @@ async def _do_war_intent(gw, intent: str, p: dict, me: int, actor: dict) -> dict
             hist = await _read_dict(gw, "query_war_history", {"war_id": war_id})
             ended = (hist.get("wars") or [None])[0]
             return {"ended": ended, "intent": res} if isinstance(ended, dict) else None
-        seen = _war_pick(await _all_wars(gw), war_id)
+        try:
+            seen = _war_pick(await _all_wars(gw), war_id)
+        except WarsUnread:
+            return None
         if seen and joiner in seen.get(key, []):
             return {"joined": seen, "intent": res}
         return None
@@ -13196,22 +14486,6 @@ async def _do_war_intent(gw, intent: str, p: dict, me: int, actor: dict) -> dict
         blocked = write_blocked(reason.split(";", 1)[0].strip(), summary=got.get("summary") or reason,
                                 conf=conf if conf.get("refused") else None)
         words = blocked.get("detail")
-        if intent == "make_peace" and terms == "surrender" and blocked.get("gate") == "interaction_invalid":
-            # (turn 104, 0904.07.12: a claim war on k_france as its attacker at -77; the surrender's
-            # interaction was refused "Does not have a valid Casus Belli", and the lost war could not be cut short):
-            # a surrender needs no answer (auto_accept), so the end the game refused by its interaction is made by
-            # the game's own end_war effect instead (end_war terms=we_yield, the same defeat)
-            alt = await _do_end_war(gw, {"enemy_id": recipient, "terms": "we_yield"}, me, actor)
-            routed = {"asked": {"intent": "make_peace", "terms": "surrender", "war_id": war_id},
-                      "interaction_refused": {"interaction": interaction, "gate": blocked.get("gate"),
-                                              "game_words": words},
-                      "sent_instead": {"intent": "end_war", "args": {"enemy_id": recipient, "terms": "we_yield"}},
-                      "why": SURRENDER_ROUTED}
-            if isinstance(alt, dict) and isinstance(alt.get("result"), dict):
-                alt["result"]["routed"] = routed
-            elif isinstance(alt, dict):
-                alt["result"] = {"routed": routed}
-            return alt
         if intent == "make_peace":
             # A refused send ends nothing; a war the ledger shows ended was ended by
             # the game between the war-list read and the send (live, one test run,
@@ -13234,9 +14508,10 @@ async def _do_war_intent(gw, intent: str, p: dict, me: int, actor: dict) -> dict
                 wsb = await gw.read("query_war_score_breakdown", {"character_id": me, "war_id": war_id})
                 base.update(war_score_view(wsb, is_attacker=(side == "attacker") if side in (
                     "attacker", "defender") else None, enemy_id=_as_int(recipient)))
+                await ask_victory(gw, me, [base])
                 total = base.get("war_score")
                 mine = (total if side == "attacker" else -total) if isinstance(total, int) else None
-                base["term_needs"] = peace_term_needs(terms, mine, _war_days(w, gw))
+                base["term_needs"] = peace_term_needs(terms, mine)
                 # The enemy's own score now and the
                 # part missing, from the game's check of the same offer (nothing sent)
                 base["his_answer"] = await peace_answer(gw, me, interaction, recipient, war_id)
@@ -13250,10 +14525,8 @@ async def _do_war_intent(gw, intent: str, p: dict, me: int, actor: dict) -> dict
             elif not why.get("engine_reason") and "for a marriage" in str(blocked.get("detail") or ""):
                 # The call's own words, and the causes the reads show
                 cs = why.get("causes_read") or []
-                blocked["detail"] = ("the game gives no words; call_ally_interaction's is_shown check is false for "
-                                     "him" + (": " + "; ".join(c["why"] for c in cs) if cs else
-                                              " (none of the causes the reads can test holds: "
-                                              + ", ".join(CALL_ALLY_CAUSES) + ")"))
+                blocked["detail"] = "the game gives no words" + (
+                    ": " + "; ".join(c["why"] for c in cs) if cs else "")
             base["ai_calls_for_you"] = CALL_ALLY_AI_NO_LEVER
         return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
                         result=dict(base, raw=raw, intent_result=got.get("intent")),
@@ -13261,7 +14534,11 @@ async def _do_war_intent(gw, intent: str, p: dict, me: int, actor: dict) -> dict
 
     if intent == "make_peace":
         ended = got.get("ended") if isinstance(got, dict) else None
-        if ended is None and _war_pick(await _all_wars(gw), war_id) is None:
+        try:
+            gone = ended is None and _war_pick(await _all_wars(gw), war_id) is None
+        except WarsUnread:
+            gone = False
+        if gone:
             # gone from the war list after the poll window: the ledger has it by now
             hist = await gw.read("query_war_history", {"war_id": war_id})
             ended = ((hist or {}).get("wars") or [None])[0] if isinstance(hist, dict) else None
@@ -13326,7 +14603,7 @@ async def _do_war_intent(gw, intent: str, p: dict, me: int, actor: dict) -> dict
 #
 # Moved: declare_war (start_war guarded by can_declare_war), gift and sway
 # (run_interaction, the interaction's own validity, execute_threshold accept),
-# council_task (set_council_task on cp:<seat>, guarded by the seat existing).
+# (council_task is native: the bridge asks the game's own check before it writes; the script effect asks nothing).
 # NOT moved, with the reason (SCRIPT_NOT_MOVED): see the table below.
 # ===========================================================================
 
@@ -13334,23 +14611,20 @@ async def _do_war_intent(gw, intent: str, p: dict, me: int, actor: dict) -> dict
 SCRIPT_ROUTES: dict[tuple, str] = {
     ("interact", "gift_interaction"): "gift",
     ("interact", "sway_interaction"): "sway",
-    ("council_task", ""): "council_task",
 }
 
 #: What stays on the native path, and why: a record for this file's readers, which no code reads
 #: (test_script_actions.py holds make_peace, arrange_marriage_interaction and declare_war_interaction to a row).
 SCRIPT_NOT_MOVED: dict[str, str] = {
     "make_peace": "run_interaction offer_peace_interaction can be a silent no-op (accept and decline, no error, the "
-                  "war still listed); the offer stays native. The script route for peace is a different action, "
-                  "do(intent='end_war'): end_war in the war scope, which ENDS the war with the "
-                  "casus belli's outcome and asks nobody",
+                  "war still listed); the offer stays native. do(intent='end_war') goes the same way; its script only reads",
     "arrange_marriage_interaction": "run_interaction runs it only with execute_threshold decline (it executes "
                                     "whatever the recipient's AI answers), and accept can be a silent no-op, so a "
                                     "script route would either do nothing or override the AI's answer",
     "declare_war_interaction": "run_interaction cannot pass a casus belli ('No target selected'); wars go through "
                                "start_war instead",
     "join_war / call_ally": "run_interaction cannot name the war (a declare_war interaction fails for the same "
-                            "reason); the standing policy join_liege_wars is the script route for a vassal",
+                            "reason)",
     "every other intent": "no script route is known to work; the native path stays",
 }
 
@@ -13362,6 +14636,15 @@ SCRIPT_UNADDRESSABLE = ("target_not_script_addressable",)
 #: The standing policies (the mod, ck3agent/policy_mod/). THE NAMES are the
 #: bridge's (script_templates.h kPolicies); test_script_actions.py checks the mirror.
 POLICIES = ("join_liege_wars", "stay_out_of_liege_factions")
+#: The mod joins his liege's wars by two of the join-war window's conditions; the window asks a player more (a holy war, an
+#: ally on the other side, the distance). Not switched on here; a save that holds it can switch it off.
+CLOSED_POLICIES = {"join_liege_wars": ("this toolkit does not switch it on: the policy joins a war without all that the game's own join-war window asks of a player. "
+                                       "Join one war with do(intent='join_war')"),
+                   "stay_out_of_liege_factions": ("this toolkit does not switch it on: the policy keeps him out of a faction another could force him into by a hook, and "
+                                                  "leaves one without the game's own check, which a player cannot. Leave one with "
+                                                  "do(intent='faction', args={action: 'leave'}); do(intent='ai_veto', args={what: "
+                                                  "'faction'}) stops his AI joining")}
+OPEN_POLICIES = tuple(p for p in POLICIES if p not in CLOSED_POLICIES)
 
 SCRIPT_POLL_S = 0.25
 SCRIPT_POLLS = 8
@@ -13388,17 +14671,33 @@ def log_channel_of(reply: dict) -> dict:
     return {"state": "not_reported"}
 
 
+#: The game's main thread held the game state for the bridge's whole wait (2 s), and nothing was called. Asked again
+#: here this often in all, this far apart, before the caller is told.
+SCRIPT_BUSY_TRIES = 3
+SCRIPT_BUSY_S = 0.5
+
+
 async def _script_write(gw, template: str, params: dict) -> dict:
     """Send one script_action; when the bridge answered before the game's logger
     wrote the guard's marker, read it back with query_script_log. Returns
     {raw, guard: ran|refused|unseen|log_unreadable, errors: [the game's own error
     text], late, channel}. `unseen` only when the bridge read the script log
     route open; otherwise `log_unreadable` with the channel reading."""
-    raw = _unwrap_reply(await gw.write("script_action", {**params, "template": template}))
+    if template == "end_war" and params.get("terms"):
+        # at the one door every route to the template passes: the template only reads for the seat. A script's end is not
+        # the peace screen's (it asks no condition of the war and frees no prisoner of war)
+        return {"raw": {"success": False, "reason": "end_war_terms_refused", "detail": "the script only reads the war"},
+                "guard": "unseen", "errors": [], "marks": [], "late": False, "channel": None}
+    for left in reversed(range(SCRIPT_BUSY_TRIES)):
+        raw = _unwrap_reply(await gw.write("script_action", {**params, "template": template}))
+        if raw.get("reason") != "game_state_busy" or raw.get("success") is True or not left:
+            break
+        await _SLEEP(SCRIPT_BUSY_S)         # nothing was called: the same call again is the first one
     guard = raw.get("guard") or "unseen"
     errors = [e for e in (raw.get("errors") or []) if isinstance(e, str)]
     marks = [m for m in (raw.get("marks") or []) if isinstance(m, str)]
     late = False
+    unread = raw.get("errors_unread")
     channel = log_channel_of(raw)
     if raw.get("success") is True and guard == "unseen" and raw.get("token"):
         for _ in range(SCRIPT_POLLS):
@@ -13408,19 +14707,23 @@ async def _script_write(gw, template: str, params: dict) -> dict:
                 "error_log_offset": raw.get("error_log_offset", 0)}))
             if "script_log_channel" in q:
                 channel = log_channel_of(q)
+            unread = unread or q.get("errors_unread")
             if q.get("guard") in ("ran", "refused"):
                 guard, late = q["guard"], True
                 # Read after the call, so a later script action's errors could be
                 # among them: kept only when the call's own read had none.
                 errors = errors or [e for e in (q.get("errors") or []) if isinstance(e, str)]
                 # the token's own marks (end_war's reading) are the token's: no other
-                # script action writes them
-                marks = marks or [m for m in (q.get("marks") or []) if isinstance(m, str)]
+                # script action writes them. They are the whole reading, the call's own a part of it: what the log did not
+                # hold yet would read as a condition that does not hold
+                marks = [m for m in (q.get("marks") or []) if isinstance(m, str)] or marks
                 break
         if guard == "unseen" and channel["state"] != "open":
             guard = GUARD_LOG_UNREADABLE
+    if guard not in ("ran", "refused"):
+        marks = []                          # the script's last line was never read: a part of its marks is no reading
     return {"raw": raw, "guard": guard, "errors": errors, "late": late, "marks": marks,
-            "channel": channel}
+            "channel": channel, "errors_unread": unread}
 
 
 def script_unaddressable(sent: dict) -> bool:
@@ -13429,14 +14732,8 @@ def script_unaddressable(sent: dict) -> bool:
 
 
 def _raw_without_script(raw: dict) -> dict:
-    """A reply carries the composed script's size, not its text (the declare template's refused branch grew
-    to 11 KB with the price probe, a live check). The text is the template's (script_templates.h) with the
-    arguments sent; its guard, marks and the game's errors stay in the reply."""
-    if isinstance(raw, dict) and isinstance(raw.get("script"), str):
-        return dict(raw, script={"bytes": len(raw["script"]), "omitted": (
-            "the composed script: the template named here (bridge script_templates.h) filled with the "
-            "arguments sent; its guard, marks and the game's errors are in this reply")})
-    return raw
+    """A reply carries neither the composed script nor what the game's log holds of it (program_text)."""
+    return _ptext.told("script_action", raw) if isinstance(raw, dict) else raw
 
 
 #: (a declaration refused for raised armies: 8 game_errors "Failed to fetch variable
@@ -13470,18 +14767,23 @@ async def script_verdict(gw, sent: dict, *, landed, before, what: str,
         import logging
         logging.getLogger("ck3agent.redesign").info("script %s: %d price-probe error lines kept out of the reply: %s",
                                                     raw.get("token"), len(noise), noise)
-        if isinstance(raw.get("errors"), list):
-            raw = dict(raw, errors=split_probe_noise(raw["errors"])[0])
-    words = engine_text("\n".join(errors)) if errors else ""
+    # Of the log's lines only the window's sentence is told; the rest stands in the server's own log
+    shown_words = _ptext.game_log_words(errors)
+    if errors:
+        import logging
+        logging.getLogger("ck3agent.redesign").info("script %s: the game's log says: %s", raw.get("token"), errors)
+    words = engine_text("\n".join(shown_words)) if shown_words else ""
     res = {"path": "script", "template": raw.get("template"), "token": raw.get("token"),
            "guard": guard, "script_log_channel": sent.get("channel") or log_channel_of(raw),
-           "game_errors": [engine_text(e) for e in errors],
+           **({"game_says": [engine_text(e) for e in shown_words]} if shown_words else {}),
+           # the game stops writing errors after its 100000th: none read is then no "ran without one"
+           **({"errors_unread": sent["errors_unread"]} if sent.get("errors_unread") else {}),
            "marker_read_late": sent.get("late", False), "raw": _raw_without_script(raw),
-           **({"probe_noise_logged": len(noise)} if noise else {})}
+           }
     # The game's words ride in blocked.detail (write_blocked reads engine_reason):
     # its error text when it wrote one; "" (NO_GAME_DETAIL) when the game's check
     # said no without words, as can_declare_war does.
-    said = dict(raw, engine_reason="\n".join(errors))
+    said = dict(raw, engine_reason="\n".join(shown_words))
     if "success" not in raw:
         # No answer from the bridge (a gateway timeout: sent_no_confirmation).
         # Whether the script ran is unknown: read back; not seen, pending.
@@ -13497,7 +14799,7 @@ async def script_verdict(gw, sent: dict, *, landed, before, what: str,
     if raw.get("success") is not True:
         reason = str(raw.get("reason") or raw.get("error") or "script_action_failed")
         return {"verdict": "rejected", "result": res,
-                "blocked": write_blocked(reason, summary=f"{reason}: {raw.get('detail') or ''}".rstrip(": "),
+                "blocked": write_blocked(reason, summary=f"{_ptext.code(reason)}: {raw.get('detail') or ''}".rstrip(": "),
                                          raw=raw)}
     if guard == "refused":
         return {"verdict": "rejected", "result": res,
@@ -13510,7 +14812,7 @@ async def script_verdict(gw, sent: dict, *, landed, before, what: str,
     if errors:
         return {"verdict": "rejected", "result": res,
                 "blocked": write_blocked(gate=error_gate, raw_reason="script_error",
-                                         summary=words or "the game logged a script error", raw=said)}
+                                         summary=words or "the game did not run it, and shows no reason", raw=said)}
     if guard == GUARD_LOG_UNREADABLE:
         # The script log channel was not read
         # open, so the guard cannot be read; the read-back did not show the change
@@ -13542,17 +14844,15 @@ def council_revert_warning(raw: Any) -> dict:
     """The council_task write's standing warning, with the bridge's pin word.
 
     The native AI re-scores each council seat of a ruler on that ruler's council
-    pass (every 180 days for a duke and up) and switches the task when another
-    task of the seat scores above 1.25x the current one (re/findings/
-    re_council_ai.md). The bridge pins the seat a seat set (`ai_pin`: pinned |
-    not_seated | not_applied | no_position | refused); a reply without the word is
+    pass (from time to time) and switches the task when another
+    task of the seat scores above 1.25x the current one. The bridge pins the seat a seat set (`ai_pin`: pinned |
+    not_seated | not_applied | no_position | refused | not_held_on_this_build); a reply without the word is
     None here, never "pinned". Still a known limitation until a live row proves
     the pin holds across a pass."""
     pin = raw.get("ai_pin") if isinstance(raw, dict) else None
     return {"code": "may_revert_ai_reasserts", "is_known_limitation": True,
             "ai_pin": pin if isinstance(pin, str) and pin else None,
-            "detail": "the game's AI re-scores this seat on the ruler's council pass (every 180 days "
-                      "for a duke and up) and may switch the task; ai_pin says whether the bridge "
+            "detail": "the game's AI manages this council too and may switch the task; ai_pin says whether the bridge "
                       "holds this seat; re-verify via inspect(subject='council')"}
 
 
@@ -13584,7 +14884,7 @@ async def _do_scripted(gw, intent: str, template: str, p: dict, actor, warnings:
     reference (the caller sends it on the native path)."""
     me = _as_int(p.get("actor_id")) or _as_int((actor or {}).get("id"))
     params = {"actor_id": me}
-    if template in ("gift", "sway"):
+    if True:
         tid = _as_int(p.get("target_id"))
         params["target_id"] = tid
         if template == "gift":
@@ -13615,61 +14915,6 @@ async def _do_scripted(gw, intent: str, template: str, p: dict, actor, warnings:
                                  error_gate="interaction_invalid")
         return _script_envelope("do", v, actor, gw, warnings)
 
-    # council_task
-    params.update(task=str(p.get("task") or ""), seat=str(p.get("seat") or ""))
-    if _as_int(p.get("target_character_id")):
-        params["target_character_id"] = _as_int(p.get("target_character_id"))
-    if _as_int(p.get("target_title_id")):
-        params["target_title_id"] = _as_int(p.get("target_title_id"))
-    before = await _council_of(gw, me)
-    sent = await _script_write(gw, "council_task", params)
-    if script_unaddressable(sent):
-        return None
-    raw = sent["raw"]
-    seat, task = raw.get("seat"), raw.get("task_used")
-
-    async def landed(_gw, b):
-        now = await _council_of(gw, me)
-        if now is None:
-            return UNREAD
-        for pos in now:
-            if pos.get("position_key") == seat and pos.get("current_task") == task:
-                was = next((q.get("current_task") for q in (b or []) if q.get("position_key") == seat), None)
-                return {"seat": seat, "task": task, "previous_task": was,
-                        "councillor_id": pos.get("holder_id")}
-        return None
-    warnings.append(council_revert_warning(raw))
-    v = await script_verdict(gw, sent, landed=landed, before=before,
-                             what=f"the {seat or 'seat'}'s current_task (inspect(subject='council'))",
-                             guard_gate="engine_refused", guard_reason="no_councillor_in_seat",
-                             error_gate="engine_refused")
-    if v["verdict"] == "rejected" and sent.get("guard") == "refused":
-        _seat_read_disagrees(v, before, seat)
-    return _script_envelope("do", v, actor, gw, warnings)
-
-
-#: (a test run, 1069.09.25: council_task refused no_councillor_in_seat twice for the steward while observe
-#: in the same step listed Brian 36303 there; the same call applied at the next step, 1070.03.24)
-COUNCIL_READ_DISAGREES = ("the council read before the send named {holder} in {seat} ({src} field), and the game's own "
-                          "check (exists = cp:{seat}) found no councillor seated there at that moment: the two disagree; "
-                          "the game's check is the one that decides. Read the council again at the next step and "
-                          "send it then (the same call can apply one step later)")
-
-
-def _seat_read_disagrees(v: dict, before: Any, seat: Any) -> None:
-    """A council_task the game refused for no councillor, while the read made just before it named one:
-    the refusal says so, with the holder and the field read, and that it can be sent again (it was retry never)."""
-    row = next((p for p in before or [] if isinstance(p, dict) and p.get("position_key") == seat), None)
-    holder = _as_int((row or {}).get("holder_id"))
-    if not holder or holder == 0xFFFFFF or (row or {}).get("vacant") is True:
-        return
-    b = v.get("blocked")
-    if not isinstance(b, dict):
-        return
-    src = str(row.get("holder_source") or "unnamed")
-    b.update(detail=COUNCIL_READ_DISAGREES.format(holder=holder, seat=seat, src=src), retryable=True,
-             retry="after the blocking condition clears",
-             measured={"council_read_holder": holder, "holder_source": src, "game_check": "no councillor"})
 
 
 async def policies_of(gw, character_id: int) -> dict:
@@ -13685,14 +14930,12 @@ async def policies_of(gw, character_id: int) -> dict:
         "policies": ({k: bool(pol.get(k)) for k in POLICIES} if pol is not None else None),
         "mod_enabled": r.get("mod_enabled"),
         "unread": None if pol is not None else (r.get("reason") or r.get("error") or "query_script_log_failed"),
-        "set_with": (None if off else "do(intent='set_policy', args={'policy': <one of " + ", ".join(POLICIES) +
+        "set_with": (None if off or not OPEN_POLICIES else "do(intent='set_policy', args={'policy': <one of " + ", ".join(OPEN_POLICIES) +
                      ">, 'on': true|false})"),
         **({"not_offered": "the game has not logged the standing-policy mod enabled in this game: a policy "
                            "would not hold, and set_policy refuses it"} if off else {}),
-        "holds": ("between your turns: the game re-checks it every 3 days. join_liege_wars joins "
-                  "each war your liege leads when the game's own join-war checks allow it; "
-                  "stay_out_of_liege_factions leaves a faction against him and keeps you from "
-                  "joining another"),
+        "holds": ("none can be switched on here (each asks less than the game's window asks a player); one a save holds is "
+                  "re-checked every 3 days, and on: false switches it off"),
     }
 
 
@@ -13711,9 +14954,15 @@ async def _do_set_policy(gw, a: dict, character_id: int, actor) -> dict:
         return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
                         blocked=write_blocked(gate="missing_required_argument",
                                               raw_reason="bad_policy_argument",
-                                              summary=(f"args.policy must be one of {', '.join(POLICIES)} "
-                                                       "and args.on true or false"),
+                                              summary=("args.policy is 'proposals' (with class and answer), or, to switch "
+                                                       f"one off with on: false, one of {', '.join(POLICIES)}"),
                                               fix={"rejected_fields": ["policy", "on"]}),
+                        bridge_health=gw.health)
+    if on and policy in CLOSED_POLICIES:
+        return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
+                        blocked=write_blocked(gate="not_a_player_action", raw_reason="policy_closed",
+                                              summary=CLOSED_POLICIES[policy] + ". Nothing was sent",
+                                              fix={"rejected_fields": ["policy"]}),
                         bridge_health=gw.health)
     view = await policies_of(gw, me)
     if view["mod_enabled"] is None and view["unread"]:
@@ -13762,32 +15011,44 @@ async def _do_answer_proposal(gw, a: dict, character_id: int, actor) -> dict:
 # resolved in script from which side the character leads. The guards are the
 # game's, evaluated in the same script and logged beside the write (the token's
 # marks): the war exists with both as leaders; we_win needs our side's war score
-# at 100; white_peace needs the enemy's below 25; we_yield is always open. The
-# war ENDS with the casus belli's own outcome (titles, gold, truce); it is not a
-# negotiated offer and the enemy is not asked. make_peace (native) is the offer.
+# at 100; we_yield needs no score. The seat's calls use the template to READ only
+# (_script_write refuses its terms); with terms, end_war sends the peace screen's
+# own demand or surrender, as make_peace does (END_WAR_AS_PEACE).
 # ===========================================================================
 
-#: The terms, named from the ruler's side; the bridge's kPeaceTerms (checked).
+#: Every term the bridge's end_war template knows (kPeaceTerms, checked by test_end_war).
+END_WAR_TEMPLATE_TERMS = ("we_win", "white_peace", "we_yield")
+#: The terms the SEAT may send, named from the ruler's side. Player parity: white_peace by script
+#: ends the war without asking the enemy (a console effect), so it is not here; a white peace is
+#: make_peace's offer, which the enemy AI answers. we_win (the peace screen's demand: taken at once at war
+#: score 100, answered by the enemy below it) and we_yield (a surrender) are what a player can do.
 END_WAR_TERMS: dict[str, str] = {
     "we_win": "the enemy yields: YOUR SIDE WINS the war and takes what it fought for",
-    "white_peace": "neither side wins (the casus belli's white-peace outcome)",
     "we_yield": "YOU YIELD: YOUR SIDE LOSES the war and the enemy takes what they fought for",
 }
-#: When each end_war term is open, the guard's own thresholds
-#: (bridge/include/script_templates.h kWeWinScore, kWhitePeaceEnemyBelow; mirrored,
-#: test_ireland_walk_replies reads the header). we_yield is always open.
+#: Template terms the seat may not send through end_war, each with its player's route.
+END_WAR_REFUSED_TERMS: dict[str, str] = {
+    "white_peace": ("end_war does not make a white peace (it would end the war without asking the enemy). "
+                    "Offer it: do(intent='make_peace', args={war_id, terms:'white_peace'}); the enemy AI "
+                    "decides"),
+}
+#: The scores the reading script goes by (bridge/include/script_templates.h kWeWinScore, kWhitePeaceEnemyBelow;
+#: mirrored, test_ireland_walk_replies reads the header). They are the toolkit's reading of the war, not the game's
+#: check of a demand: below 100 the enemy may still say yes (end_war_attacker_victory_interaction's ai_accept).
 END_WAR_WE_WIN_SCORE = 100
 END_WAR_WHITE_ENEMY_BELOW = 25
 END_WAR_TERM_NEEDS: dict[str, str] = {
-    "we_win": f"your side's war score at {END_WAR_WE_WIN_SCORE}",
-    "white_peace": f"the enemy side's war score below {END_WAR_WHITE_ENEMY_BELOW}",
-    "we_yield": "always open",
+    "we_win": (f"the enemy's yes: taken at once at your side's war score {END_WAR_WE_WIN_SCORE}; below it his answer is his "
+               "own (we_win_check)"),
+    "we_yield": SURRENDER_NEEDS,
 }
+#: end_war's terms as make_peace sends them
+END_WAR_AS_PEACE = {"we_win": "enforce_demands", "we_yield": "surrender"}
 #: Words that read from either side, refused by name: the other developer's mod
 #: once carried out "make the enemy surrender" as the ruler's own surrender.
 END_WAR_AMBIGUOUS = ("surrender", "victory", "enforce_demands")
-END_WAR_WHAT = ("end_war ENDS the war at once with the casus belli's own outcome for the "
-                "terms named; it is not a negotiated offer and the enemy is not asked")
+END_WAR_WHAT = ("end_war with terms sends the peace screen's own demand or surrender (make_peace's); without terms it reads "
+                "the war, its score and what each term needs, and ends nothing")
 
 #: The parts of a war's score, each under its own name, as the bridge's
 #: breakdown reads spell them (single war: *_score; every war: the short names).
@@ -13818,6 +15079,7 @@ def wars_with_totals(reply: Any) -> Any:
         row = dict(w, **sv)
         if sv["war_score"] is None and w.get("war_score") is not None:
             row["battle_and_ticking"] = w.get("war_score")      # the bridge's fallback estimate
+            row["favored_side"] = None                          # it follows the total, and the total is not known
         rows.append(row)
     return dict(reply, wars=rows)
 
@@ -13828,7 +15090,8 @@ def war_score_view(read: Any, *, is_attacker: Optional[bool] = None, enemy_id: i
     attacker), never a part of it; the parts are `war_score_parts`. A read with no
     engine total (the bridge's live battle+ticking estimate, query_wars' fallback, a
     stale cache entry) gives war_score null with `war_score_unread`. When the total
-    reaches what we_win needs for the reader's side, `next_call` is the end_war call.
+    reaches what we_win needs for the reader's side, `next_call` is the end_war call, which stands in a reply only
+    when the game's own check opens it (ask_victory).
 
     Live 1068.02.08-07.04: war_stance showed war_score 21 three turns running and the
     seat read it as the battle part; on 1068.09.15 the breakdown read battle 21,
@@ -13876,18 +15139,18 @@ TRUCE_DAYS = 1825
 _CLAIM_LIKE = {"victory_attacker": "takes the claimed title(s) and the counties under them; gains prestige "
                                    "experience (fame), not prestige",
                "victory_defender": "loses the claimed title(s) to the claimant",
-               "white_attacker": "loses prestige (5 x the war's prestige factor); a weak claim becomes pressed",
+               "white_attacker": "loses prestige; a weak claim becomes pressed",
                "white_defender": "nothing",
-               "defeat_attacker": "loses the claim; loses prestige (10 x the war's prestige factor) and legitimacy",
-               "defeat_defender": "receives the reparations; gains prestige"}
+               "defeat_attacker": "loses the claim (when the claim pressed was your own); loses prestige",
+               "defeat_defender": "receives the reparations; gains prestige, and legitimacy unless he outranks the attacker"}
 PEACE_PRICE: dict = {
     "claim_cb": dict(_CLAIM_LIKE, gold_years=3, file="00_claim.txt"),
     "de_jure_cb": dict(_CLAIM_LIKE, gold_years=3, file="00_dejure_war.txt",
                        victory_attacker=("takes the de-jure title(s) fought for; gains prestige experience (fame), "
                                          "not prestige"),
                        victory_defender="loses the de-jure title(s) fought for",
-                       white_attacker="loses prestige (5 x the war's prestige factor)",
-                       defeat_attacker="loses prestige (10 x the war's prestige factor)"),
+                       white_attacker="loses prestige",
+                       defeat_attacker="loses prestige"),
     "county_conquest_cb": {"gold_years": 2, "file": "00_conquest.txt",
                            "victory_attacker": "takes the county fought for", "victory_defender": "loses the county",
                            "white_attacker": "loses prestige", "white_defender": "nothing",
@@ -13916,45 +15179,44 @@ PEACE_PRICE["make_tributary_cb"] = {
     "victory_attacker": "he becomes your tributary; you gain prestige experience (150), not prestige",
     "victory_defender": "you become his tributary and lose 150 prestige",
     "white_attacker": "loses 75 prestige", "white_defender": "nothing",
-    "defeat_attacker": "loses 350 prestige (no reparations in its on_defeat)",
+    "defeat_attacker": "loses 350 prestige (no reparations)",
     "defeat_defender": "gains prestige"}
 PEACE_PRICE["refused_liege_demand_war"] = {
     "gold_years": 0, "file": "00_civil_war.txt",
     "victory_attacker": "the faction wins: its liege loses 500 prestige, his crown authority falls one step and he "
-                        "is deposed (depose_effect)",
+                        "is deposed",
     "victory_defender": "you lose 500 prestige, your crown authority falls one step, and you are deposed",
     "white_attacker": "nothing (a truce both ways)", "white_defender": "nothing (a truce both ways)",
     "defeat_attacker": "the faction loses: its members are imprisoned by the liege",
     "defeat_defender": "you gain dread; the faction's members are imprisoned"}
-#: The one-county holy war (00_religious_war.txt minor_religious_war). Its on_defeat pays
-#: pay_short_term_income years = 2 per target title (a fixed medium_gold_value when the income is not positive),
-#: not the reparations effect, so no culture doubling; no ending moves prestige: a white peace costs the attacker
+#: The one-county holy war (00_religious_war.txt minor_religious_war). Its on_defeat pays the reparations of
+#: GOLD_VALUE = 2 like the others; no ending moves prestige: a white peace costs the attacker
 #: religious_cb_piety_white_peace (-50 piety), a defeat gives the defender religious_cb_piety_gain_county (50).
 PEACE_PRICE["minor_religious_war"] = {
     "gold_years": 2, "file": "00_religious_war.txt",
-    "gold_basis": ("2 years of your yearly income (a fixed sum if it is not positive): pay_short_term_income in "
-                   "its on_defeat; this row prices it as 2 x 12 x your monthly income read, an estimate that can "
-                   "differ from the game's yearly income"),
     "victory_attacker": "takes the county: its holders of a faith tolerated no better than his lose it to you, "
-                        "others become your vassals; piety experience and legitimacy, no prestige",
+                        "others become your vassals; piety experience, no prestige",
     "victory_defender": "loses the county (or its holders become the attacker's vassals)",
     "white_attacker": "loses 50 piety", "white_defender": "nothing",
-    "defeat_attacker": "pays 2 years of income; loses legitimacy; your vassals of your faith like you less",
-    "defeat_defender": "receives the payment; gains 50 piety"}
+    "defeat_attacker": "pays 2 years of income; your vassals of your faith like you less",
+    "defeat_defender": "receives the payment; gains 50 piety, and legitimacy unless he outranks the attacker"}
 #: (a seated game, 1090.10.25: Brian surrendered Ruaidri's eradicate_house_cb war and lost every title and
 #: his life; the warning said "prestige, often gold"). 10_tgp_japan_wars.txt eradicate_house_cb: on_victory gives
-#: the defender's held titles below kingdom tier to the attacker (tgp_japan_soryo_eradicate_cb_transfer_effect) and
-#: fires tgp_japan_general.9550, which kills the defender (death_eradicated); on_defeat and on_white_peace move
-#: prestige only, no reparations.
+#: the defender's held titles below kingdom tier to the attacker (tgp_japan_soryo_eradicate_cb_transfer_effect: a
+#: loser of king's rank or above with a landless title keeps his capital county and its duchy) and
+#: fires tgp_japan_general.9550, whose choices are death (death_eradicated) or a flight that can fail; on_defeat does
+#: the same to the attacker; on_white_peace moves prestige only; no reparations.
 PEACE_PRICE["eradicate_house_cb"] = {
     "gold_years": 0, "file": "10_tgp_japan_wars.txt",
-    "victory_attacker": "takes every county and duchy he holds; he dies (event tgp_japan_general.9550)",
-    "victory_defender": "you LOSE EVERY county and duchy you hold to the attacker and you DIE (death_eradicated)",
+    "victory_attacker": "takes the counties and duchies he holds; he dies, unless he manages to flee",
+    "victory_defender": ("you LOSE EVERY county and duchy you hold to the attacker (a king or higher with a landless title keeps his "
+                         "capital's) and you DIE, unless you manage to flee"),
     "white_attacker": "loses prestige", "white_defender": "nothing",
-    "defeat_attacker": "loses prestige by his top title's tier; no reparations",
-    "defeat_defender": "gains prestige"}
+    "defeat_attacker": ("you LOSE EVERY county and duchy you hold to the defender (a king or higher with a landless title keeps his "
+                        "capital's) and you DIE, unless you manage to flee; prestige lost by your top title's tier; no reparations"),
+    "defeat_defender": "takes the counties and duchies the attacker holds; the attacker dies, unless he flees; gains prestige"}
 #: The endings that take a side's titles and life, in plain words (side -> the outcome that takes them)
-PEACE_TAKES_ALL = {"eradicate_house_cb": {"defender": "victory_defender"}}
+PEACE_TAKES_ALL = {"eradicate_house_cb": {"defender": "victory_defender", "attacker": "defeat_attacker"}}
 #: Casus belli in the class this code does not price, each with why (a war against one is read as
 #: "unknown" with this reason, never as free).
 NOT_PRICED = {
@@ -13963,15 +15225,29 @@ NOT_PRICED = {
     "independence_faction_war": "a faction's war: its outcomes change laws and titles of the realm, not a price a "
                                 "seat pays as an attacker",
 }
-#: The game charges 3 years of its own yearly income (pay_short_term_gold_reparations_effect, yearly_income = yes);
-#: this row prices it as 3 x 12 x the monthly income read, an estimate that can differ from it.
+#: The game charges years of its own yearly income (pay_short_term_gold_reparations_effect, yearly_income = yes). No read
+#: here has that income, and 12 x the monthly income read is another number: so no figure is told.
+GOLD_NOT_READ = "a payment of gold; how much is not read here: a player reads it in the window of the offer"
 PEACE_PRICE_MEASURED = ("yielding a claim war as its attacker costs 3 years of the game's yearly income in gold (x2 "
-                        "against a culture that doubles defensive reparations; this row prices it as 3 x 12 x the "
-                        "monthly income read, which can differ from the game's yearly income) and 10 x the war's "
-                        "prestige factor in prestige (the factor is not read)")
+                        "against a culture that doubles defensive reparations), an amount not read here, and "
+                        "prestige, an amount a player reads in the war's window and that is not read here")
 
 
-def peace_prices(cb: Any, my_side: Optional[str], monthly_income: Any, terms: list, today: Any = None) -> dict:
+def _ending_lists(cb: Any, side: Any, term: str, tier: Any = None) -> dict:
+    """What the war's window lists of this ending for your side beside prestige, gold and truce."""
+    part = {"we_win": "victory" if side == "attacker" else "defeat", "white_peace": "white_peace",
+            "we_yield": "defeat" if side == "attacker" else "victory"}.get(term)
+    # only what the price row beside it tells is left out here: a side whose prestige is not told there has it in this list
+    told = () if str(cb or "") not in PEACE_PRICE else ("gold", "truce") if side != "attacker" or _dg.outcome_price(cb) is None else \
+        ("prestige", "gold", "truce")
+    more = _oe.war_ending(cb, side, part, tier, told=told) if part else None
+    if more is None:
+        return {}
+    lg = _oe.ending_legitimacy(cb, side, part, tier)
+    return {"window_lists": more, **({"legitimacy": lg} if lg else {})}
+
+
+def peace_prices(cb: Any, my_side: Optional[str], terms: list, today: Any = None, tier: Any = None) -> dict:
     """What each of `terms` costs you and gives the other side, for a war of
     casus belli `cb` in which you are `my_side` (attacker|defender). A casus belli not in
     PEACE_PRICE, or a side not read, says unknown with the reason."""
@@ -13980,8 +15256,7 @@ def peace_prices(cb: Any, my_side: Optional[str], monthly_income: Any, terms: li
         why = ((f"no outcome table for the casus belli '{cb}' in this code"
                 + (f": {NOT_PRICED[str(cb)]}" if str(cb) in NOT_PRICED else "")) if cb else
                "the war's casus belli was not read") if row is None else "your side in the war was not read"
-        return {t: {"price": "unknown", "why": why} for t in terms}
-    inc = monthly_income if isinstance(monthly_income, (int, float)) and not isinstance(monthly_income, bool) else None
+        return {t: {"price": "unknown", "why": why, **_ending_lists(cb, my_side, t, tier)} for t in terms}
     other = "defender" if my_side == "attacker" else "attacker"
     outcome = {"we_win": "victory_" if my_side == "attacker" else "defeat_",
                "white_peace": "white_",
@@ -13995,7 +15270,7 @@ def peace_prices(cb: Any, my_side: Optional[str], monthly_income: Any, terms: li
         ending = _truces.ending_of(key)
         tr = _truces.made_by_peace(today, cb, ending)
         p = {"you": row[key + my_side], "they": row[key + other], "truce_days": tr["days"],
-             "source": f"common/casus_belli_types/{row['file']} ({cb})"}
+             "source": "the war's window"}
         op = _dg.outcome_price(cb) if my_side == "attacker" else None
         if op is not None:
             # The attacker's prestige on this ending, before it is paid (a live check
@@ -14007,27 +15282,27 @@ def peace_prices(cb: Any, my_side: Optional[str], monthly_income: Any, terms: li
             p["truce"] = {k: v for k, v in tr.items() if k in ("until", "episode_end", "outlasts_episode")}
             p["truce"]["who"] = _truces.bound_by_peace(_truces.peace_truce_kind(cb, ending), tr,
                                                        my_side == "attacker")
+            if tr.get("unless"):
+                p["truce"]["unless"] = tr["unless"]
         pays = (key == "defeat_")          # the attacker pays reparations on its defeat
         if pays and not row["gold_years"]:
             p["gold"] = 0
-            p["gold_basis"] = f"no reparations in its on_defeat ({row['file']})"
+            p["gold_basis"] = "no reparations after this war"
         elif pays:
             payer = "attacker"
             yrs = row["gold_years"]
             if payer == my_side:
-                p["gold"] = (-round(yrs * 12 * inc, 1) if inc else "unknown: no monthly income read")
+                p["gold"] = GOLD_NOT_READ
                 p["gold_basis"] = row.get("gold_basis") or (
-                    f"{yrs} years of your yearly income (a landless adventurer pays {yrs} x medium_gold_value "
-                    "instead), x2 if the defender's culture doubles defensive reparations; "
-                    f"this row prices it as {yrs} x 12 x your monthly income read, an estimate that can differ from "
-                    "the game's yearly income")
+                    f"{yrs} years of your yearly income as the game reckons it (a landless adventurer or one with no "
+                    "income pays another sum instead; at most one year's income more than you hold), x2 if the defender's culture doubles defensive reparations")
                 if str(cb).startswith("claim"):
                     p["rule"] = PEACE_PRICE_MEASURED
             else:
                 p["gold"] = f"+{yrs} years of the attacker's yearly income (his income is not read)"
         else:
             p["gold"] = 0
-        out[t] = p
+        out[t] = {**p, **_ending_lists(cb, my_side, t, tier)}
     return out
 
 
@@ -14086,6 +15361,27 @@ async def end_war_open_terms(gw, me: int, enemy: int) -> Optional[dict]:
     return end_war_reading(sent.get("marks") or [])
 
 
+async def ask_victory(gw, me: int, rows: Any) -> None:
+    """Each row's ready we_win call (war_score_view, from the score alone) held against the war as read in script, as the
+    news does: a row keeps it only where that reading opens we_win. Else no ready call, and the row names the check that
+    asks the game."""
+    for row in rows if isinstance(rows, list) else []:
+        nc = row.get("next_call") if isinstance(row, dict) else None
+        a = (nc.get("args") if isinstance(nc, dict) else None) or {}
+        if a.get("intent") != "end_war":
+            continue
+        if not me:
+            actor, _err = await _resolve_actor(gw, 0, "inspect")
+            me = _as_int((actor or {}).get("id"))
+        reading = await end_war_open_terms(gw, me, _as_int((a.get("args") or {}).get("enemy_id")))
+        if isinstance(reading, dict) and "we_win" in (reading.get("open_terms") or []):
+            continue
+        row.pop("next_call")
+        row["we_win"] = (("the war as read in script does not show you leading it at a score of 100; " if
+                          isinstance(reading, dict) else "the war's reading in script did not answer; ")
+                         + "do make_peace terms=enforce_demands check=true asks the game")
+
+
 def _war_between(wars: list, me: int, enemy: int) -> list:
     return [w for w in wars if {w["attacker_id"], w["defender_id"]} == {me, enemy}]
 
@@ -14124,16 +15420,15 @@ def note_war_end_act(me: int, date: Any, what: str, price: Optional[dict], charg
 
 async def _end_war_prices(gw, me: int, enemy: int, terms: list) -> dict:
     """Peace_prices for the war `me` leads against `enemy`: its casus belli and
-    my side from get_active_wars, the monthly income from query_character."""
+    my side from get_active_wars."""
     wars = await gw.read("get_active_wars", {"character_id": me})
     rows = [w for w in ((wars or {}).get("wars") or []) if isinstance(w, dict)] if isinstance(wars, dict) else []
     w = next((x for x in rows if {_as_int(x.get("attacker_id")), _as_int(x.get("defender_id"))} == {me, enemy}), None)
     side = None
     if w is not None:
         side = "attacker" if _as_int(w.get("attacker_id")) == me else "defender"
-    inc = _dg.purse_of(await gw.read("query_character", {"character_id": me})) or {}
-    return peace_prices((w or {}).get("cb_type"), side, inc.get("monthly_income"), terms,
-                        today=(gw.game() or {}).get("date"))
+    return peace_prices((w or {}).get("cb_type"), side, terms,
+                        today=(gw.game() or {}).get("date"), tier=_oe.tier_now(me))
 
 
 async def _do_end_war(gw, a: dict, character_id: int, actor) -> dict:
@@ -14150,6 +15445,12 @@ async def _do_end_war(gw, a: dict, character_id: int, actor) -> dict:
                         bridge_health=gw.health)
 
     if not check:
+        if isinstance(terms, str) and terms.strip().lower() in END_WAR_REFUSED_TERMS:
+            return refused("invalid_argument", "white_peace_is_an_offer",
+                           END_WAR_REFUSED_TERMS[terms.strip().lower()],
+                           fix={"rejected_fields": ["terms"], "accepted": list(END_WAR_TERMS),
+                                "next_call": {"tool": "do", "args": {"intent": "make_peace", "args": {
+                                    "war_id": "<war_id>", "terms": "white_peace"}}}})
         if not isinstance(terms, str) or terms not in END_WAR_TERMS:
             word = str(terms)
             amb = word.strip().lower() in END_WAR_AMBIGUOUS
@@ -14157,10 +15458,10 @@ async def _do_end_war(gw, a: dict, character_id: int, actor) -> dict:
                            "ambiguous_peace_terms" if amb else "unknown_peace_terms",
                            (f"'{word}' reads from either side and is refused. " if amb else
                             f"unknown terms '{word}'. ")
-                           + "args.terms is one of: we_win (the enemy yields to you; needs "
-                           f"{END_WAR_TERM_NEEDS['we_win']}), white_peace (neither wins; needs "
-                           f"{END_WAR_TERM_NEEDS['white_peace']}), we_yield (you give up and LOSE the war). Omit terms (or "
-                           "check=true) to read the war, the score and the open terms",
+                           + "args.terms is one of: we_win (the enemy yields to you: at your side's "
+                           "war score 100 at once, below it if he says yes), we_yield (you give up and LOSE the war). A white "
+                           "peace is make_peace's offer. Omit terms (or check=true) to read the war, the score and "
+                           "his answer",
                            fix={"rejected_fields": ["terms"], "accepted": list(END_WAR_TERMS)})
     if not enemy:
         return refused("missing_required_argument", "enemy_id_required",
@@ -14175,19 +15476,26 @@ async def _do_end_war(gw, a: dict, character_id: int, actor) -> dict:
 
     async def wars_now():
         raw = await gw.read("query_wars", {"all": True, "verbose": True})
-        if not (isinstance(raw, dict) and isinstance(raw.get("wars"), list)):
+        if not (isinstance(raw, dict) and isinstance(raw.get("wars"), list)) or raw.get("degraded"):
             return None
         return [_war_view(w) for w in _war_rows(raw)]
 
     before = await wars_now()
-    params = {"actor_id": me, "target_id": enemy}
-    # The price of the terms, read while the war still stands
-    price = (await _end_war_prices(gw, me, enemy, [terms])).get(terms) if not check else None
     if not check:
-        params["terms"] = terms
-    # (1083.05.10: we_yield priced -171.0 from the income read, the game took about 121 and the
-    # purse read "unexplained +49.56"): the purse before and after the end, the change the act records
-    purse_before = _war_purse(await gw.read("query_character", {"character_id": me})) if not check else None
+        # The peace screen's own interaction, with the game's conditions and everything it does
+        between = _war_between(before or [], me, enemy)
+        if not between:
+            return refused("read_timeout" if before is None else "war_not_found",
+                           "wars_unread" if before is None else "no_war_led_against_enemy",
+                           "the war list did not read; nothing was sent" if before is None else
+                           f"you do not lead a war against {enemy} as the other side's leader; only the two war leaders "
+                           "can end a war")
+        out = await _do_war_intent(gw, "make_peace", {"war_id": between[0]["war_id"], "terms": END_WAR_AS_PEACE[terms]},
+                                   me, actor)
+        if isinstance(out.get("result"), dict):
+            out["result"].update(asked={"intent": "end_war", "terms": terms}, enemy_id=enemy)
+        return out
+    params = {"actor_id": me, "target_id": enemy}
     sent = await _script_write(gw, "end_war", params)
     landless = False
     if script_unaddressable(sent):
@@ -14208,13 +15516,13 @@ async def _do_end_war(gw, a: dict, character_id: int, actor) -> dict:
     if script_unaddressable(sent):
         return refused("target_ineligible", "target_not_script_addressable",
                        f"{raw.get('detail') or 'a leader'} holds no title, so the game's script cannot "
-                       "name him; end_war has no native path (do(intent='make_peace') sends an offer)",
+                       "name him; do(intent='make_peace', args={war_id, terms, check: true}) reads the war by its id",
                        raw=raw)
     if landless and "AMBIGUOUS" in (sent.get("marks") or []):
         env = refused("target_ineligible", "two_wars_against_landless_leaders",
                       "you lead two or more wars against leaders who hold no title; the game's script "
-                      "cannot tell them apart, so nothing was ended. Each ends by itself when its side "
-                      "reaches the game's war score limit (its casus belli's ticking score)", raw=raw)
+                      "cannot tell them apart, so nothing was read. do(intent='make_peace', args={war_id, terms, "
+                      "check: true}) reads each by its war_id", raw=raw)
         env["result"] = base
         return env
     if raw.get("success") is True and sent["guard"] == "refused":
@@ -14225,80 +15533,47 @@ async def _do_end_war(gw, a: dict, character_id: int, actor) -> dict:
                           measured=reading, raw=raw)
         else:
             env = refused("peace_terms_not_open", "peace_terms_not_open",
-                          f"{terms} is not open now (the game's guard said no); open now: "
-                          f"{', '.join(reading['open_terms']) or 'none read'}",
+                          "the war's reading came back refused in script; do(intent='make_peace', args={war_id, "
+                          "terms, check: true}) asks the game about the terms",
                           measured=reading, raw=raw)
         env["result"] = base
         return env
-    if check:
-        if raw.get("success") is False:
-            reason = str(raw.get("reason") or raw.get("error") or "script_action_failed")
-            return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), result=base,
-                            blocked=write_blocked(reason, summary=f"{reason}: {raw.get('detail') or ''}"
-                                                  .rstrip(": "), raw=raw),
-                            bridge_health=gw.health)
-        if raw.get("success") is True and sent["guard"] == GUARD_LOG_UNREADABLE:
-            return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
-                            result=dict(base, script_log_channel=sent.get("channel")),
-                            blocked=write_blocked(gate="read_timeout", raw_reason="script_log_unreadable",
-                                                  summary="the game's log is not carrying script lines, "
-                                                          "so the war's reading cannot be read; nothing was "
-                                                          "ended", raw=raw),
-                            bridge_health=gw.health)
-        if raw.get("success") is not True or sent["guard"] == "unseen":
-            return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
-                            result=base,
-                            blocked=write_blocked(gate="read_timeout", raw_reason="end_war_reading_unseen",
-                                                  summary="the game's reading of the war was not seen in "
-                                                          "debug.log; nothing was ended, ask again", raw=raw),
-                            bridge_health=gw.health)
-        # The game's own total read in bands; at we_win, the ready call
-        ready = ({"next_call": {"tool": "do", "args": {"intent": "end_war",
-                                                       "args": {"enemy_id": enemy, "terms": "we_win"}}}}
-                 if "we_win" in reading["open_terms"] else {})
-        return envelope("do", result=dict(base, check=True,
-                                          ends_with={t: END_WAR_TERMS[t] for t in reading["open_terms"]},
-                                          prices=await _end_war_prices(gw, me, enemy, list(END_WAR_TERMS)),
-                                          term_needs=END_WAR_TERM_NEEDS, **ready),
-                        actor=actor, game=gw.game(), bridge_health=gw.health)
-
-    ids = {w["war_id"] for w in _war_between(before or [], me, enemy)}
-
-    async def landed(_gw, _b):
-        # Read-back: the war is gone from the war list. Several polls: the list
-        # is read on the bridge's next pass. Still listed, or never identified
-        # (no war between the two read before), is UNREAD: pending, never
-        # applied and never a silent no-op, since the game's guard ran end_war.
-        for i in range(4):
-            now = await wars_now()
-            if now is not None and ids:
-                gone = ids - {w["war_id"] for w in now}
-                if gone:
-                    wid = sorted(gone)[0]
-                    hist = await _read_dict(gw, "query_war_history", {"war_id": wid})
-                    ended = (hist.get("wars") or [None])[0] if isinstance(hist.get("wars"), list) else None
-                    return {"war_id": wid, "gone_from_war_list": True,
-                            "outcome": (ended or {}).get("outcome") if isinstance(ended, dict) else None,
-                            "end_date": (ended or {}).get("end_date") if isinstance(ended, dict) else None}
-            if i < 3:
-                await _SLEEP(0.3)
-        return UNREAD
-    v = await script_verdict(gw, sent, landed=landed, before=None,
-                             what=f"the war against {enemy} gone from the war list (query_wars)",
-                             guard_gate="peace_terms_not_open", guard_reason="peace_terms_not_open",
-                             error_gate="engine_refused")
-    v["result"] = dict(base, **{k: x for k, x in v["result"].items() if k not in base}, terms=terms,
-                       outcome_for_you=END_WAR_TERMS[terms], **({"price": price} if price else {}))
-    if v.get("verdict") == "applied":
-        after = _war_purse(await gw.read("query_character", {"character_id": me}))
-        charged = war_end_charged(purse_before, after)
-        if charged:
-            v["result"]["charged"] = charged
-        note_war_end_act(me, (gw.game() or {}).get("date"), f"ended the war against {enemy}: {terms}",
-                         price if isinstance(price, dict) else None, charged,
-                         war_id=(v["result"].get("readback") or {}).get("war_id")
-                         if isinstance(v["result"].get("readback"), dict) else None)
-    return _script_envelope("do", v, actor, gw)
+    if raw.get("success") is False:
+        reason = str(raw.get("reason") or raw.get("error") or "script_action_failed")
+        return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), result=base,
+                        blocked=write_blocked(reason, summary=f"{reason}: {raw.get('detail') or ''}"
+                                              .rstrip(": "), raw=raw),
+                        bridge_health=gw.health)
+    if raw.get("success") is True and sent["guard"] == GUARD_LOG_UNREADABLE:
+        return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
+                        result=dict(base, script_log_channel=sent.get("channel")),
+                        blocked=write_blocked(gate="read_timeout", raw_reason="script_log_unreadable",
+                                              summary="the game's log is not carrying script lines, "
+                                                      "so the war's reading cannot be read; nothing was "
+                                                      "ended", raw=raw),
+                        bridge_health=gw.health)
+    if raw.get("success") is not True or sent["guard"] == "unseen":
+        return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
+                        result=base,
+                        blocked=write_blocked(gate="read_timeout", raw_reason="end_war_reading_unseen",
+                                              summary="the game's reading of the war was not seen in "
+                                                      "debug.log; nothing was ended, ask again", raw=raw),
+                        bridge_health=gw.health)
+    # The game's own total read in bands, and the game's own check of the demand (nothing sent): below 100 the enemy may
+    # yield, so his answer is read, not taken from the score. The ready call only where he would say yes
+    between = _war_between(before or [], me, enemy)
+    side = ("attacker" if between[0]["attacker_id"] == me else "defender") if between else None
+    demand = (await peace_validity(gw, me, PEACE_TERMS["enforce_demands"][side], enemy) if side else
+              {"possible": None, "validity": "not asked: your side of this war was not read"})
+    yes = demand.get("answer") == "yes" and not demand.get("send_refused_by")
+    ready = ({"next_call": {"tool": "do", "args": {"intent": "end_war",
+                                                   "args": {"enemy_id": enemy, "terms": "we_win"}}}}
+             if demand.get("possible") is not False and ("we_win" in reading["open_terms"] or yes) else {})
+    return envelope("do", result=dict(base, check=True,
+                                      ends_with={t: END_WAR_TERMS[t] for t in reading["open_terms"]},
+                                      prices=await _end_war_prices(gw, me, enemy, list(END_WAR_TERMS)),
+                                      term_needs=END_WAR_TERM_NEEDS, we_win_check=demand, **ready),
+                    actor=actor, game=gw.game(), bridge_health=gw.health)
 
 
 async def _fabrication_already_running(gw, character_id: int, title_id: int) -> Optional[dict]:
@@ -14324,6 +15599,44 @@ async def _fabrication_already_running(gw, character_id: int, title_id: int) -> 
                                  f"(since {fab.get('since')}); setting it again may restart its "
                                  "progress (not read). Nothing was sent"),
                         measured={"fabrication": status}))
+
+
+async def _council_task_already_set(gw, p: dict) -> Optional[dict]:
+    """The refusal when the councillor holds this very task on this very target (`p`: the write's params), read just now.
+    The write runs the game's store of the task whether it changes or not. None to send: another task or target, or one
+    of the two did not read."""
+    want, seat = str(p.get("task") or "").strip(), str(p.get("seat") or "").strip().lower().removeprefix("councillor_")
+    seat = "" if seat.isdigit() else seat
+    if not want:
+        return None
+
+    def his(s: dict) -> bool:
+        name = str(s.get("task_name") or "")
+        if not seat:
+            return name == want
+        return str(s.get("position_key") or "").lower().removeprefix("councillor_") == seat and (
+            name == want or name.startswith(want + "_"))          # another seat's version of the task carries its name
+    me = _as_int(p.get("actor_id"))
+    row = next((s for s in council_task_seats(await gw.read("query_council_tasks", {"character_id": me})) or [] if his(s)), None)
+    if row is None or row.get("vacant") is True:
+        return None
+    asked, court = _as_int(p.get("target_title_id")), _as_int(p.get("target_character_id"))
+    if court:
+        if not isinstance(row.get("target"), dict) or _as_int(row["target"].get("character_id")) != court:
+            return None
+        on = f" on the court of {row['target'].get('name') or court}"
+    elif "target" in row:
+        if row.get("target_read") != "game" or _as_int(row["target"].get("title_id")) != asked:
+            return None
+        on = f" on {row['target'].get('title_key') or asked}"
+    elif asked or _county_task(row.get("task_name")):
+        return None
+    else:
+        on = ""
+    return why_blocked("already_in_that_state", raw_reason="council_task_already_set",
+                       summary=(f"your councillor already has the task {want}{on}; setting it again may restart its progress "
+                                "(not read), so this toolkit does not send it. Nothing was sent"),
+                       measured={"task": row.get("task_name"), **({"target_title_id": asked} if asked else {})})
 
 
 async def _fabrication_game_check(gw, character_id: int, args: dict) -> tuple:
@@ -14380,7 +15693,7 @@ async def _note_own_spend(gw, intent: str, args: Any, before: dict, env: dict) -
     moved = {k: round(after[k] - before[k], 2) for k in ("gold", "prestige", "piety")
              if isinstance(after.get(k), (int, float)) and isinstance(before.get(k), (int, float))
              and abs(after[k] - before[k]) >= 0.01}
-    what = intent + (f" {args.get('maa_type') or args.get('building') or args.get('title_key') or args.get('interaction') or args.get('law') or ''}".rstrip()
+    what = intent + (f" {args.get('maa_type') or args.get('building') or args.get('title_key') or args.get('interaction') or args.get('law') or args.get('decision') or ''}".rstrip()
                      if isinstance(args, dict) else "")
     if moved:
         cid = _as_int(args.get("company_id")) if intent == "hire_merc" and isinstance(args, dict) else None
@@ -14408,12 +15721,86 @@ DEAD_CHECKED_ARGS = {
 }
 
 
+#: Player parity: the intents that called an engine setter with no cost and no gate
+#: (set_character_faith, set_character_culture, set_doctrine). Not in INTENTS (the schema
+#: does not offer them); a call by name is answered here and nothing is sent. Each names the
+#: game's own route. convert_culture has one the toolkit already sends: the costed
+#: convert_to_local_culture_decision (your capital's culture, prestige), through take_decision.
+CULTURE_DECISION = "convert_to_local_culture_decision"
+PARITY_RETIRED_INTENTS: dict[str, str] = {
+    "convert_faith": ("faith is not set by the toolkit (a player converts in the faith view, for piety). "
+                      "Faith decisions the game offers you go through do(intent='take_decision'), e.g. "
+                      "adopt_domicile_faith_decision, abandon_crypto_faith_decision"),
+    "set_doctrine": ("doctrines are not set by the toolkit (a player changes them by reforming or founding a "
+                     "faith in the faith view, for piety and fervor). Faith decisions go through "
+                     "do(intent='take_decision')"),
+    "convert_culture": ("a culture is not set by the toolkit. The game's own path is the decision "
+                        f"{CULTURE_DECISION} (your capital's culture, for prestige, once a lifetime): "
+                        f"do(intent='take_decision', "
+                        f"args={{'decision': '{CULTURE_DECISION}'}})"),
+    # No call here at all
+    "usurp_title": "this toolkit does not usurp a title: " + usurp_words(4),
+    # Writes the bridge makes past the game's own check of what a player may do
+    "appoint": ("this toolkit does not swap two councillors: the bridge makes it without the game's check of who may sit "
+                "where. The game's AI fills your council; do(intent='council_task') sets what each councillor does"),
+    "set_obligation": ("this toolkit does not change a vassal's contract: the bridge writes the level itself, without the game's conditions "
+                       "for a change. The game's AI changes your contracts"),
+    "move_capital": ("this toolkit does not move the capital: the bridge does not put it to the check a player's button makes"),
+    "set_education_focus": ("this toolkit does not set an education focus: no call here reaches your child, and it would replace your own "
+                            "ruler's lifestyle focus. The game's AI picks your children's education"),
+}
+
+
+async def _parity_retired(gw, intent: str, args: Any, character_id: int) -> dict:
+    """A retired setter intent: convert_culture naming no culture is the costed decision through
+    take_decision (the game decides and charges); every other call is refused, nothing sent."""
+    a = args if isinstance(args, dict) else {}
+    if intent == "convert_culture" and not any(a.get(k) not in (None, "", 0) for k in ("culture", "culture_id")):
+        env = await do_impl(gw, intent="take_decision", character_id=character_id,
+                            args={"decision": CULTURE_DECISION})
+        if isinstance(env, dict):
+            env["routed"] = {"from": "convert_culture", "to": {"intent": "take_decision",
+                                                               "args": {"decision": CULTURE_DECISION}},
+                             "why": "the game's costed decision; your capital's culture"}
+        return env
+    return envelope("do", ok=False, verdict="rejected", game=gw.game(), bridge_health=gw.health,
+                    blocked=why_blocked("not_a_player_action", summary=PARITY_RETIRED_INTENTS[intent]
+                                        + ". Nothing was sent", raw_reason=f"{intent}_retired"))
+
+
+#: an intent whose order is one interaction of the game's
+INTENT_INTERACTION = {"call_ally": "call_ally_interaction",
+                      "join_war": "join_war_interaction"}
+
+
+def _lists_after(env: Any, intent: str, args: Any, character_id: Any) -> None:
+    """What the order's window listed beside its price, in the reply of an order the game took: an interaction's by its
+    answer (done, or refused by him), a decision's, a law's, an activity's."""
+    if not (isinstance(env, dict) and isinstance(args, dict) and env.get("verdict") in ("applied", "pending")
+            and isinstance(env.get("result"), dict)):
+        return
+    a = {k: str(args.get(k) or "") for k in ("interaction", "interaction_type", "decision", "law", "activity", "scheme")}
+    family, order = {"take_decision": ("decision", a["decision"]), "change_law": ("law", a["law"]),
+                     "host_activity": ("activity", a["activity"]),
+                     "scheme": ("interaction", SCHEME_START_INTERACTIONS.get(a["scheme"].strip().lower().removesuffix("_scheme"), "")),
+                     "interact": ("interaction", a["interaction"] or a["interaction_type"])}.get(
+                         intent, ("interaction", INTENT_INTERACTION.get(intent, "")))
+    if intent == "scheme" and str(args.get("action") or "start") != "start":
+        return
+    who = _as_int(character_id) or _as_int((env.get("actor") or {}).get("id"))
+    wl = _oe.told(family, order, _oe.tier_now(who), _oe.AFTER_PARTS, traits=_oe.traits_now(who))
+    if wl:
+        env["result"].setdefault("window_lists", wl)
+
+
 async def do_impl(gw, intent: str = None, action_class: str = None,
                   candidates: list = None, character_id: int = 0,
                   args: dict = None) -> dict[str, Any]:
     """do(): title keys in args become ids first, and the
     reply names them under result.titles_named; then _do_impl runs the call."""
     import title_refs as _trefs
+    if intent in PARITY_RETIRED_INTENTS:
+        return await _parity_retired(gw, intent, args, character_id)
     echo: list = []
     if intent and isinstance(args, dict):
         wrong = [k for k in ONE_SPELLING.get(intent, {}) if k in args]
@@ -14489,12 +15876,22 @@ async def do_impl(gw, intent: str = None, action_class: str = None,
     spend_before = await _purse_witness(gw, character_id) if intent in PURSE_WITNESSED_INTENTS else None
     env = await _do_impl(gw, intent=intent, action_class=action_class, candidates=candidates,
                          character_id=character_id, args=args)
+    if intent:
+        drop_price_facts()
     if spend_before is not None and isinstance(env, dict) and env.get("verdict") in ("applied", "pending"):
         await _note_own_spend(gw, intent, args, spend_before, env)
-    if intent == "take_decision" and isinstance(env, dict) and isinstance(env.get("blocked"), dict) \
-            and env["blocked"].get("gate") == "ai_potential_not_met" and isinstance(args, dict):
-        # The conditions of the check that refused it, from the game's files
-        env["blocked"]["summary"] = ai_potential_words(args.get("decision"))
+    if intent == "take_decision" and isinstance(env, dict) and isinstance(env.get("blocked"), dict) and isinstance(args, dict):
+        if env["blocked"].get("gate") in ("ai_potential_not_met", "cannot_afford", "decision_unavailable") \
+                and await _decision_hidden(gw, args.get("decision"), character_id or (env.get("actor") or {}).get("id")):
+            env["blocked"] = _decision_row({"name": args.get("decision"), "shown": False})["blocked"]
+            env.pop("result", None)
+        elif env["blocked"].get("gate") == "ai_potential_not_met":
+            env["blocked"]["summary"] = ai_potential_words(args.get("decision"))
+    if intent in ("take_decision", "interact") and isinstance(env, dict) and isinstance(args, dict) \
+            and isinstance(env.get("blocked"), dict) \
+            and {env["blocked"].get("gate"), env["blocked"].get("raw_reason")} & WAIT_REFUSALS \
+            and (wait := wait_words(intent, args)):
+        env["blocked"]["wait"] = wait
     if intent == "council_task" and isinstance(args, dict) and isinstance(env, dict) \
             and env.get("verdict") == "applied" and "fabricate_claim" in str(args.get("task") or ""):
         # The fabrication this server set, for observe's news
@@ -14522,6 +15919,9 @@ async def do_impl(gw, intent: str = None, action_class: str = None,
             n = _news.reverts_of(me, _as_int(args.get("target_title_id")))
             if n:
                 env["result"]["fabrication"]["reset_by_game_before"] = n
+    _lists_after(env, intent, args, character_id)
+    if intent in ("interact", "scheme") and isinstance(args, dict) and isinstance(env, dict):
+        await _explain_sway_refusal(gw, env, args, _as_int(character_id) or _as_int((env.get("actor") or {}).get("id")))
     if intent == "interact" and isinstance(args, dict) and isinstance(env, dict):
         _explain_interaction_refusal(env, str(args.get("interaction") or args.get("interaction_type") or ""),
                                     args.get("target_id"))
@@ -14567,61 +15967,24 @@ async def do_impl(gw, intent: str = None, action_class: str = None,
     if intent == "change_law" and isinstance(args, dict) and isinstance(env, dict):
         await _explain_law_refusal(gw, env, str(args.get("law") or ""),
                                    _as_int(character_id) or _as_int((env.get("actor") or {}).get("id")))
-    if intent == "appoint" and isinstance(env, dict) and isinstance(env.get("blocked"), dict) \
-            and env["blocked"].get("raw_reason") == "vacant_seat_fill_unsupported" \
-            and env["blocked"].get("summary") != APPOINT_VACANT:
-        # The council read found the seat held; the bridge's write read it empty
-        held = next((h for (who, _p), h in _APPOINT_HOLDER.items()
-                     if who == (_as_int(character_id) or _as_int((env.get("actor") or {}).get("id")))), None)
-        if held:
-            env["blocked"] = why_blocked("bridge_read_disagrees", raw_reason="seat_read_disagrees",
-                                         summary=APPOINT_READ_DISAGREES.format(holder=held),
-                                         measured={"query_council_holder": held,
-                                                   "bridge_reason": "vacant_seat_fill_unsupported"})
-    if intent == "appoint" and isinstance(args, dict) and isinstance(env, dict) \
-            and (env.get("blocked") or {}).get("raw_reason") == "seat_holder_unchanged":
-        await _explain_seat_unchanged(gw, env, args, _as_int(character_id) or _as_int((env.get("actor") or {}).get("id")))
     if intent == "interact" and isinstance(args, dict) and args.get("confirm_leaves_realm") is True \
             and isinstance(env, dict) and env.get("verdict") in ("applied", "pending"):
         _news.note_act(_as_int(character_id) or _as_int((env.get("actor") or {}).get("id")),
                        (gw.game() or {}).get("date"),
                        f"granted out of the realm: title {args.get('title_id')} to {args.get('target_id')}",
                        cost_known=False)
+    if intent == "interact" and isinstance(args, dict) and isinstance(env, dict) and isinstance(env.get("result"), dict) \
+            and (shown := _scheme_window.take_shown(_as_int(character_id) or _as_int((env.get("actor") or {}).get("id")),
+                                                    _as_int(args.get("target_id")),
+                                                    str(args.get("interaction") or args.get("interaction_type") or "").strip())) and env.get("ok"):
+        env["result"]["before_you_start"] = shown            # what a player saw when he sent it
     if intent == "interact" and isinstance(args, dict) and _as_int(args.get("title_id")) > 0 \
             and isinstance(env, dict):
         name = str(args.get("interaction") or args.get("interaction_type") or "")
-        if name not in DIRECT_DISPATCH_INTERACTIONS:
+        if name not in direct_dispatch():
             env.setdefault("warnings", []).append({"code": "title_not_applied", "is_known_limitation": True,
                                                    "detail": TITLE_NOT_APPLIED.format(name=name)})
     return _trefs.attach(env, echo)
-
-
-APPOINT_SWAP_REFUSED = ("the game's seat swap ran and {pos} is still held by {holder}: the engine's own condition "
-                        "for the trade said no (not read). {who} sits as {his}. Built, not proven live")
-
-
-async def _explain_seat_unchanged(gw, env: dict, a: dict, me: int) -> None:
-    """Item j (a seated game, step 54, 1095.11: appoint 36742 to the steward's seat 7108 answered
-    `seat_holder_unchanged`, `already_in_that_state`, while 15611 held it): the seat's holder and the candidate's
-    own seat, read now; already_in_that_state only when the candidate is the one who holds it."""
-    who = _as_int(a.get("councillor_id") or a.get("character_id"))
-    pos = _as_int(a.get("position_id") or a.get("seat"))
-    rows = (await gw.read("query_council", {"character_id": me}) or {}).get("council")
-    if not isinstance(rows, list):
-        env["blocked"]["unread"] = "the council read did not answer: the seat's holder is not known"
-        return
-    by_pos = {_as_int(r.get("position_id")): r for r in rows if isinstance(r, dict)}
-    row = by_pos.get(pos) or next((r for r in rows if isinstance(r, dict)
-                                   and str(r.get("position_key") or "").lower().endswith(str(a.get("seat")).lower())), None)
-    holder = _as_int((row or {}).get("holder_id"))
-    if holder and holder == who:
-        return                                          # he holds it: the state already matched
-    his = next((str(r.get("position_key")) for r in rows if isinstance(r, dict) and _as_int(r.get("holder_id")) == who),
-               "no council seat")
-    env["blocked"] = why_blocked("engine_refused", raw_reason="seat_holder_unchanged",
-                                 summary=APPOINT_SWAP_REFUSED.format(pos=(row or {}).get("position_key") or pos,
-                                                                     holder=holder or "nobody read", who=who, his=his),
-                                 measured={"seat_holder_now": holder, "candidate_seat": his})
 
 
 #: (1085.04.22: single_heir_succession_law refused
@@ -14631,21 +15994,31 @@ async def _explain_seat_unchanged(gw, env: dict, a: dict, me: int) -> None:
 #: clan, x1.25 under a partition-locked contract); its can_pass conditions follow.
 SUCCESSION_LAW_PRESTIGE = 500
 SUCCESSION_LAW_NOT_CHECKED = (
-    "a powerful vassal who opposes the change (no_powerful_vassal_with_negative_opinion)",
-    "your realm laws' can_change_succession_laws flag (tribal or bureaucratic realms)",
-    "can_have: your culture's innovation_primogeniture, or being independent (single heir)",
+    "a powerful vassal who opposes the change",
+    "whether your realm's laws let you change it (tribal or bureaucratic realms)",
+    "your culture's innovation_primogeniture, or being independent (single heir)",
     "a clan's piety level 3, an administrative realm's influence level 4")
 
 
 async def _explain_law_refusal(gw, env: dict, law: str, me: int) -> None:
     b = env.get("blocked")
+    if env.get("verdict") == "rejected" and isinstance(b, dict) and law.startswith("crown_authority_") \
+            and b.get("raw_reason") == "not_allowed_or_unaffordable":
+        import faction_war_read as _fwr  # noqa: PLC0415
+        why = _fwr.crown_authority_refusal(law, await _fwr.crown_authority_now(gw, me))
+        if why:
+            b["summary"] = why["summary"]
+            b["checked"], b["not_checked"], b["source"] = why["checked"], why["not_read"], why["source"]
+            if why["failing_as_read"]:
+                b["missing"] = why["failing_as_read"]
+        return
     if env.get("verdict") != "rejected" or not isinstance(b, dict) \
             or ("succession" not in law and law not in _lr.SUCC_LAWS) \
             or b.get("raw_reason") != "not_allowed_or_unaffordable":
         return
     sect = _char_section(await gw.read("query_character", {"character_id": me}))
     pr = _dg._num(sect.get("prestige"))
-    # (a Carinthia test run: refused "500 prestige short" while the game's own conditions, crown_authority_1
+    # (a test run: refused "500 prestige short" while the game's own conditions, crown_authority_1
     # and innovation_hereditary_rule, were the reason): the game's conditions first, the price after
     rl = await gw.read("query_realm_laws", {"character_id": me})
     names = _law_names(rl)
@@ -14660,51 +16033,48 @@ async def _explain_law_refusal(gw, env: dict, law: str, me: int) -> None:
         env["blocked"]["source"] = _lr.SOURCE
         env["blocked"]["also_not_checked"] = [_lr.NOT_CHECKED]
         return
-    if pr is not None and pr < SUCCESSION_LAW_PRESTIGE:
-        env["blocked"] = why_blocked(
-            "insufficient_prestige", raw_reason=b.get("raw_reason"),
-            summary=(f"{law} costs {SUCCESSION_LAW_PRESTIGE} prestige (the game's succession-law price, before "
-                     f"faith doctrines); you hold {round(pr, 2)}: {round(SUCCESSION_LAW_PRESTIGE - pr, 2)} short"),
-            measured={"cost_prestige": SUCCESSION_LAW_PRESTIGE, "have": round(pr, 2)})
-        env["blocked"]["also_not_checked"] = list(SUCCESSION_LAW_NOT_CHECKED)
-    else:
-        b["checked"] = ({"prestige": {"cost": SUCCESSION_LAW_PRESTIGE, "have": round(pr, 2), "ok": True}}
-                        if pr is not None else {"prestige": "unread"})
-        b["not_checked"] = list(SUCCESSION_LAW_NOT_CHECKED)
-        b["summary"] = (f"{law}: the game refused it and named no condition; the price is "
-                        + ("covered" if pr is not None else "not read") + ", so one of not_checked failed")
+    # which of its conditions or its price said no is not told, so the refusal is not filed as one of the price
+    b = env["blocked"] = why_blocked("engine_refused", raw_reason=b.get("raw_reason"))
+    b["read"] = {"prestige": {"base_price": SUCCESSION_LAW_PRESTIGE,
+                              "have": round(pr, 2) if pr is not None else "unread"}}
+    b["not_checked"] = list(SUCCESSION_LAW_NOT_CHECKED)
+    b["summary"] = (f"{law}: the game refused it and named no condition. A succession law's price starts at "
+                    f"{SUCCESSION_LAW_PRESTIGE} prestige (your faith, government or contract can change it)"
+                    + (f"; you hold {round(pr, 2)}" if pr is not None else "; your prestige did not read"))
 
 
-#: The game's hire rules for a mercenary company (re/findings/re_military_levers.md
-#: section 4, decompile of the hire command's CanExecute, MercenaryCompany_ValidateHire and its callees; defines
+#: The game's hire rules for a mercenary company (read from the hire command's CanExecute, MercenaryCompany_ValidateHire and its callees; defines
 #: NMercenary in common/defines/00_defines.txt): the hirer is a ruler the game finds by the command's id; the
 #: company is available; already hired; outside the hire range (500 from your capital, 1,500 for a company of
 #: your culture); cannot afford: gold minus the price is below 0 and not above -ALLOWED_DEBT_MONTHS (24) x your
 #: monthly income (the game's own monthly income, query_character income_breakdown.total_monthly; 0 or less
 #: allows no debt); a flag that wants vassals (not set by the bridge's hire).
-MERC_RANGE_RULE = ("the game hires only within 500 of your capital, 1,500 for a company of your culture "
-                   "(NMercenary.HIRE_RANGE / HIRE_RANGE_SAME_CULTURE); the bridge compares its map distance")
+MERC_RANGE_RULE = ("the game hires only from companies within its range of your capital, a longer one for a company of "
+                   "your culture")
 MERC_DEBT_MONTHS = 24
 MERC_LEVY_PER_100 = 12.0
 MERC_MAA_RATIO = 0.5
 MERC_REALM_MULT = 0.05
-MERC_PRICE_NOTE = ("price_estimate: the game's mercenary price from its defines (NMercenary): 12 gold per 100 "
-                   "levies, plus half the recruit price of each men-at-arms sub-regiment (its men / the type's "
-                   "stack), x (1 + 5% x the square root of your realm's counties), x (1 + the sum of your "
-                   "mercenary_hire_cost_mult: your rank's, duke +10%, king +30%, emperor +60%, and your perks' and "
-                   "traits' in the game's files, your_modifiers: soldiers_of_lesser_fortune_perk -30%). Not read: "
-                   "your culture's traditions and era, dynasty perks, buildings, court and council modifiers "
-                   "(they lower or raise it). Against the game's charge: off by each modifier it applies that is "
-                   "not read (a duke's +10% is 10%). price_upper adds the high medieval era's +15% (your "
-                   "culture's era is not read): affordable and debt_after_hire use it. affordable: the game refuses "
-                   "a hire that leaves you in debt by 24 months of your monthly income or more (no debt at all when "
-                   "the income is 0 or less); within 3% of that line it reads unsure")
+MERC_PRICE_NOTE = ("price_estimate: an estimate of the price the hire window shows, from the company's men, your realm's "
+                   "size, your rank and your own discounts (your_modifiers). Not read: your culture's traditions and era, "
+                   "dynasty perks, buildings, court and council modifiers (they lower or raise it). price_upper allows for a "
+                   "later era: affordable and debt_after_hire use it. The game takes a hire that leaves you in debt by less than 24 "
+                   "months of your monthly income (no debt at all when the income is 0 or less). You may have one company at a time, more "
+                   "only by what raises the Mercenary Limit. The price is our "
+                   "arithmetic, so a row over that line is no refusal of the game's: it judges its own price when the hire is "
+                   "sent")
+#: A row's affordable when price_upper passes the game's debt line: our arithmetic, never the game's no
+MERC_NOT_AT_UPPER = "not at price_upper"
+#: The note of a company list that did not answer
+MERC_LIST_UNREAD = "the company list did not answer: no company was read, which does not mean that none is for hire"
 #:
 #: 00_basic_modifiers.txt duke_modifier / king_modifier / emperor_modifier / hegemon_modifier
 #: mercenary_hire_cost_mult (count_modifier has none); 00_culture_eras.txt culture_era_high_medieval +0.15
 #: (the culture's era is not read: the upper bound carries it). Built, not proven live.
 MERC_RANK_MULT = {1: 0.0, 2: 0.0, 3: 0.1, 4: 0.3, 5: 0.6, 6: 0.8}
 MERC_ERA_UP = 0.15
+#: culture_era_late_medieval adds the same again; no culture enters it before this year
+MERC_LATE_ERA = 1200
 #: Men in one sub-regiment of a men-at-arms type (common/men_at_arms_types `stack`), where
 #: it is not 100. The recruit price the bridge reads (query_maa_types recruit_cost) is per
 #: sub-regiment: a company's regiment of 355 light horsemen is 3.55 of them.
@@ -14712,20 +16082,38 @@ MAA_STACK = {
     **dict.fromkeys(("gendarme", "monaspa", "cataphract", "asawira", "tarkhan", "armored_horsemen",
                      "accolade_maa_lancers", "ayrudzi", "conrois", "ballistrai", "maa_bandits", "maa_poachers",
                      "maa_marauders", "maa_thieves", "kheshig", "heavy_horse_archers", "nomad_lancers",
-                     "cataphract_archers", "japanese_horse_archers", "zhanmadao_infantry", "tiefutu",
+                     "cataphract_archers", "condottieri", "order_knights", "japanese_horse_archers", "zhanmadao_infantry", "tiefutu",
                      "rocket_carts"), 50),
     **dict.fromkeys(("war_elephant", "accolade_maa_elephantiers", "ballista_elephant"), 25),
     **dict.fromkeys(("onager", "mangonel", "trebuchet", "bombard", "torch_bearers", "ballista",
                      "cloud_ladder", "siege_tower", "cannon"), 10),
 }
-MERC_AFFORD_MARGIN = 0.03
+
+
+#: A government that buys regiments with prestige keeps them for this much of the type's basic upkeep, in gold
+#: (common/defines/00_defines.txt MAA_PRESTIGE_LOW_COST_MULT)
+MAA_PRESTIGE_UPKEEP_MULT = 0.7
+
+
+def maa_price_of(t: dict) -> dict:
+    """A men-at-arms type's recruit price as the game charges this ruler for it, with its currency: the one reading the
+    list and the check share. A tribal ruler pays prestige, and then no gold price is told beside it."""
+    price = t.get("price") if t.get("price") is not None else t.get("recruit_cost")
+    unit = t.get("currency") or "gold"
+    up = t.get("upkeep_per_stack")
+    if unit == "prestige" and isinstance(up, (int, float)):
+        up = round(up * MAA_PRESTIGE_UPKEEP_MULT, 4)
+    return {**({"price": price} if unit == "prestige" else {"recruit_cost": price}), "currency": unit,
+            "upkeep_per_stack": up}
 
 
 def merc_price(regiments: Any, realm_counties: Any, maa_cost: dict) -> Optional[float]:
     """The estimate in MERC_PRICE_NOTE for a company's regiments, or None when a men-at-arms
     type's recruit price, or the realm's county count, is not read."""
+    if not regiments or not any(isinstance(r, dict) and _as_int(r.get("men")) > 0 for r in regiments):
+        return None                 # the company's regiments did not read
     total = 0.0
-    for r in regiments or []:
+    for r in regiments:
         if not isinstance(r, dict):
             continue
         t, men = r.get("maa_type"), _as_int(r.get("men"))
@@ -14770,30 +16158,24 @@ def merc_debt_after(price: Any, gold: Any, income: Any) -> Optional[dict]:
         return None
     line = merc_debt_line(income)
     if line is None:
-        note = ("the game allows a hire into debt only above 24 months of your monthly income in debt; your "
-                "income was not read, so whether it allows this one is not known")
+        note = ("the game takes a hire into debt of less than 24 months of your monthly income; your income was "
+                "not read")
     elif _within_debt_line(after, line):
-        note = (f"the game allows this hire into debt (its line: {MERC_DEBT_MONTHS} months of your monthly "
-                f"income, {line}); a declaration is not allowed until gold is back above 0")
+        note = (f"at this price the debt is inside the game's line ({MERC_DEBT_MONTHS} months of your monthly "
+                f"income, {line}); no war declaration while gold is below 0")
     else:
-        note = (f"the game refuses this hire: it would leave you {-after} in debt, and the game allows a debt "
-                f"only above {MERC_DEBT_MONTHS} months of your monthly income ({line})")
+        note = (f"at this price, our arithmetic, the debt of {-after} passes the game's line ({MERC_DEBT_MONTHS} months "
+                f"of your monthly income, {line}); the game judges its own price when the hire is sent")
     return {"gold_after": after, "debt": _dg.debt_words(after, income if _num_read(income) else None),
             "debt_line": line, "note": note}
 
 
 def merc_affordable(price: Any, gold: Any, income: Any) -> Any:
-    """True / False by the game's afford test (_within_debt_line) at the estimate; "unsure" when the
-    estimate's margin (MERC_AFFORD_MARGIN) crosses the line; None when a number is not read."""
+    """True / False by the game's afford test (_within_debt_line) at the estimate, which is our
+    arithmetic and not the bill; None when a number is not read."""
     if not (_num_read(price) and _num_read(gold) and _num_read(income)):
         return None
-    line = merc_debt_line(income)
-    lo, hi = gold - price * (1 + MERC_AFFORD_MARGIN), gold - price * (1 - MERC_AFFORD_MARGIN)
-    if _within_debt_line(lo, line):
-        return True
-    if not _within_debt_line(hi, line):
-        return False
-    return "unsure"
+    return _within_debt_line(gold - price, merc_debt_line(income))
 
 
 #: (0871.12.06: company 33 hired for 157 gold holding 71, the listing's own
@@ -14804,6 +16186,11 @@ def merc_affordable(price: Any, gold: Any, income: Any) -> Any:
 #: men-at-arms, buildings and titles it cannot charge (not read live for every one: listed in a test run).
 DEBT_PRICED = frozenset({"hire_merc"})
 DEBT_CONSEQUENCE = "no new wars while in debt: the game refuses every declaration while gold is below 0"
+
+
+def _fwr_hire_not_checked() -> str:
+    import faction_war_read  # noqa: PLC0415 - the one text
+    return faction_war_read.HIRE_NOT_CHECKED
 
 
 async def _hire_debt_guard(gw, character_id: int, a: dict) -> Optional[dict]:
@@ -14835,7 +16222,7 @@ async def _hire_debt_guard(gw, character_id: int, a: dict) -> Optional[dict]:
         reading["consequence"] = DEBT_CONSEQUENCE
     if check:
         res = {"intent": "hire_merc", "check": True, "sent": False, **reading,
-               "affordable": (row or {}).get("affordable"),
+               "affordable": (row or {}).get("affordable"), "not_checked": _fwr_hire_not_checked(),
                "needs": "args.confirm_debt=true" if into_debt else None}
         return envelope("do", result=res, actor=actor, game=gw.game(), bridge_health=gw.health)
     if not into_debt:
@@ -14843,9 +16230,9 @@ async def _hire_debt_guard(gw, character_id: int, a: dict) -> Optional[dict]:
     return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), bridge_health=gw.health,
                     result={"intent": "hire_merc", "sent": False, **reading},
                     blocked=why_blocked("debt_unconfirmed",
-                                        summary=(f"the hire costs up to {price} and you hold {round(gold, 2)}: "
-                                                 f"it leaves you in debt ({DEBT_CONSEQUENCE}). Nothing was sent; "
-                                                 "send again with args.confirm_debt=true to hire anyway"),
+                                        summary=(f"the hire costs about {price} at most by our arithmetic and you hold "
+                                                 f"{round(gold, 2)}: at that price you are in debt ({DEBT_CONSEQUENCE}). "
+                                                 "Nothing was sent: this toolkit sends it with args.confirm_debt=true"),
                                         fix={"tool": "do", "args": {"intent": "hire_merc",
                                                                     "args": dict(a, confirm_debt=True)}}))
 
@@ -14870,8 +16257,9 @@ async def next_title_short(gw, me: int, gold: Any, cost: Any) -> Optional[dict]:
 async def mercenary_rows(gw, me: int, include_hired: bool = False, cap: int = 0) -> tuple:
     """(rows in range, count out of range, note): query_hireable_mercenaries for the ruler
     `me`, each row with in_range, price_estimate and affordable, the cheapest first, at most `cap` (0: every row
-    read; the listing passes MERC_ROWS_MAX)."""
-    res = await gw.read("query_hireable_mercenaries", {"actor_id": me, "max_results": 25,
+    read; the listing passes MERC_ROWS_MAX). Every company is read: the bridge lists the nearest first, and a company of
+    the ruler's own culture is in range at three times the distance, behind nearer ones that are not."""
+    res = await gw.read("query_hireable_mercenaries", {"actor_id": me, "max_results": 0,
                                                        **({"include_hired": True} if include_hired else {})})
     res = res if isinstance(res, dict) else {}
     ch = _char_section(await gw.read("query_character", {"character_id": me}))
@@ -14879,11 +16267,13 @@ async def mercenary_rows(gw, me: int, include_hired: bool = False, cap: int = 0)
     # The game's realm size is its counties (realm_total_counties, vassals' too), not
     # query_character's realm_size (every title held directly: 7 for Dublin and Leinster)
     rl = await gw.read("query_realm", {"character_id": me})
-    counties = rl.get("realm_total_counties") if isinstance(rl, dict) else None
+    counties = await priced_counties(gw, me, rl, ch)
     mt = await seat_read(gw, "query_maa_types", {}, me)
     maa_cost = {t.get("maa_type"): t.get("recruit_cost") for t in ((mt or {}).get("types") or [])
                 if isinstance(t, dict)} if isinstance(mt, dict) else {}
     own_mults, own_why = await merc_personal_mults(gw, me, ch)
+    _d = str((gw.game() or {}).get("date") or "").split(".")[0]
+    era_up = MERC_ERA_UP * (1 if _d.isdigit() and int(_d) < MERC_LATE_ERA else 2)
     own = round(sum(x["mult"] for x in own_mults), 4) if own_mults is not None else 0.0
     rows, far = [], 0
     for m in (res.get("companies") or []):
@@ -14898,17 +16288,18 @@ async def mercenary_rows(gw, me: int, include_hired: bool = False, cap: int = 0)
         mult = max(MERC_MULT_FLOOR, 1 + (rank if rank is not None else 0.0) + own)
         price = round(base * mult, 2) if base is not None else None
         upper = round(base * max(MERC_MULT_FLOOR, 1 + (rank if rank is not None else max(MERC_RANK_MULT.values()))
-                                 + own + MERC_ERA_UP), 2) if base is not None else None
+                                 + own + era_up), 2) if base is not None else None
+        afford = merc_affordable(upper, purse.get("gold"), purse.get("monthly_income"))
         row = {"label": m.get("label") or f"company {cid}", "company_id": cid,
                "do_call": {"intent": "hire_merc", "args": {"company_id": cid}},
                "troops": m.get("troops"), "regiments": m.get("regiments"),
                "home_county": m.get("home_county_name") or m.get("home_county_key"),
                "in_range": m.get("in_range") if isinstance(m.get("in_range"), bool) else "unread",
-               "same_culture": m.get("same_culture"), "distance_px": m.get("distance_px"),
+               "same_culture": m.get("same_culture"), 
                "price_estimate": price, "price_upper": upper,
                **({} if rank is not None else {"rank_modifier": "unread: your ruler's tier was not read"}),
 
-               "affordable": merc_affordable(upper, purse.get("gold"), purse.get("monthly_income")),
+               "affordable": (MERC_NOT_AT_UPPER if afford is False else afford),
                "blocked": None, **({"hired_by": m["hired_by"]} if m.get("hired_by") is not None else {})}
         inc = purse.get("monthly_income")
         if _num_read(price) and _num_read(inc) and inc > 0:
@@ -14933,7 +16324,7 @@ async def mercenary_rows(gw, me: int, include_hired: bool = False, cap: int = 0)
     _MERC_LAST_READ["res"] = res
     if not include_hired:
         _MERC_LAST_ROWS["rows"] = rows
-    return rows, far, MERC_PRICE_NOTE
+    return rows, far, MERC_PRICE_NOTE if isinstance(res.get("companies"), list) else MERC_LIST_UNREAD
 
 
 #: the last listing read (for the enumerate's truncation warning)
@@ -14944,8 +16335,9 @@ MERC_MONTHS_BASIS = ("months_of_income: price_estimate / your monthly income rea
                      "price_upper / the same income")
 #: What a listing row's debt_after_hire is, said once for the listing (the hire's own reply says it whole)
 MERC_DEBT_ROW_NOTE = ("debt_after_hire: the gold a hire at price_upper leaves (gold_after), the game's debt line "
-                      f"({MERC_DEBT_MONTHS} months of your monthly income in debt) and whether the game allows the "
-                      "hire (allowed); in debt the game refuses every declaration until gold is back above 0")
+                      f"({MERC_DEBT_MONTHS} months of your monthly income in debt) and whether that debt is inside "
+                      "it (allowed); price_upper is our arithmetic, so allowed false is no refusal of the game's. In debt "
+                      "the game refuses every war declaration")
 
 
 def merc_listing_row(r: dict) -> dict:
@@ -14989,45 +16381,61 @@ _MERC_LAST_ROWS: dict = {}
 
 
 #: A hire the game refused while the reads pass the price, the range and the contract (_explain_hire_refusal)
-HIRE_REFUSED_UNREAD = ("the game's hire check refused it and gave no reason. It is not the price as read: your gold "
-                       "covers the estimate's upper bound by the game's debt rule; the company is in range and "
-                       "not hired. Sending it again unchanged gets the same answer")
-HIRE_RULED_OUT = ["already hired", "out of range", "the price (its upper estimate, by the game's debt rule)"]
+HIRE_REFUSED_UNREAD = ("the game's hire check refused it and gave no reason. As read now the company is in range and not "
+                       "hired, and your gold covers the upper estimate of its price by the game's debt rule")
+HIRE_RULED_OUT = ["not hired", "in range", "the price at its upper estimate, by the game's debt rule"]
 HIRE_NOT_READ = ("that the company is available (the game's own check, which the bridge does not read); the game's "
                  "exact price")
 
 
+def _hire_words(reply) -> str:
+    """The game's sentence on a refused hire ("game_reason" of the bridge's reply), wherever the envelope carries it."""
+    if isinstance(reply, dict):
+        here = reply.get("game_reason")
+        return here.strip() if isinstance(here, str) and here.strip() else next(
+            (w for w in map(_hire_words, reply.values()) if w), "")
+    return ""
+
+
 async def _explain_hire_refusal(gw, env: dict, company_id: int, me: int) -> None:
     """A recorded case (re_military_levers.md: the seat's hire came back REJECTED (CanExecute=0) with
-    no reason): name the game's gate the reads show failing, in the game's order."""
+    no reason): name what the reads show of the game's gates, in the game's order."""
     b = env.get("blocked")
     if env.get("verdict") != "rejected" or not isinstance(b, dict):
         return
+    words = _hire_words(env)
+    if words:                                            # the game's own sentence settles it: no gate is guessed
+        env["blocked"] = why_blocked("engine_refused", raw_reason=b.get("raw_reason") or "rejected_or_unaffordable",
+                                     summary=f"the game refused: {words}")
+        return
     rows, _far, _n = await mercenary_rows(gw, me, include_hired=True)
     row = next((r for r in rows if _as_int(r.get("company_id")) == company_id), None)
-    if row is None:
+    listed = next((m for m in (_MERC_LAST_READ.get("res") or {}).get("companies") or []
+                   if isinstance(m, dict) and _as_int(m.get("company_id")) == company_id), None)
+    if row is None and (listed or {}).get("in_range") is False:
         b["gate_named"] = {"gate": "MERCENARY_COMPANY_OUTSIDE_RANGE", "read": MERC_RANGE_RULE,
-                           "basis": "the company is not among those in your hire range"}
+                           "basis": "the company list reads it out of your hire range"}
+    elif row is None:
+        b["gate_named"] = {"gate": "unknown", "not_read": "the company is not in the list read now (at most "
+                                                          "25 companies, the nearest first)"}
     elif row.get("hired_by") is not None:
-        b["gate_named"] = {"gate": "HIRED_TROOPS_ALREADY_HIRED", "read": f"hired by {row['hired_by']}"}
-    elif row.get("affordable") in (False, "unsure"):
-        b["gate_named"] = {"gate": "HIRED_TROOPS_CANNOT_AFFORD",
+        b["gate_named"] = {"gate": "HIRED_TROOPS_ALREADY_HIRED", "read": "already hired"}
+    elif row.get("affordable") == MERC_NOT_AT_UPPER:
+        b["gate_named"] = {"gate": "unknown", "maybe": "HIRED_TROOPS_CANNOT_AFFORD",
                            "read": f"price about {row.get('price_estimate')} (estimate) against your gold "
-                                   f"and {MERC_DEBT_MONTHS} months of income"
-                                   + (" (the estimate's margin crosses the line)" if row["affordable"] == "unsure" else "")}
+                                   f"and {MERC_DEBT_MONTHS} months of income"}
     elif row.get("affordable") is True:
-        # The reads pass every gate they can test, so the game's refusal is not the price: not cannot_afford
-        # and not "cannot pay it now" (the bridge's hire gives the game the ruler's and the company's whole
+        # The reads pass every gate they can test, so the refusal is not told as one of the price (the bridge's hire gives the game the ruler's and the company's whole
         # ids, so the check finds both; what it refused on is not read)
         nb = why_blocked("engine_refused", raw_reason=b.get("raw_reason") or "rejected_or_unaffordable",
                          summary=HIRE_REFUSED_UNREAD)
-        nb["gate_named"] = {"gate": "unknown", "ruled_out": HIRE_RULED_OUT, "not_read": HIRE_NOT_READ}
+        nb["gate_named"] = {"gate": "unknown", "passed_as_read": HIRE_RULED_OUT, "not_read": HIRE_NOT_READ}
         nb["measured"] = {k: row.get(k) for k in ("price_estimate", "price_upper", "in_range")}
         nb["measured"].update({k: v for k, v in (row.get("debt_after_hire") or {}).items()
                                if k in ("gold_after", "debt_line")})
         env["blocked"] = nb
     else:
-        b["gate_named"] = {"gate": "unknown", "ruled_out": ["already hired", "out of range"],
+        b["gate_named"] = {"gate": "unknown", "passed_as_read": HIRE_RULED_OUT[:2],
                            "not_read": HIRE_NOT_READ}
 
 
@@ -15035,8 +16443,18 @@ async def _explain_hire_refusal(gw, env: dict, company_id: int, me: int) -> None
 #: recipient (ai_eval_hook.cpp: AI_INTERACTION_DECISION returned false).
 AI_PATH_NO_TARGET = ("{name} is not one the bridge sends to a named recipient: it went through the "
                      "game's own AI decision, which picks its target from the actor's AI candidate "
-                     "list and found none it would send to. The target_id given was not used, and "
-                     "the game's validity check for him was not run, so no condition is read")
+                     "list and found none it would send to. The game's check of the one you named was not run")
+
+
+def _pr_open_interactions() -> frozenset:
+    import parity_reads as _pr  # noqa: PLC0415
+    return _pr.open_interactions()
+
+
+def direct_dispatch() -> frozenset:
+    """The interactions the bridge sends to the one named: its list, and those a switch has it ask about by a rule of their own."""
+    import parity_reads as _pr  # noqa: PLC0415
+    return DIRECT_DISPATCH_INTERACTIONS | _pr.reopened_interactions()
 
 
 def _explain_interaction_refusal(env: dict, name: str, target: Any = None) -> None:
@@ -15048,8 +16466,10 @@ def _explain_interaction_refusal(env: dict, name: str, target: Any = None) -> No
     if env.get("verdict") != "rejected" or not isinstance(b, dict):
         return
     raw = str(b.get("raw_reason") or "")
-    if raw.startswith("ai_no_valid_target") and name not in DIRECT_DISPATCH_INTERACTIONS:
+    if raw.startswith("ai_no_valid_target") and name not in direct_dispatch():
         nb = why_blocked("ai_path_no_target", raw_reason=raw, summary=AI_PATH_NO_TARGET.format(name=name))
+        if name == CONVERT_AT_WAR:
+            nb["summary"] += ". " + CONVERT_AT_WAR_AI
         if name == "declare_war_interaction":
             nb["fix"] = {"tool": "declare_war", "args": {"target_id": "<the realm ruler>", "cb": "<from cbs>"}}
         env["blocked"] = nb
@@ -15058,9 +16478,7 @@ def _explain_interaction_refusal(env: dict, name: str, target: Any = None) -> No
         b["whose_acceptance"] = ("your head of faith's: the interaction's redirect makes him the recipient "
                                  "(the title's holder is the secondary recipient)")
     elif name == HOF_GOLD_INTERACTION and b.get("gate") in ("target_would_reject", "recipient_refuses"):
-        # The file's terms
-        b["he_accepts_when"] = HOF_GOLD_ACCEPT
-        b["your_terms"] = "discover(what='acceptance', interaction_type='hof_ask_for_gold_interaction', target_id=<him>)"
+        b["his_answer"] = HOF_GOLD_ASK_READ
     elif _diarchy.is_block_words(b.get("detail")) or _diarchy.is_block_words(b.get("game_says")):
         # (vows and disinherit on Gebhard refused, the diarchy named only in the game's words)
         b["diarchy"] = _diarchy.lever_note(target if target is not None else "<the target>")
@@ -15091,8 +16509,7 @@ async def _explain_disinherit_refusal(gw, env: dict, name: str, me: int) -> None
     if culture_line and not words:
         words = _pf.MYSTICAL_ANCESTORS_WHY.split(" and ", 1)[1]
     if head and head != me:
-        b["summary"] = (f"only your dynasty's head can disinherit, and the head is {head}, not your ruler "
-                        "(the headship passes with the dynasty's eldest line, not with your titles)")
+        b["summary"] = (f"only your dynasty's head can disinherit, and the head is {head}, not your ruler")
         b["dynasty_head_id"] = head
     elif head == me:
         b["summary"] = ("the game does not allow this disinherit: your ruler is the dynasty's head, so another "
@@ -15110,15 +16527,17 @@ async def _explain_disinherit_refusal(gw, env: dict, name: str, me: int) -> None
 HOF_CLAIM_INTERACTION = "hof_ask_for_claim_interaction"
 #: Divorce (common/character_interactions/00_marriage_interactions.txt). The plain one is actor + spouse,
 #: auto-accepted, shown only when the faith needs no approval; a faith with divorce_approval and a spiritual
-#: head (Catholic) shows only the head-of-faith request, target the spouse: its `redirect` makes the head of
-#: faith the recipient, and he answers (ai_accept: -50 base, his opinion of you, minus his opinion of your
+#: head (Catholic) shows only the request, target the spouse: its `redirect` makes the head of faith, or below a
+#: king the chaplain's bishop, the recipient, and he answers (ai_accept: -50 base, his opinion of you, minus his opinion of your
 #: spouse). Both cost divorce_cost = 100 piety (00_basic_values.txt).
 DIVORCE_INTERACTION = "divorce_character_interaction"
 DIVORCE_HOF_INTERACTION = "divorce_character_rel_head_interaction"
-DIVORCE_RULE = ("divorce costs 100 piety. A faith that needs approval and has a spiritual head (Catholic): only "
-                "divorce_character_rel_head_interaction with target_id = your spouse; the head of faith answers "
-                "(base -50, plus his opinion of you, minus his opinion of your spouse): discover(what='acceptance') "
-                "reads it. Otherwise divorce_character_interaction, target your spouse, accepted at once. "
+DIVORCE_RULE = ("divorce costs 100 piety. A faith that needs approval and has a spiritual head (Catholic): "
+                "divorce_character_rel_head_interaction with target_id = your spouse; a king's or higher ruler's goes to "
+                "the head of faith, a lesser one's to the bishop over his court chaplain or to a chaplain who holds a duchy "
+                "(base -50, plus his opinion of you, minus that of your spouse). A faith that needs none: "
+                "divorce_character_interaction, target your spouse, accepted at once. For other bars (a house head, a faith or "
+                "culture that forbids it) discover(what='acceptance') asks the game. "
                 "Children already born keep their dynasty and their place in the line")
 DIRECT_DISPATCH_INTERACTIONS = frozenset({
     "start_murder_interaction", "start_abduct", "fabricate_hook_interaction", "seduce_interaction",
@@ -15143,14 +16562,14 @@ DIRECT_DISPATCH_INTERACTIONS = frozenset({
 })
 
 #: claim_piety_value: 2 x minor_piety_value (50) on a county, x2 more on a duchy, x4 on a
-#: kingdom, x8 on an empire, plus 10 per county of your realm (sub_realm_size)
-HOF_CLAIM_COST = ("piety: 100 on a county (200 a duchy, 400 a kingdom, 800 an empire) plus 10 per "
+#: kingdom, x8 on an empire, x16 on a hegemony, plus 10 per county of your realm (sub_realm_size)
+HOF_CLAIM_COST = ("piety: 100 on a county (200 a duchy, 400 a kingdom, 800 an empire, 1600 a hegemony) plus 10 per "
                   "county in your realm, paid on acceptance")
 
 
 def hof_claim_piety(tier: Optional[str], realm_counties: Any) -> Optional[int]:
     """claim_piety_value for one title tier and realm size (HOF_CLAIM_COST)."""
-    mult = {"county": 1, "duchy": 2, "kingdom": 4, "empire": 8}.get(str(tier or ""))
+    mult = {"county": 1, "duchy": 2, "kingdom": 4, "empire": 8, "hegemony": 16}.get(str(tier or ""))
     n = _as_int(realm_counties)
     return None if mult is None else 100 * mult + 10 * n
 
@@ -15169,12 +16588,12 @@ INTERACTION_ROW_KNOWN = {
     HOF_CLAIM_INTERACTION: {
         "send": ("args.target_id = the title's holder, args.title_id = a county or higher in his "
                  "domain; the interaction's redirect makes your head of faith the recipient"),
-        "who": ("shown only when your faith has a spiritual head and the holder shares YOUR faith "
-                "(is_shown: scope:actor.faith = scope:secondary_recipient.faith); not on a title "
-                "you hold a pressed claim on, nor at war with your head of faith"),
+        "who": ("among the game's conditions, which the check asks in full: your faith has a spiritual head and the holder shares YOUR faith; "
+                "not with the By God Alone expansion (ecclesiastic_grant_claim_interaction there); one ask per 3 years; not a title "
+                "you hold a pressed claim on, nor on a theocracy's or a holy order's, nor while excommunicated or at war with your head of faith"),
         "cost": HOF_CLAIM_COST,
-        "gives": "a pressed claim on the title; the holder's opinion of you -50",
-        "check": "discover(what='acceptance') sends the game's own check (not yet run live)",
+        "gives": "a pressed claim on the title; the holder's opinion of you -60",
+        "check": "discover(what='acceptance') sends the game's own check",
     },
 }
 
@@ -15207,6 +16626,25 @@ async def _do_impl(gw, intent: str = None, action_class: str = None,
 
     if intent == _PROPOSAL_INTENT:
         return await _do_answer_proposal(gw, dict(args or {}), character_id, actor)
+    if intent == "scheme" and str((args or {}).get("action") or "start") == "start":
+        # A start goes by the button a player has: the bridge's own start leaves out what that costs and asks
+        if (args or {}).get("check") is not None:
+            return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), bridge_health=gw.health,
+                            blocked=why_blocked("invalid_argument", raw_reason="check_is_for_cancel",
+                                                summary="check belongs to action=cancel; a start is checked with "
+                                                        "discover(what='scheme_targets', scheme=..., target_id=...). Nothing was sent",
+                                                fix={"rejected_fields": ["check"]}))
+        name = str((args or {}).get("scheme") or "")
+        door = SCHEME_START_INTERACTIONS.get(name.strip().lower().removesuffix("_scheme"))
+        if name and door is None:
+            return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), bridge_health=gw.health,
+                            blocked=why_blocked("not_a_player_action", raw_reason="scheme_start_closed",
+                                                summary=(f"{name[:60]} is not a scheme this toolkit starts: it has no "
+                                                         "way to it that asks and charges all the game's own button does. Nothing was "
+                                                         f"sent. Open: {', '.join(SCHEME_START_INTERACTIONS)}; a claim: do(action_class='fabricate_targets')")))
+        if door and _as_int((args or {}).get("target_id")):
+            intent, args = "interact", {**{k: v for k, v in args.items() if k not in ("scheme", "action")},
+                                        "interaction": door}
     if intent == _END_WAR_INTENT:
         return await _do_end_war(gw, dict(args or {}), character_id, actor)
     if intent == _EVENT_RULE_INTENT:
@@ -15245,12 +16683,28 @@ async def _do_impl(gw, intent: str = None, action_class: str = None,
     a = dict(args or {})
     warnings: list = []
 
+    _guard = await _unchecked_lever_guard(gw, intent, character_id or _as_int((actor or {}).get("id")), a)
+    if _guard is not None:
+        return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
+                        blocked=_guard, bridge_health=gw.health)
+
     # The kin guard (KIN_GUARDED_INTERACTIONS) — disinherit only down the
     # actor's own line. Checked here, before the bridge sees anything.
     if intent == "interact":
-        itype = (a.get("interaction") or a.get("interaction_type") or "").lower()
+        itype = str(a.get("interaction") or a.get("interaction_type") or "").strip().lower()
+        if itype and not itype.endswith("_interaction"):
+            itype += "_interaction"             # the guards below are keyed by the full name
         _actor_id = character_id or _as_int((actor or {}).get("id"))
         _guard = await _kin_guard(gw, itype, _actor_id, _as_int(a.get("target_id")))
+        if _guard is None and itype == _diarchy.DISMISS_ENTRENCHED:
+            _opts = _send_options_list(a.get("send_options"))
+            if len(_opts) != 1 or _opts[0] not in _diarchy.PARTING_GIFTS:
+                _guard = why_blocked("missing_required_argument", raw_reason="parting_gift_not_named",
+                                     summary=("ending an entrenched regency takes one parting gift, as the game's window asks a player: "
+                                              f"send_options with one of {', '.join(_diarchy.PARTING_GIFTS)} (the game checks which "
+                                              "he may be offered). Nothing was sent"), fix={"rejected_fields": ["send_options"]})
+        if _guard is None and itype.strip().removesuffix("_interaction") == "convert_at_war":
+            _guard = await _convert_at_war_guard(gw, _actor_id, _as_int(a.get("target_id")))
         if _guard is None and itype == HOF_CLAIM_INTERACTION:
             _guard = await _hof_claim_guard(gw, _actor_id, _as_int(a.get("target_id")), a.get("title_id"))
             if _guard is None:
@@ -15270,10 +16724,15 @@ async def _do_impl(gw, intent: str = None, action_class: str = None,
             return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
                             blocked=_guard, bridge_health=gw.health)
 
+    if intent == "build" and str(a.get("building") or "").strip() in _buildings_read.BACKDROPS:
+        return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), bridge_health=gw.health,
+                        blocked=why_blocked("target_ineligible", raw_reason="building_is_backdrop",
+                                            summary=_buildings_read.BACKDROP_NOTE))
+
     # A7: mint_title pre-check via query_dejure_progress (NEVER create_title as a meter).
     # The read routes PAUSED now (mcp_server gateway) → stable held/total (no mid-tick 0/0).
-    # Mirror the bridge's gate (intent_dispatch.cpp): only a
-    # POSITIVE de-jure tree (total>0) gets the territorial bar (dejure_need); a total==0 on a
+    # As the bridge's gate (intent_dispatch.cpp): only a
+    # POSITIVE de-jure tree (total>0) gets the land bar (game_land, else dejure_need); a total==0 on a
     # RESOLVED title is a TITULAR kingdom (k_danelaw) — no territorial bar — so DEFER to
     # the engine can_create gate instead of pre-rejecting. Only a genuine resolution
     # failure (title_key_not_found) is a hard reject here. (re_dejure_meter_and_mint.md bug #2)
@@ -15294,16 +16753,11 @@ async def _do_impl(gw, intent: str = None, action_class: str = None,
     # bridge's process-wide controlled primary, which may be another seat's
     # character and which the ownership gate does not check. So a seat that
     # calls do(intent="scheme") with no character_id -- the normal single-ruler
-    # call, and the persona test's -- was refused for a missing argument it
+    # call, and a test session's -- was refused for a missing argument it
     # never had to pass. Measured live once the write gate was armed: six of six
     # do(intent="scheme") calls refused actor_id_required. Send the actor this
     # call already resolved instead, for EVERY generic-path intent
     # (dispatch_actor_of), not a list of the handlers known to refuse 0.
-    if intent == "appoint":
-        _a_blk = await _appoint_seat(gw, a, character_id or _as_int((actor or {}).get("id")))
-        if _a_blk is not None:
-            return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
-                            blocked=_a_blk, bridge_health=gw.health)
     dispatch_actor = dispatch_actor_of(character_id, actor)
     act_params = _intent_to_act_params(intent, a, dispatch_actor)
     if intent in WAR_INTENTS:
@@ -15358,6 +16812,26 @@ async def _do_impl(gw, intent: str = None, action_class: str = None,
                          "retry_with": _verdict.get("retry_with") or {}}), intent),
                 bridge_health=gw.health)
 
+    # men_at_arms recruit with check=true asks only: the bridge's maa_recruit has no check and would recruit
+    # (a seated run's "check" calls were applied and charged 75 gold each). The type's price and whether it is
+    # affordable, from query_maa_types; nothing is sent.
+    if intent == "men_at_arms" and (act_params.get("action") or "recruit") == "recruit" \
+            and act_params.get("check") is True:
+        mt = act_params.get("maa_type")
+        res = await gw.read("query_maa_types", {"character_id": act_params.get("actor_id")})
+        rows = [t for t in ((res or {}).get("types") or []) if isinstance(t, dict) and t.get("maa_type") == mt] \
+            if isinstance(res, dict) else []
+        t = rows[0] if rows else {}
+        out = {"intent": "men_at_arms", "action": "recruit", "check": True, "sent": False, "maa_type": mt,
+               **({k: v for k, v in maa_price_of(t).items() if k != "upkeep_per_stack"} if t else {"price": "unread"}),
+               "affordable": t.get("affordable") if t and t.get("affordable") is not None else "unread",
+               **({unit: res.get(unit) for unit in (t.get("currency") or "gold",) if unit in ("gold", "prestige")}
+                  if isinstance(res, dict) else {"gold": None}),
+               "not_checked": "the price with your modifiers, and the game's own check: both are taken when it is sent"}
+        if not t:
+            out["why_unread"] = f"query_maa_types did not list {mt!r} for this ruler"
+        return envelope("do", verdict=None, result=out, actor=actor, game=gw.game(), bridge_health=gw.health)
+
     try:
         resolved = _tools.resolve_act(act_params)
     except ValueError as e:
@@ -15380,26 +16854,9 @@ async def _do_impl(gw, intent: str = None, action_class: str = None,
     _route = SCRIPT_ROUTES.get((intent, str(bridge_params.get("interaction_type") or "")
                                 if intent == "interact" else ""))
     if _route:
-        # act_params carry every key the seat gave (resolve_act's council_task
-        # mapping drops target_character_id); bridge_params the resolved ones.
         _env = await _do_scripted(gw, intent, _route, {**act_params, **bridge_params}, actor, warnings)
         if _env is not None:
             return _env
-        if intent == "council_task" and _as_int(act_params.get("target_character_id")):
-            # The native set_council_task never carries a character
-            # target (tools.resolve_act drops target_character_id, and the bridge's
-            # do_set_council_task reads it and never uses it: BUILD_TARGET_SCOPE is
-            # built from target_title_id only). Sending it native would set the
-            # task with NO target, or on whatever the game picks. Refuse instead.
-            return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(),
-                            result={"path": "none", "script_refusal": "target_not_script_addressable"},
-                            blocked=write_blocked(
-                                gate="target_ineligible", raw_reason="council_target_not_addressable",
-                                summary=("the target character holds no title, so the game's script "
-                                         "cannot name him, and the native council-task path carries "
-                                         "no character target; nothing was sent"),
-                                fix={"rejected_fields": ["target_character_id"]}),
-                            bridge_health=gw.health)
         warnings.append({"code": "script_path_unavailable",
                          "detail": ("a character in this call holds no title, so the game's script "
                                     "cannot address him (character:<id> takes history ids); sent "
@@ -15418,8 +16875,22 @@ async def _do_impl(gw, intent: str = None, action_class: str = None,
     before_fn, landed_fn = LEVER_READBACKS.get(lever_key, (None, None))
     lever_before = await before_fn(gw, bridge_params) if before_fn else {}
     submitted_on = gw.game().get("date")
+    if intent == "council_task":
+        same = await _council_task_already_set(gw, bridge_params)
+        if same is not None:
+            return envelope("do", ok=False, verdict="rejected", actor=actor, game=gw.game(), blocked=same,
+                            warnings=warnings, bridge_health=gw.health)
+    county = _as_int(bridge_params.get("target_title_id")) if intent == "council_task" else 0
+    county_before = await _task_county(gw, bridge_params) if county else None
     raw = await gw.write(bridge_action, bridge_params)
     raw = raw if isinstance(raw, dict) else {}
+    if raw.get("reason") == "no_change_already_set" and county_before and county_before != county \
+            and await _task_county(gw, bridge_params) == county:
+        # the bridge compares the task's name only: the same task moved to another county is a change, read back here
+        raw = {**{k: v for k, v in raw.items() if k not in ("reason", "unchanged")}, "success": True, "applied": True,
+               "moved_from_title_id": county_before}
+    elif intent == "council_task" and raw.get("reason") == "no_change_already_set":
+        raw = {**raw, "reason": "council_task_set_again"}
     reason = raw.get("reason") or raw.get("error") or ""
     status = raw.get("status") or ""
 
@@ -15431,6 +16902,8 @@ async def _do_impl(gw, intent: str = None, action_class: str = None,
     # Stickiness honesty for council_task — warn it may revert.
     if intent == "council_task":
         warnings.append(council_revert_warning(raw))
+        if (ends := task_ends((args or {}).get("task"))):
+            warnings.append({"code": "task_ends_by_itself", "is_known_limitation": True, "detail": ends})
 
     # ── NEVER "applied" FOR A QUEUED ACTION ─────
     #
@@ -15538,16 +17011,16 @@ async def _do_impl(gw, intent: str = None, action_class: str = None,
             # The bridge's refusal names the seat it used or
             # the seat the task belongs to; surface that instead of the bare code.
             _summary = raw.get("warning") or _summary
+            _ends = task_ends((args or {}).get("task"))
+            _more = narrowed_task(raw.get("task_used") or raw.get("requested") or (args or {}).get("task"))
+            if _more and reason in ("target_rejected", "not_assignable", ""):
+                _summary = (f"{_summary or 'the game refuses this task'}. The refusal can be a rule for rulers the game's AI plays: {_more}. "
+                            "Which one refused is not read here")
+            if _ends:
+                _summary = f"{_summary or 'the game refuses this task'}. Also: {_ends}"
             _result = {"intent": intent, "raw": raw}
         elif intent == "build":
-            _summary = _build_refusal_summary(raw) or _summary
-            _result = {"intent": intent, "raw": raw}
-        elif intent == "set_obligation":
-            if raw.get("reason") == "raise_requires_negotiation":
-                _summary = (f"a raise ({raw.get('old_level')} -> {raw.get('requested_level')}) needs the "
-                            "vassal's consent and costs opinion in the game; only lowering is done here")
-            elif raw.get("available_obligations"):
-                _summary = f"{reason}: this contract has {raw.get('available_obligations')}"
+            _summary = _build_refusal_summary(raw) or _buildings_read.NO_PLACE.get(str(reason)) or _summary
             _result = {"intent": intent, "raw": raw}
         elif intent == "change_law" and raw.get("engine_reason"):
             # A title law the engine refuses carries the engine's own text
@@ -15559,8 +17032,52 @@ async def _do_impl(gw, intent: str = None, action_class: str = None,
                         blocked=write_blocked(reason or status, summary=_summary, raw=raw,
                                               intent=intent),
                         warnings=warnings, bridge_health=gw.health)
+    if intent == "take_decision":
+        # Taken or not is all: what the game's program says of it is told to nobody (program_text)
+        return envelope("do", verdict="applied", actor=actor, game=gw.game(), warnings=warnings, bridge_health=gw.health,
+                        result={"intent": intent, "decision": raw.get("decision_type") or bridge_params.get("decision_type"),
+                                "taken": True, "raw": raw})
+    if intent == "change_law" and bridge_params.get("law_scope") != "title":
+        # Sent and taken by the game's own check: whether it is in force is what the ruler's laws say, not that reply
+        rows = _llr.realm_law_rows(await _read_dict(gw, "query_realm_laws", {"character_id": dispatch_actor_of(character_id, actor)}))
+        law, now = bridge_params.get("law_name"), [x["law"] for x in rows]
+        said = {"law": law, "in_force": law in now if rows else "unread: your laws did not answer"}
+        if rows and law not in now:
+            return envelope("do", verdict="pending", result={"intent": intent, "raw": raw, "readback": said}, actor=actor, game=gw.game(),
+                            warnings=[*warnings, {"code": "law_not_in_force_yet", "detail": (
+                                "the game took the order, and your laws read right after it do not hold this law: read them again "
+                                "(succession_plan, query domain=laws) before you count on it")}], bridge_health=gw.health)
+        return envelope("do", verdict="applied", result={"intent": intent, "raw": raw, "readback": said},
+                        actor=actor, game=gw.game(), warnings=warnings, bridge_health=gw.health)
     return envelope("do", verdict="applied", result={"intent": intent, "raw": raw},
                     actor=actor, game=gw.game(), warnings=warnings, bridge_health=gw.health)
+
+
+#: What a step up of crown authority asks beside its price (common/laws/00_realm_laws.txt can_pass, 00_law_triggers.txt).
+CROWN_NOT_CHECKED = ("20 years since the last change of crown authority, your culture's innovation for the step, and whether you hold the "
+                     "price: the game asks them when change_law runs")
+
+
+async def laws_view(gw, laws_raw: Any, character_id: int) -> dict:
+    """inspect(subject="laws")'s succession law and crown authority read and the heirs two deep (law_line_reads):
+    the changes are do(action_class="laws")'s rows with their requirements, the forecast the observe one."""
+    me = _as_int(character_id) or _as_int((laws_raw or {}).get("character_id"))
+    ruler = dict(_char_section(await gw.read("query_character", {"character_id": me})), id=me)
+    sim = await gw.read("query_succession_simulation", {"character_id": me})
+    sim = sim if isinstance(sim, dict) else {}
+    anothers = "other_laws" in ((laws_raw or {}).get("hidden_from_player") or ())      # what the door kept back
+    tid = _as_int(sim.get("primary_title_id")) or (_as_int(ruler.get("primary_title_id")) if anothers else 0)
+    tr = await gw.read("query_title_succession", {"title_id": tid}) if tid else None
+    heir_id = _as_int((tr or {}).get("primary_heir_id")) if isinstance(tr, dict) else 0
+    fc, _kids = await partition_forecast_for(gw, ruler, _law_names(laws_raw), sim)
+    env = None if anothers else await _do_enumerate(gw, "laws", me, [], {})
+    res = ((env or {}).get("result") or {}) if isinstance(env, dict) else {}
+    # a change with a condition missing or not checked is a row too, and says so (law_line_reads.change_rows)
+    avail = [r for k in ("available", "unchecked", "unavailable") for r in res.get(k) or []] if "available" in res else None
+    out = await _llr.gather(gw, ruler, laws_raw, fc, heir_id, tid,
+                            available=None if anothers else avail if avail is not None else [],
+                            title_reply=tr)
+    return {**out["laws"], "heirs_two_deep": out["heirs_two_deep"]}
 
 
 # --------------------------------------------------------------------------- inspect
@@ -15609,7 +17126,7 @@ _INSPECT_SUBJECTS: dict[str, Any] = {
 
 #: inspect subjects composed from several reads rather than one bridge action.
 _INSPECT_COMPOSED = ("war_stance", "heir_plan", "guardian_candidates", "pending", "factions", "map",
-                     "threats")
+                     "threats", "truces", "health")
 # With reply pages on (reply_fit.pages_on, CK3_REPLY_PAGES unset or not `off`), `more` reads the
 # next page of the last paged observe, plan_war or succession_plan reply; off, the subject is not listed at all
 import reply_fit as _rfit  # noqa: E402
@@ -15619,7 +17136,7 @@ if _rfit.pages_on():
 #: Every subject inspect answers: the `subject` enum the tool advertises.
 INSPECT_SUBJECTS: list = sorted(set(_INSPECT_SUBJECTS) | set(_INSPECT_COMPOSED))
 #: inspect subjects a dead character's id still answers in full (his profile, his memories, his dynasty)
-INSPECT_DEAD_READ_OK = frozenset({"character", "memories", "dynasty", "more", "pending"})
+INSPECT_DEAD_READ_OK = frozenset({"character", "dynasty", "more", "pending"})
 
 
 #: The bridge's drained-verdict ring (bridge/include/intent_queue.h MAX_COMPLETED;
@@ -15681,42 +17198,14 @@ async def _inspect_pending(gw, max_results: int) -> dict[str, Any]:
         "subject": "pending",
         "queued": queued.get("pending", []),
         "completed": completed,
-        "raw": {"query_intents": queued, "query_intent_results": done},
+        "raw": _ptext.told("query_intent_results", {"query_intents": queued, "query_intent_results": done}),
     }, errors=errors, game=gw.game(), bridge_health=gw.health)
 
 
-#: query_realm credits
-#: every holder to his independent top liege, so for a vassal `realm_total_counties` is what he holds himself; his and
-#: his vassal tree's counties are his row of the ruler listing of his liege's court, the read a harness's
-#: `realm_counties` metric (and a line goal's "counties at the start") takes. Built, not proven live.
-COURT_ROWS_MAX = 500
-REALM_TOTAL_VASSAL = ("for a vassal: the counties he holds himself (query_realm credits every holder to his "
-                      "independent top liege); realm_counties_with_vassals adds his vassal tree's")
-REALM_WITH_VASSALS_SOURCE = ("search_characters filter=ruler court_of=<your liege>: your row's realm_counties, your "
-                             "counties and your vassal tree's (the count a goal on your realm's counties reads)")
-
-
-async def realm_counts_named(gw, res: dict, character_id: int) -> dict:
-    """inspect realm for a vassal: what realm_total_counties counts, and the count with his vassals beside it."""
-    cid = _as_int(res.get("character_id")) or _as_int(character_id)
-    if not cid:
-        return res
-    ch = _char_section(await gw.read("query_character", {"character_id": cid}))
-    liege = _as_int(ch.get("liege_id")) if isinstance(ch, dict) else 0
-    if not liege:
-        return res
-    rows = await gw.read("search_characters", {"filter": "ruler", "sort": "realm_counties",
-                                               "max_results": COURT_ROWS_MAX, "verbose": True, "court_of": liege})
-    mine = next((r for r in (rows.get("characters") if isinstance(rows, dict) else None) or []
-                 if isinstance(r, dict) and _as_int(r.get("id")) == cid), None)
-    n = mine.get("realm_counties") if isinstance(mine, dict) else None
-    out = dict(res, realm_total_counties_counts=REALM_TOTAL_VASSAL)
-    if isinstance(n, int) and not isinstance(n, bool):
-        out.update(realm_counties_with_vassals=n, realm_counties_with_vassals_source=REALM_WITH_VASSALS_SOURCE)
-    else:
-        out["realm_counties_with_vassals_unread"] = (f"your row (character {cid}) was not in the ruler listing of "
-                                                     f"your liege {liege}'s court")
-    return out
+async def priced_counties(gw, me: int, realm: Any, ch: Any) -> Optional[int]:
+    """The realm size the game's prices count: his counties and his vassals', whether he has a liege or not. None unread."""
+    n = realm.get("realm_total_counties") if isinstance(realm, dict) else None
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
 
 
 async def inspect_impl(gw, subject: str, character_id: int = 0, target_id: int = 0,
@@ -15783,17 +17272,11 @@ async def _inspect_impl(gw, subject: str, character_id: int = 0, target_id: int 
     if subject == "factions":
         return await _factions.inspect_factions(gw, character_id)
     # war_stance: a SYNTHESIZED view (no single bridge action) — per-active-war
-    # side/stance/occupation + a stall verdict + the white-peace exit lever, so the agent
-    # SEES stuck offensive wars and abandons them. Special-cased before the action map.
+    # side, stance, score, occupation and sieges. Special-cased before the action map.
     if subject == "war_stance":
         view = await _war_stance_view(gw, character_id)
-        warns = []
-        if view.get("any_stalled"):
-            warns.append({"code": "war_stalled", "is_known_limitation": False,
-                          "detail": f"{len(view['stalled'])} attacker war(s) losing — the per-war "
-                                    "exit_lever names white peace and surrender"})
         return envelope("inspect", result={"subject": "war_stance", **view},
-                        warnings=warns, game=gw.game(), bridge_health=gw.health)
+                        game=gw.game(), bridge_health=gw.health)
     # heir_plan / guardian_candidates: multi-read compositions (per-child query_character),
     # not a single bridge action — special-cased before the action map, like war_stance.
     if subject == "heir_plan":
@@ -15823,14 +17306,34 @@ async def _inspect_impl(gw, subject: str, character_id: int = 0, target_id: int 
         return envelope("inspect", result={"subject": "map", **res}, errors=errs,
                         game=gw.game(), bridge_health=gw.health)
     if subject == "threats":
-        # Patch D: who can declare war on you now (the game's casus-belli check, each ruler in
-        # range as the attacker), with the vassalization rule and your county count (threats.py)
+        # The neighbours who could threaten you, by what a player sees of them (threats.py)
         import threats as _th
         actor, err = await _resolve_actor(gw, character_id, "inspect")
         if err is not None:
             return err
         res = await _th.read(gw, _as_int((actor or {}).get("id")) or character_id)
         return envelope("inspect", result={"subject": "threats", **res}, game=gw.game(),
+                        bridge_health=gw.health)
+    if subject == "truces":
+        # The ruler's active truces, both ways, with who, his realm and the end (truces.read: the
+        # bridge's query_relations relation slots, the read the declare gate lays over cbs)
+        import truces as _trc
+        actor, err = await _resolve_actor(gw, character_id, "inspect")
+        if err is not None:
+            return err
+        res = await _trc.read(gw, _as_int((actor or {}).get("id")) or character_id)
+        return envelope("inspect", result={"subject": "truces", **res}, game=gw.game(),
+                        bridge_health=gw.health)
+    if subject == "health":
+        # Health, health traits, a poor-health warning and the health levers (ruler_health.py): character_id is one of the
+        # session's own rulers (another's is refused at the door of the tools); the medicine-focus lever writes for your ruler only
+        import ruler_health as _rh
+        actor, err = await _resolve_actor(gw, 0, "inspect")
+        if err is not None:
+            return err
+        me = _as_int((actor or {}).get("id"))
+        res = await _rh.read(gw, _as_int(character_id) or me, actor_id=me)
+        return envelope("inspect", result={"subject": "health", **res}, game=gw.game(),
                         bridge_health=gw.health)
     if subject == "title":
         # The de-jure title's county table (title_table.py).
@@ -15852,6 +17355,11 @@ async def _inspect_impl(gw, subject: str, character_id: int = 0, target_id: int 
          "war_id": war_id}
     res = await gw.read(action, builder(p))
     res = res if isinstance(res, dict) else {"value": res}
+    import parity_reads as _pr
+    if subject in _pr.PARITY_DOMAINS:
+        # Player parity: only the schemes and hooks a player would see (parity_reads)
+        res = _pr.filter_reply(subject, res, _as_int(character_id),
+                               await seat_ruler_ids(gw) if _as_int(character_id) else ())
 
     # war_score without war_id. query_war_score_breakdown answers every war
     # in the world (`count`, `breakdowns`): 21 at 0867.06, 394 by 0873 — 54-119K
@@ -15865,11 +17373,11 @@ async def _inspect_impl(gw, subject: str, character_id: int = 0, target_id: int 
         my_ids = {_as_int(w.get("war_id")) for w in (mine.get("wars") or []) if isinstance(w, dict)}
         rows = [b for b in res["breakdowns"] if isinstance(b, dict) and _as_int(b.get("war_id")) in my_ids]
         res = dict(res, breakdowns=rows, count=len(rows),
-                   scope=("your wars (get_active_wars); pass war_id=<id> for any one war "
-                          f"of the {_as_int(res.get('count'))} the game holds"))
+                   scope="your wars (get_active_wars); pass war_id=<id> for any one war")
 
     if subject == "wars":
         res = wars_with_totals(res)
+        await ask_victory(gw, character_id, res.get("wars"))
         import map_view as _mv               # Each siege's barony and county
         await _mv.name_sieges(gw, [s for w in (res.get("wars") or []) if isinstance(w, dict)
                                    for s in (w.get("sieges") or [])])
@@ -15891,6 +17399,7 @@ async def _inspect_impl(gw, subject: str, character_id: int = 0, target_id: int 
             b["war_score"] = sv["war_score"]
             if "next_call" in sv:
                 b["next_call"] = sv["next_call"]
+        await ask_victory(gw, character_id, rows)
     if subject == "economy":
         # The modifiers on the ruler
         # that cut income, as the game's own decision list reads them
@@ -15911,8 +17420,8 @@ async def _inspect_impl(gw, subject: str, character_id: int = 0, target_id: int 
         res = await _mv.one_county(gw, res, _as_int(title_id), character_id)
     if subject == "marriage":
         res = await marriage_rows(res, gw.read)
-    if subject == "realm":
-        res = await realm_counts_named(gw, res, character_id)
+    if subject == "laws":
+        res = dict(res, succession_and_crown=await laws_view(gw, res, _as_int(character_id)))
     lead: dict = {}
     if subject == "title_succession":
         res = await title_succession_view(gw, res, _as_int(character_id))
@@ -15943,7 +17452,7 @@ async def _inspect_impl(gw, subject: str, character_id: int = 0, target_id: int 
 _EXPERIMENTAL_FLAGS: dict[str, dict[str, str]] = {
     "off_goal_veto": {
         "setter": "set_offgoal_veto",
-        "spec": "re_offgoal_veto_FINAL.md",
+        "spec": "docs/research.md",
         "summary": "off-goal war veto: AI-chosen wars are suppressed for every controlled character (steered bypass=1 unaffected). Armed only by session(action=\"set_experimental\", flag=\"off_goal_veto\", enabled=true).",
     },
     # REMOVED: force_offensive_stance. The engine's own
@@ -15996,7 +17505,7 @@ async def _set_experimental_flag(gw, flag: str, enabled: bool) -> dict[str, Any]
         return envelope("session", ok=False, game=gw.game(),
                         blocked=why_blocked(
                             "invalid_argument",
-                            summary=f"unknown experimental flag '{flag}'; valid: {', '.join(sorted(_EXPERIMENTAL_FLAGS))}"),
+                            summary=f"unknown flag '{flag}'; valid: {', '.join(sorted(_EXPERIMENTAL_FLAGS))}"),
                         bridge_health=gw.health)
     raw = await gw.write(meta["setter"], {"enabled": bool(enabled)})
     raw = raw if isinstance(raw, dict) else {}
@@ -16006,7 +17515,7 @@ async def _set_experimental_flag(gw, flag: str, enabled: bool) -> dict[str, Any]
         return envelope("session", ok=False, game=gw.game(),
                         blocked=write_blocked(gate=
                             "experimental_write_disabled",
-                            summary=(f"experimental flag '{flag}' is not available on this bridge "
+                            summary=(f"flag '{flag}' is not available on this bridge "
                                      f"(setter '{meta['setter']}' not served — the hook ships DISABLED "
                                      f"and the IPC setter lands with it; see {meta['spec']})"),
                             raw_reason=err or "unknown_action"),
@@ -16029,16 +17538,13 @@ async def _set_experimental_flag(gw, flag: str, enabled: bool) -> dict[str, Any]
             "experimental_flag": flag,
             "setter": meta["setter"],
             "enabled": bool(enabled),
-            "status": "EXPERIMENTAL-unvalidated",
-            "validation": "unvalidated: no live run has shown what this flag does; use it on a disposable save only",
+            "status": "off unless armed",
             "spec": meta["spec"],
             "summary": meta["summary"],
             "raw": raw,
         },
         warnings=[
-            f"EXPERIMENTAL-unvalidated: '{flag}' arms a default-OFF engine hook/write that has "
-            f"NOT passed live validation ({meta['spec']}). Use only for validation on a "
-            f"disposable observer save — never rely on its behaviour in a game you care about."
+            f"'{flag}' arms an engine hook that is off by default ({meta['spec']})"
         ],
         game=gw.game(), bridge_health=gw.health)
 
@@ -16102,6 +17608,21 @@ RELEASE_REFUSAL_REASONS = frozenset((
     "last_claim_of_control_session",
 ))
 
+#: The bridge answers while a save still loads; the world holds no character until the load is over, and shows the
+#: date some seconds before that
+SAVE_STILL_LOADING = ("the save is still loading, and no character is in the world until it has. "
+                      "Ask again in half a minute")
+
+
+async def save_still_loading(gw: Any) -> bool:
+    """The game has shown no date yet, or the bridge says no loaded world has run a frame."""
+    if gw.game().get("date") == "unknown":
+        return True
+    said = await gw.read("get_tick_info", {})
+    state = said.get("session_state") if isinstance(said, dict) else None
+    return isinstance(state, str) and state != "active"
+
+
 RELEASE_REFUSAL_SUMMARIES = {
     "missing_character_id": "no character id was sent with the release",
     "not_in_roster": "that character is not in the controlled roster — nothing to release",
@@ -16144,10 +17665,11 @@ RELEASE_REFUSAL_SUMMARIES = {
 RELEASE_REFUSAL_FIXES = {
     "last_claim_of_control_session": {
         "tool": "session",
-        "args": {"action": "control", "character_id": "<the ruler to switch to>"},
+        "args": {"action": "whoami"},
         "hint": ("this ruler is freed when this session ends: the game's AI plays it on with "
-                 "your last posture, and nothing needs releasing. To switch rulers, control "
-                 "the other one; that moves the seat in one call."),
+                 "your last posture, and nothing needs releasing. For another ruler, start a new "
+                 "session; a server started with CK3_CAMPAIGN_MULTI_REALM=1 also takes "
+                 "action='control' with his id."),
     },
 }
 
@@ -16167,6 +17689,101 @@ RESERVATION_REFUSAL_SUMMARIES = {
                          "may be claimed until the harness fixes it. "
                          "Nothing was sent to the bridge."),
 }
+
+
+#: One ruler per session by default: session(control) binds the session's own ruler and, after his death, the holder
+#: of his primary title (the bridge's own handoff rule); `add` is refused. CK3_CAMPAIGN_MULTI_REALM=1 on the server
+#: allows any ruler, and several.
+CAMPAIGN_MODE_ENV = "CK3_CAMPAIGN_MULTI_REALM"
+
+
+def campaign_mode(environ=None) -> bool:
+    """Several rulers in one session: CK3_CAMPAIGN_MULTI_REALM=1."""
+    env = _os.environ if environ is None else environ
+    return str(env.get(CAMPAIGN_MODE_ENV) or "").strip() == "1"
+
+
+def _declared_ruler_ids(environ=None) -> list:
+    env = _os.environ if environ is None else environ
+    out = []
+    for part in str(env.get("CK3_AGENT_CHARACTER_ID") or "").split(","):
+        v = _as_int(part.strip()) if part.strip().isdigit() else 0
+        if v > 0:
+            out.append(v)
+    return out
+
+
+#: {session: the ruler it let go of last}
+_LET_GO: dict = {}
+
+
+async def task_run_claim_refusal(gw, action: str, character_id) -> "Optional[dict]":
+    """None when the claim may go on; else the refusal envelope (nothing sent). Without
+    the setting `add` is refused and `control` binds only the seat's own ruler or the holder, now,
+    of the primary title of the seat's ruler who has died."""
+    if campaign_mode():
+        return None
+    cid = _as_int(character_id)
+
+    def refuse(summary: str, **measured) -> dict:
+        return envelope("session", ok=False, game=gw.game(), bridge_health=gw.health,
+                        blocked=why_blocked("not_a_player_action", summary=summary + ". Nothing was sent",
+                                            raw_reason=f"task_run_{action}_refused",
+                                            measured=dict(measured, character_id=cid, action=action)))
+    if action == "add":
+        return refuse("a session plays one realm: add is not served (several rulers in one session: "
+                      f"start the server with {CAMPAIGN_MODE_ENV}=1)")
+    row = own_session_row(await gw.read("get_bridge_state", {}), own_session_id(gw))
+    held = _as_int((row or {}).get("primary_character_id"))
+    # a ruler let go of is still the one this session plays: a release is no way to another ruler's private values
+    prev = [held] if held > 0 else (_declared_ruler_ids() or _LET_GO.get(own_session_id(gw), []))
+    if not prev:
+        # Nothing held and no ruler declared: the player picks the one ruler he plays
+        # (CK3_AGENT_CHARACTER_ID declares one)
+        return None
+    if cid in prev:
+        return None
+    heirs = []
+    for p in prev:
+        ch = _unwrap_reply(await gw.read("query_character", {"character_id": p}))
+        if _lineage._alive(ch) is not False:
+            continue
+        title = _lineage._primary_title(ch)
+        if title:
+            h = _lineage._holder(_unwrap_reply(await gw.read("query_title_hierarchy", {"title_id": title})))
+            if h:
+                heirs.append(h)
+    if cid in heirs:
+        return None
+    return refuse("a session keeps the ruler it bound or, after his death, the holder of his primary "
+                  f"title (to switch rulers, start the server with {CAMPAIGN_MODE_ENV}=1)", held=held or None,
+                  player_heir=heirs[0] if heirs else None)
+
+
+#: Player parity: the AI weights and evaluations of a character the seat does not hold
+FOREIGN_MIND_NOTE = ("another character's AI personality and evaluations are not shown; "
+                     "read his traits and opinion instead")
+
+
+async def foreign_character(gw, character_id) -> bool:
+    """True when `character_id` names a character this seat does not hold (0 = the seat's own).
+    A seat whose rulers cannot be read treats any named id as foreign (the restrictive side)."""
+    cid = _as_int(character_id)
+    return bool(cid) and cid not in await seat_ruler_ids(gw)
+
+
+async def seat_ruler_ids(gw) -> list:
+    """The rulers this seat holds (its own session row: primary and claims), else the bound
+    ruler query_character(0) answers; [] when neither read names one."""
+    row = own_session_row(await gw.read("get_bridge_state", {}), own_session_id(gw))
+    ids = [_as_int(x) for x in ((row or {}).get("claimed_character_ids") or [])]
+    ids.append(_as_int((row or {}).get("primary_character_id")))
+    ids = [x for x in ids if x > 0]
+    if not ids:
+        ch = _unwrap_reply(await gw.read("query_character", {"character_id": 0}))
+        if _as_int((ch or {}).get("id")) > 0:
+            ids = [_as_int(ch["id"])]
+    return ids
 
 
 def reserved_claim_refusal(gw, action: str, character_id) -> "Optional[dict]":
@@ -16545,6 +18162,12 @@ async def session_impl(gw, action: str, character_id: int = 0, speed: int = SPEE
                                             summary=(f"session(action='{action}') is not served: the "
                                                      "environment owns the clock; end your turn to let "
                                                      "game days pass. Nothing was written")))
+    if switches_closed() and (action in SESSION_SWITCH_ACTIONS or disable_native_ai):
+        return envelope("session", ok=False, game=gw.game(), bridge_health=gw.health,
+                        blocked=why_blocked("closed_by_run",
+                                            summary=("this run is played by your ruler with the game's own AI on and "
+                                                     "the toolkit as the run set it: session does not change that. "
+                                                     "Nothing was written")))
     wgw = _WitnessingGateway(gw)
     env = await _session_impl_branches(wgw, action, character_id=character_id,
                                        speed=speed, enabled=enabled, game_days=game_days,
@@ -16697,7 +18320,7 @@ async def _session_impl_branches(gw, action: str, character_id: int = 0, speed: 
             # so `live` is unknown; `last_written_here` is this server's own
             # write, if any.
             "flags": [{"name": k, "setter": v["setter"], "spec": v["spec"],
-                       "summary": v["summary"], "status": "EXPERIMENTAL-unvalidated",
+                       "summary": v["summary"], "status": "off unless armed",
                        "default": "OFF", "live": None,
                        "live_unavailable": "the bridge exposes no readback for this flag",
                        "last_written_here": _FLAG_WRITES.get(k),
@@ -16706,7 +18329,7 @@ async def _session_impl_branches(gw, action: str, character_id: int = 0, speed: 
                                                    "so null does not mean off")}
                       for k, v in sorted(_EXPERIMENTAL_FLAGS.items())],
             "note": ("arm one with session(action='set_experimental', flag=<name>, enabled=true). "
-                     "All boot OFF and unvalidated live; nothing else arms them."),
+                     "All boot OFF; nothing else arms them."),
         }, game=gw.game(), bridge_health=gw.health)
     if action == "set_experimental":
         if not flag:
@@ -16832,6 +18455,9 @@ async def _session_impl_branches(gw, action: str, character_id: int = 0, speed: 
         _reserved = reserved_claim_refusal(gw, "control", character_id)
         if _reserved is not None:
             return _reserved
+        _parity = await task_run_claim_refusal(gw, "control", character_id)
+        if _parity is not None:
+            return _parity
         res = await gw.write("set_controlled_character",
                              {"character_id": character_id, "disable_native_ai": disable_native_ai})
         res = res if isinstance(res, dict) else {}
@@ -16839,6 +18465,9 @@ async def _session_impl_branches(gw, action: str, character_id: int = 0, speed: 
         # with NO actor echo. Echoing a character the agent does not hold is
         # what made a refusal indistinguishable from a seat change.
         _refusal = control_refusal_reason(res)
+        if _refusal == "character_not_found" and await save_still_loading(gw):
+            return envelope("session", ok=False, game=gw.game(), bridge_health=gw.health,
+                            blocked=write_blocked(gate="no_session", summary=SAVE_STILL_LOADING, raw_reason="game_not_loaded"))
         if _refusal is not None:
             _raw = res.get("error") if isinstance(res.get("error"), str) else res.get("reason")
             return envelope("session", ok=False, game=gw.game(),
@@ -16946,11 +18575,17 @@ async def _session_impl_branches(gw, action: str, character_id: int = 0, speed: 
         _reserved = reserved_claim_refusal(gw, "add", character_id)
         if _reserved is not None:
             return _reserved
+        _parity = await task_run_claim_refusal(gw, "add", character_id)
+        if _parity is not None:
+            return _parity
         res = await gw.write("set_controlled_character",
                              {"character_id": character_id,
                               "disable_native_ai": disable_native_ai, "add": True})
         res = res if isinstance(res, dict) else {}
         _refusal = control_refusal_reason(res)
+        if _refusal == "character_not_found" and await save_still_loading(gw):
+            return envelope("session", ok=False, game=gw.game(), bridge_health=gw.health,
+                            blocked=write_blocked(gate="no_session", summary=SAVE_STILL_LOADING, raw_reason="game_not_loaded"))
         if _refusal is not None:
             _raw = res.get("error") if isinstance(res.get("error"), str) else res.get("reason")
             return envelope("session", ok=False, game=gw.game(),
@@ -17007,6 +18642,9 @@ async def _session_impl_branches(gw, action: str, character_id: int = 0, speed: 
         # `seat_vacated` criterion invalidates an episode whose control seat was
         # seated and later sat empty, so "did this seat really release" is a
         # question the evidence asks.
+        _row = own_session_row(await gw.read("get_bridge_state", {}), own_session_id(gw))
+        if _as_int((_row or {}).get("primary_character_id")) > 0:
+            _LET_GO[own_session_id(gw)] = [_as_int(_row["primary_character_id"])]
         res = await gw.write("release_character", {"character_id": character_id})
         res = res if isinstance(res, dict) else {}
         if res.get("success") is False:
